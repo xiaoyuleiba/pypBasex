@@ -247,3 +247,125 @@ class TestPBasexBasisPrepare:
         basis.prepare()
         with pytest.raises(AttributeError, match="immutable"):
             basis.sampling = "cartesian"
+
+
+class TestPBasexBasisFactorize:
+    """Tests for factorize() with subset selection."""
+
+    def test_factorize_returns_pbasex(self) -> None:
+        from pypbasex.model import PBasex
+
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare()
+        model = basis.factorize()
+        assert isinstance(model, PBasex)
+        assert model.sampling == "polar"
+
+    def test_factorize_requires_ready_state(self) -> None:
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
+        with pytest.raises(PBasexBasisNotPreparedError, match="prepare"):
+            basis.factorize()
+
+    def test_factorize_full_orders_produces_valid_model(self) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0, 1], rmax=3, n_theta=4, radial_step=1
+        )
+        basis.prepare()
+        model = basis.factorize()
+        np.testing.assert_array_equal(model.legendre_orders, [0, 1])
+        result = model.transform(np.ones((10, 10)))
+        assert result.coefficients.shape == (2, len(basis.radial_centers))
+
+    def test_factorize_subset_orders(self) -> None:
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 1, 2],
+            rmax=3,
+            n_theta=6,
+            radial_step=2,
+        )
+        basis.prepare()
+        model = basis.factorize(legendre_orders=[0, 2])
+        np.testing.assert_array_equal(model.legendre_orders, [0, 2])
+
+    def test_factorize_rejects_order_not_in_basis(self) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(ValueError, match="legendre_orders"):
+            basis.factorize(legendre_orders=[0, 1])
+
+    def test_factorize_radial_center_range(self) -> None:
+        """Closed interval selects correct center columns."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=4,
+            n_theta=6,
+            radial_step=2,
+        )
+        # centers: [0, 2, 4, 5]
+        basis.prepare()
+        model = basis.factorize(radial_center_range=(2.0, 4.0))
+        np.testing.assert_array_equal(model.radial_centers, [2.0, 4.0])
+
+    def test_factorize_fit_radius(self) -> None:
+        """Fit radius interval selects correct solver rows."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=4,
+            n_theta=6,
+            radial_step=2,
+        )
+        basis.prepare()
+        model = basis.factorize(fit_radius=(1.0, 3.0))
+        # Weights shape should reflect row selection (polar: n_theta * (rmax+1))
+        n_theta = 6
+        rmax = 4
+        rows_in_range = (rmax + 1) - 1  # radii 1..4 = 4 rows but r=0 excluded
+        # Actually: radii are [0,1,2,3,4], fit_radius (1,3) selects indices 1,2,3 => 2 actual radii
+        # Radius values: 0, 1, 2, 3, 4. In range [1,3]: 1,2,3 → 3 radii
+        # Weights are (n_theta, rmax+1). Row mask: radius in [1,3].
+        # Total rows masked = n_theta * 3
+        assert model.factors.u.shape[0] == n_theta * 3
+
+    def test_factorize_selection_must_retain_at_least_one_row(self) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=4, n_theta=6, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(ValueError, match="at least one"):
+            basis.factorize(fit_radius=(100.0, 200.0))
+
+    def test_multiple_factorize_calls_are_independent(self) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0, 1], rmax=3, n_theta=4, radial_step=1
+        )
+        basis.prepare()
+        model_a = basis.factorize(legendre_orders=[0])
+        model_b = basis.factorize(legendre_orders=[1])
+        assert model_a is not model_b
+        np.testing.assert_array_equal(model_a.legendre_orders, [0])
+        np.testing.assert_array_equal(model_b.legendre_orders, [1])
+
+    def test_model_works_after_basis_deleted(self) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        model = basis.factorize()
+        del basis
+        result = model.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 1
+
+    def test_factorize_with_weights(self) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        weights = np.ones((4, 4))  # (n_theta, rmax+1)
+        weights[0, 0] = 0.0
+        model = basis.factorize(weights=weights)
+        assert model.factors.weights.shape[0] == 4 * 4

@@ -14,8 +14,10 @@ from scipy.sparse import csr_array
 from pypbasex.basis import canonicalize_legendre_orders, radial_centers
 from pypbasex.errors import PBasexBasisNotPreparedError
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid, polar_sampling_grid
+from pypbasex.model import PBasex
 from pypbasex.projection import project_cartesian_block, project_polar_block
 from pypbasex.sampling import CartesianSamplingGrid, cartesian_sampling_grid
+from pypbasex.solver import factorize_weighted
 
 
 def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
@@ -32,6 +34,31 @@ def _positive_real(value: object, *, name: str) -> float:
     if not np.isfinite(resolved) or resolved <= 0.0:
         raise ValueError(f"{name} must be finite and positive")
     return resolved
+
+
+def _make_weights(
+    weights: NDArray[np.floating] | None,
+    *,
+    shape: tuple[int, int],
+    valid: NDArray[np.bool_] | None,
+    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+) -> NDArray[np.floating]:
+    if weights is None:
+        result = np.ones(shape, dtype=dtype)
+    else:
+        result = np.array(weights, dtype=dtype, copy=True)
+        if result.shape != shape:
+            raise ValueError(f"weights must have shape {shape}")
+    active = result if valid is None else result[valid]
+    if not np.all(np.isfinite(active)):
+        raise ValueError("active weights must contain only finite values")
+    if np.any(active < 0.0):
+        raise ValueError("active weights must be nonnegative")
+    if not np.any(active > 0.0):
+        raise ValueError("active weights must contain at least one positive value")
+    if valid is not None:
+        result[~valid] = 0.0
+    return result
 
 
 class _BasisState(enum.Enum):
@@ -221,16 +248,155 @@ class PBasexBasis:
         radial_center_range: tuple[float, float] | None = None,
         fit_radius: tuple[float, float] | None = None,
         weights: NDArray[np.floating] | None = None,
-    ) -> object:
-        """Factorize the prepared basis into an independent PBasex model.
+    ) -> PBasex:
+        """Factorize the prepared basis into an independent ``PBasex`` model.
 
-        This stub raises because the basis is not yet prepared.
+        Parameters
+        ----------
+        legendre_orders:
+            Subset of the basis orders, or ``None`` for all.
+        radial_center_range:
+            Closed physical-pixel interval *(R_min, R_max)* for radial
+            center columns, or ``None`` for all.
+        fit_radius:
+            Closed physical-pixel interval *(r_min, r_max)* for detector
+            solver rows, or ``None`` for all.
+        weights:
+            Full-grid residual weights validated before masking, or
+            ``None`` for uniform ones.
         """
         if self._state is not _BasisState.READY:
             raise PBasexBasisNotPreparedError(
                 "call prepare() before factorize()"
             )
-        raise NotImplementedError("factorize() not yet implemented")
+        if self._projected is None or self._grid is None:
+            raise RuntimeError("ready basis missing internal state")
+
+        grid = self._grid
+        resolved_dtype = self.dtype
+
+        # --- resolve selected orders ---
+        if legendre_orders is None:
+            selected_orders = list(self.legendre_orders)
+        else:
+            canonical = canonicalize_legendre_orders(legendre_orders)
+            for o in canonical:
+                if o not in self.legendre_orders:
+                    raise ValueError(
+                        f"legendre_orders {o} not in basis orders "
+                        f"{list(self.legendre_orders)}"
+                    )
+            selected_orders = [int(o) for o in canonical]
+
+        # --- resolve center column mask ---
+        if radial_center_range is None:
+            center_mask = np.ones(self.radial_centers.size, dtype=bool)
+            selected_centers = np.array(self.radial_centers, copy=True)
+        else:
+            r_min, r_max = radial_center_range
+            center_mask = (self.radial_centers >= r_min) & (
+                self.radial_centers <= r_max
+            )
+            if not np.any(center_mask):
+                raise ValueError(
+                    f"radial_center_range ({r_min}, {r_max}) selects no centers; "
+                    f"available range is [{self.radial_centers[0]}, "
+                    f"{self.radial_centers[-1]}]"
+                )
+            selected_centers = self.radial_centers[center_mask]
+
+        # --- resolve solver row mask ---
+        if isinstance(grid, PolarSamplingGrid):
+            full_shape = (self.n_theta, self.geometry.rmax + 1)
+            radii_2d = np.broadcast_to(
+                grid.radii[np.newaxis, :], (self.n_theta, grid.radii.size)
+            )
+            if fit_radius is None:
+                row_mask_2d = np.ones(full_shape, dtype=bool)
+            else:
+                r_min, r_max = fit_radius
+                row_mask_2d = (radii_2d >= r_min) & (radii_2d <= r_max)
+            solver_weights_2d = _make_weights(
+                weights, shape=full_shape, valid=None, dtype=resolved_dtype
+            )
+            solver_weights = solver_weights_2d[row_mask_2d]
+            if solver_weights.size == 0 or not np.any(solver_weights > 0):
+                raise ValueError(
+                    "selection must retain at least one positive-weight solver row"
+                )
+            # Build design matrix: slice each CSR block by rows and columns
+            design_blocks = []
+            for order in selected_orders:
+                csr = self._projected[order]
+                sub = csr[row_mask_2d.ravel(), :][:, center_mask]
+                design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
+            design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
+        else:
+            # Cartesian
+            cart_grid = grid
+            assert isinstance(cart_grid, CartesianSamplingGrid)
+            if fit_radius is None:
+                row_mask = cart_grid.valid
+            else:
+                r_min, r_max = fit_radius
+                row_mask = (
+                    cart_grid.valid
+                    & (cart_grid.radii >= r_min)
+                    & (cart_grid.radii <= r_max)
+                )
+            solver_weights_2d = _make_weights(
+                weights,
+                shape=cart_grid.valid.shape,
+                valid=cart_grid.valid,
+                dtype=resolved_dtype,
+            )
+            solver_weights = solver_weights_2d[row_mask]
+            if solver_weights.size == 0 or not np.any(solver_weights > 0):
+                raise ValueError(
+                    "selection must retain at least one positive-weight solver row"
+                )
+            n_valid = int(np.count_nonzero(cart_grid.valid))
+            design_blocks = []
+            for order in selected_orders:
+                csr = self._projected[order]
+                # CSR block has n_valid rows; we need to map row_mask to CSR rows
+                valid_indices = np.flatnonzero(cart_grid.valid.ravel())
+                row_selector = row_mask.ravel()[cart_grid.valid.ravel()]
+                sub = csr[row_selector, :][:, center_mask]
+                design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
+            design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
+
+        if design.shape[0] == 0 or design.shape[1] == 0:
+            raise ValueError(
+                "selection must retain at least one solver row and one basis column"
+            )
+
+        factors = factorize_weighted(design, solver_weights, dtype=resolved_dtype)
+
+        # Build row mask for transform-time data selection
+        if isinstance(grid, PolarSamplingGrid):
+            flat_row_mask: NDArray[np.bool_] | None = (
+                None if fit_radius is None else row_mask_2d.ravel()
+            )
+        else:
+            flat_row_mask = None  # Cartesian: valid + fit_radius already baked into CSR
+
+        selected_order_array = np.array(selected_orders, dtype=np.int64)
+        selected_order_array.setflags(write=False)
+        selected_centers.setflags(write=False)
+
+        return PBasex(
+            geometry=self.geometry,
+            legendre_orders=selected_order_array,
+            radial_centers=selected_centers,
+            fwhm=self.fwhm,
+            sampling=self.sampling,
+            dtype=resolved_dtype,
+            grid=grid,
+            factors=factors,
+            weights=solver_weights,
+            row_mask=flat_row_mask,
+        )
 
     def save(self, path: str) -> None:
         """Persist the ready basis to *path* as a directory artifact."""
