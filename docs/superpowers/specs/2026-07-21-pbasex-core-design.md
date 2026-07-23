@@ -108,8 +108,9 @@ Radial centers start at zero and advance by `radial_step`:
 0,\ \Delta R,\ 2\Delta R,\ldots
 \]
 
-where `radial_step` is a positive Python integer and defaults to 1. If `rmax` is not
-an exact multiple of `radial_step`, `rmax` is appended as the final center.
+where `radial_step` is a positive Python integer and defaults to 2 in the public
+transform. If `rmax` is not an exact multiple of `radial_step`, `rmax` is appended
+as the final center.
 
 ### Forward projection
 
@@ -178,10 +179,22 @@ SciPy stores the final factor as `Vh`. A transform computes
 \widehat c = V\operatorname{diag}(s^+)U^\mathsf{T}b.
 \]
 
-The default `rcond=0.0` retains every strictly positive singular value. A positive
-`rcond` retains \(s_i>\mathrm{rcond}\,s_{\max}\). Exact zero singular values always
-receive a Moore-Penrose reciprocal of zero. Since truncation happens while applying
-the factors, `rcond` is not part of the factorization cache key.
+Let \(m\) and \(n\) be the design-matrix dimensions and let
+\(\epsilon_{\mathrm{dtype}}\) be machine precision. Application uses
+
+\[
+\mathrm{rcond}_{\mathrm{effective}} =
+\max\left(\mathrm{rcond},
+          \epsilon_{\mathrm{dtype}}\max(m,n)\right).
+\]
+
+A singular value is retained only when
+\(s_i>\mathrm{rcond}_{\mathrm{effective}}s_{\max}\). Thus `rcond=0.0` uses the
+standard numerical-rank floor rather than inverting roundoff representations of a
+theoretical zero. A larger positive `rcond` applies additional truncation. Since
+truncation happens while applying the factors, `rcond` is not part of the
+factorization cache key. Rank-deficient systems return the numerical-rank
+minimum-norm solution.
 
 ## Sampling and Symmetry
 
@@ -201,6 +214,27 @@ i=0,\ldots,n_\theta-1.
 `n_theta` is a positive Python integer and defaults to 180. The canonical polar
 array shape is `(n_theta, rmax + 1)`, with angle as the first axis and radius as the
 second axis.
+
+For the default orders `[0, 2]`, let \(n_r=r_{\max}+1\) be the number of radial
+samples and let \(n_k\) be the number of radial centers. Each nonzero radius
+supplies at most two projected angular modes, while the \(r=0\) rows all describe
+the same detector coordinate. The default-order polar design therefore has at
+most
+
+\[
+1+2(n_r-1)
+\]
+
+independent constraints for \(2n_k\) coefficients. With `radial_step=1`,
+\(n_k=n_r\), so this default-order design is rank deficient by at least one. The
+public default `radial_step=2` avoids this structural deficit for ordinary
+\(r_{\max}\ge2\) configurations and matches the laboratory reference center
+spacing. Higher sparse Legendre orders can span additional projected angular modes,
+so the default-order bound does not generalize by substituting the number of
+requested orders. Explicit finer center spacing remains valid but may return a
+non-unique minimum-norm coefficient vector. The Cartesian backend supplies
+additional independent detector points when individual coefficients must remain
+identifiable.
 
 Sampling coordinates are
 
@@ -353,7 +387,7 @@ PBasex(
     legendre_orders=None,
     rmax=None,
     fwhm=2.0,
-    radial_step=1,
+    radial_step=2,
     n_theta=180,
     projection_step=0.1,
     projection_cutoff=10.0,
@@ -631,6 +665,11 @@ slice and polar projection arrays are each 180 by 512, its Cartesian projection 
 92,160 by 1,285 and occupies approximately 451.8 MiB. These files remain external
 test data.
 
+Requested Cartesian reconstruction is evaluated in pixel blocks. If a block has
+\(q\) pixels, its radial basis has \(n_kq\) elements and its angular basis has
+\(n_lq\) elements. The implementation bounds \(\max(n_k,n_l)q\), avoiding the
+unblocked \(n_kN^2\) temporary array for an \(N\) by \(N\) image.
+
 ## Module Boundaries
 
 Source is split into focused modules under `src/pypbasex/`:
@@ -675,7 +714,7 @@ Tests cover:
 * reconstruction of \(G\) from economy SVD factors
 * known coefficient recovery in an overdetermined synthetic system
 * weighted recovery and zero-weight masking on the solver grid
-* exact-zero singular values
+* numerical null-space singular values
 * transform-time `rcond` truncation
 * a synthetic PECD case with orders `[0, 1, 2, 3]`
 * `harmonics`, intensity, beta, and zero-denominator behavior
@@ -709,14 +748,14 @@ angular-first layout, radial-step convention, and column ordering.
 The first implementation is acceptable when:
 
 * arbitrary canonicalized even and odd Legendre orders recover known synthetic
-  coefficients
+  coefficients on an identifiable solver grid
 * a top-bottom antisymmetric odd component retains its sign
 * centered odd and even square inputs follow the same physical coordinate convention
 * serial and parallel basis generation produce numerically equivalent projections
 * repeated notebook calls reuse memory when disk caching is disabled
 * disk artifacts are memory mappable, self-describing, validated, and atomically
   published
-* default unregularized SVD and positive `rcond` behavior are independently tested
+* default numerical-rank SVD and positive `rcond` behavior are independently tested
 * public outputs expose raw coefficients, radial harmonics, PyAbel-compatible
   intensity, and beta values
 * the NumPy and SciPy core remains independent of PyAbel and joblib

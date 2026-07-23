@@ -5,7 +5,11 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import eval_legendre
 
-from pypbasex.projection import project_basis_point, project_polar_block
+from pypbasex.projection import (
+    project_basis_point,
+    project_cartesian_block,
+    project_polar_block,
+)
 
 _GAUSSIAN_EXPONENT = 4.0 * np.log(2.0)
 
@@ -110,6 +114,62 @@ def test_polar_block_layout_is_angle_radius_center() -> None:
     assert block.shape == (3, 2, 2)
     np.testing.assert_allclose(block[2], -block[0], atol=1e-12)
     np.testing.assert_allclose(block[1], 0.0, atol=1e-12)
+
+
+def test_cartesian_projection_block_pairs_each_point_with_all_centers() -> None:
+    radii = np.array([1.0, 2.0])
+    cosine = np.array([0.5, -0.25])
+    centers = np.array([0.0, 2.0, 4.0])
+
+    block = project_cartesian_block(
+        radii=radii,
+        detector_cosine=cosine,
+        centers=centers,
+        legendre_order=1,
+        projection_step=0.05,
+    )
+
+    assert block.shape == (2, 3)
+    for point in range(2):
+        for center in range(3):
+            np.testing.assert_allclose(
+                block[point, center],
+                project_basis_point(
+                    radii[point],
+                    cosine[point],
+                    centers[center],
+                    1,
+                    projection_step=0.05,
+                ),
+            )
+
+
+@pytest.mark.parametrize(
+    ("radii", "cosine", "centers", "message"),
+    [
+        ([[1.0]], [0.5], [1.0], "one-dimensional"),
+        ([1.0], [[0.5]], [1.0], "one-dimensional"),
+        ([1.0], [0.5], [[1.0]], "one-dimensional"),
+        ([1.0, 2.0], [0.5], [1.0], "same length"),
+        ([np.nan], [0.5], [1.0], "finite"),
+        ([-1.0], [0.5], [1.0], "nonnegative"),
+        ([1.0], [1.1], [1.0], "from -1 through 1"),
+        ([1.0], [0.5], [-1.0], "nonnegative"),
+    ],
+)
+def test_invalid_cartesian_projection_vectors_are_rejected(
+    radii: object,
+    cosine: object,
+    centers: object,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        project_cartesian_block(
+            radii=radii,
+            detector_cosine=cosine,
+            centers=centers,
+            legendre_order=0,
+        )
 
 
 @pytest.mark.parametrize(

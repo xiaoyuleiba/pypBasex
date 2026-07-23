@@ -1,0 +1,202 @@
+import numpy as np
+import pytest
+
+from pypbasex.solver import (
+    assemble_polar_design,
+    factorize_weighted,
+    solve_weighted,
+)
+
+
+def test_polar_design_uses_angle_radius_rows_and_order_center_columns() -> None:
+    projected = np.arange(16, dtype=np.float64).reshape(2, 2, 2, 2)
+
+    design = assemble_polar_design(projected)
+
+    expected = np.array(
+        [
+            [0.0, 1.0, 8.0, 9.0],
+            [2.0, 3.0, 10.0, 11.0],
+            [4.0, 5.0, 12.0, 13.0],
+            [6.0, 7.0, 14.0, 15.0],
+        ]
+    )
+    np.testing.assert_array_equal(design, expected)
+
+
+def test_economy_factors_reconstruct_weighted_design_matrix() -> None:
+    design = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0]])
+    weights = np.array([1.0, 2.0, 0.5])
+
+    factors = factorize_weighted(design, weights)
+
+    assert factors.u.shape == (3, 2)
+    assert factors.s.shape == (2,)
+    assert factors.vh.shape == (2, 2)
+    np.testing.assert_allclose(
+        (factors.u * factors.s) @ factors.vh,
+        weights[:, np.newaxis] * design,
+        rtol=1e-13,
+        atol=1e-13,
+    )
+
+
+def test_weighted_solver_recovers_known_coefficients() -> None:
+    design = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, -1.0]])
+    expected = np.array([2.0, -3.0])
+    weights = np.array([1.0, 0.0, 2.0, 0.5])
+
+    actual = solve_weighted(
+        factorize_weighted(design, weights),
+        design @ expected,
+    )
+
+    np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-13)
+
+
+def test_rcond_is_applied_when_solving_not_factorizing() -> None:
+    design = np.diag([4.0, 1.0])
+    factors = factorize_weighted(design)
+
+    untruncated = solve_weighted(factors, np.array([4.0, 1.0]))
+    truncated = solve_weighted(factors, np.array([4.0, 1.0]), rcond=0.3)
+
+    np.testing.assert_allclose(untruncated, [1.0, 1.0])
+    np.testing.assert_allclose(truncated, [1.0, 0.0])
+
+
+def test_exact_zero_singular_values_have_zero_reciprocal() -> None:
+    factors = factorize_weighted(np.zeros((3, 2)))
+
+    np.testing.assert_array_equal(solve_weighted(factors, np.ones(3)), [0.0, 0.0])
+
+
+def test_default_solver_truncates_numerical_null_space() -> None:
+    design = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+    data = np.array([1e-12, -1e-12, 1e-12])
+
+    actual = solve_weighted(factorize_weighted(design), data)
+
+    np.testing.assert_allclose(actual, [1e-12 / 14.0, 1e-12 / 14.0])
+
+
+def test_factorization_owns_immutable_weights_and_factor_arrays() -> None:
+    weights = np.array([1.0, 2.0, 3.0])
+
+    factors = factorize_weighted(
+        np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+        weights,
+    )
+    weights[:] = 0.0
+
+    np.testing.assert_array_equal(factors.weights, [1.0, 2.0, 3.0])
+    for values in (factors.u, factors.s, factors.vh, factors.weights):
+        assert not values.flags.writeable
+
+
+def test_solver_preserves_float32() -> None:
+    design = np.array([[1.0], [2.0]], dtype=np.float32)
+
+    factors = factorize_weighted(design, dtype=np.float32)
+    coefficients = solve_weighted(factors, np.array([3.0, 6.0], dtype=np.float32))
+
+    assert factors.u.dtype == np.float32
+    assert factors.s.dtype == np.float32
+    assert factors.vh.dtype == np.float32
+    assert factors.weights.dtype == np.float32
+    assert coefficients.dtype == np.float32
+    assert (
+        assemble_polar_design(
+            np.ones((1, 2, 2, 1), dtype=np.float32),
+            dtype=np.float32,
+        ).dtype
+        == np.float32
+    )
+
+
+@pytest.mark.parametrize(
+    ("design", "message"),
+    [
+        ([1.0, 2.0], "two-dimensional"),
+        (np.ones((1, 1, 1)), "two-dimensional"),
+        (np.empty((0, 1)), "nonempty"),
+        (np.empty((1, 0)), "nonempty"),
+        (np.ones((1, 2)), "at least as many"),
+        (np.array([[1.0], [np.nan]]), "finite"),
+    ],
+)
+def test_invalid_design_matrix_is_rejected(
+    design: object,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        factorize_weighted(design)
+
+
+@pytest.mark.parametrize(
+    ("weights", "message"),
+    [
+        ([[1.0], [1.0]], "one-dimensional"),
+        ([1.0], "one entry per"),
+        ([1.0, -1.0], "nonnegative"),
+        ([1.0, np.nan], "finite"),
+        ([0.0, 0.0], "positive"),
+    ],
+)
+def test_invalid_weights_are_rejected(weights: object, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        factorize_weighted(np.ones((2, 1)), weights)
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ([[1.0], [2.0]], "one-dimensional"),
+        ([1.0], "one entry per"),
+        ([1.0, np.inf], "finite"),
+    ],
+)
+def test_invalid_solver_data_is_rejected(data: object, message: str) -> None:
+    factors = factorize_weighted(np.ones((2, 1)))
+
+    with pytest.raises(ValueError, match=message):
+        solve_weighted(factors, data)
+
+
+@pytest.mark.parametrize(
+    ("rcond", "error"),
+    [
+        (True, TypeError),
+        (-1.0, ValueError),
+        (np.inf, ValueError),
+    ],
+)
+def test_invalid_rcond_is_rejected(
+    rcond: object,
+    error: type[Exception],
+) -> None:
+    factors = factorize_weighted(np.ones((2, 1)))
+
+    with pytest.raises(error, match="rcond"):
+        solve_weighted(factors, np.ones(2), rcond=rcond)
+
+
+@pytest.mark.parametrize(
+    "projected",
+    [
+        np.ones((2, 2, 2)),
+        np.empty((0, 2, 2, 1)),
+        np.full((1, 2, 2, 1), np.nan),
+    ],
+)
+def test_invalid_polar_projection_array_is_rejected(
+    projected: np.ndarray,
+) -> None:
+    with pytest.raises(ValueError):
+        assemble_polar_design(projected)
+
+
+@pytest.mark.parametrize("dtype", [int, np.float16, np.int64])
+def test_invalid_solver_dtype_is_rejected(dtype: object) -> None:
+    with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):
+        factorize_weighted(np.ones((2, 1)), dtype=dtype)
