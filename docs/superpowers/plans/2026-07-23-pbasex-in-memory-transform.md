@@ -380,9 +380,11 @@ owned immutable copies in the selected dtype.
 
 `solve_weighted` validates finite one-dimensional data and finite nonnegative real
 `rcond`, forms `b = weights * data`, and uses
-`vh.T @ (reciprocal * (u.T @ b))`. A singular value is retained only when it is
-strictly positive and, for positive `rcond`, strictly greater than
-`rcond * s.max()`.
+`vh.T @ (reciprocal * (u.T @ b))`. The effective relative cutoff is
+`max(rcond, np.finfo(dtype).eps * max(n_samples, n_basis))`; a singular value is
+retained only when it is strictly greater than that cutoff times `s.max()`.
+Rank-deficient systems therefore return the numerical-rank minimum-norm solution
+without amplifying roundoff representations of theoretical zero singular values.
 
 - [ ] **Step 7: Run focused and complete tests**
 
@@ -534,8 +536,8 @@ compute `harmonics = coefficients @ radial_basis`. If order zero exists, calcula
 where its denominator is exactly zero. If zero is absent, all three derived fields
 are `None`.
 
-For requested reconstruction, evaluate the separable Gaussian and Legendre basis at
-every Cartesian pixel using
+For requested reconstruction, evaluate the separable Gaussian and Legendre basis in
+bounded Cartesian-pixel blocks using
 `x = column - origin_column`, `y = origin_row - row`,
 `cos(theta) = y / hypot(x, y)` with zero at the origin. Contract coefficients,
 angular values, and radial values without materializing one array per `(l, k)`.
@@ -662,7 +664,7 @@ class PBasex:
         legendre_orders: Sequence[int] | None = None,
         rmax: int | None = None,
         fwhm: Real = 2.0,
-        radial_step: int = 1,
+        radial_step: int = 2,
         n_theta: int = 180,
         projection_step: Real = 0.1,
         projection_cutoff: Real = 10.0,
@@ -687,7 +689,7 @@ def pbasex_transform(
     legendre_orders: Sequence[int] | None = None,
     rmax: int | None = None,
     fwhm: Real = 2.0,
-    radial_step: int = 1,
+    radial_step: int = 2,
     n_theta: int = 180,
     projection_step: Real = 0.1,
     projection_cutoff: Real = 10.0,
@@ -706,6 +708,15 @@ assemble the design matrix, flatten weights angle-first then radius. For Cartesi
 sampling, select valid points from the right-half grid, generate one
 `(n_valid, n_centers)` block per order, concatenate in canonical order, and select
 only valid weights. Factorize exactly once and retain the immutable factors.
+
+For the default orders `[0, 2]`, each nonzero polar radius supplies at most two
+projected angular modes and the origin supplies one independent detector coordinate.
+With `n_r` radial samples and `n_k` centers, this gives at most
+`1 + 2 * (n_r - 1)` independent constraints for `2 * n_k` coefficients. The public
+`radial_step=2` default avoids the resulting `radial_step=1` deficit for ordinary
+`rmax >= 2` grids. Other order sets can span a different number of projected
+angular modes; any rank-deficient configuration returns its numerical-rank
+minimum-norm result.
 
 `transform` validates the source image shape, samples with the configured backend,
 selects valid Cartesian entries where needed, solves with transform-time `rcond`,

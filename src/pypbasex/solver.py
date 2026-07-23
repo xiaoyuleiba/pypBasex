@@ -114,7 +114,7 @@ def solve_weighted(
     *,
     rcond: Real = 0.0,
 ) -> NDArray[np.floating]:
-    """Apply immutable SVD factors with transform-time singular-value truncation."""
+    """Apply SVD factors with numerical-rank and transform-time truncation."""
     if not isinstance(factors, SVDFactors):
         raise TypeError("factors must be SVDFactors")
     dtype = factors.s.dtype
@@ -131,10 +131,13 @@ def solve_weighted(
     if not np.isfinite(resolved_rcond) or resolved_rcond < 0.0:
         raise ValueError("rcond must be finite and nonnegative")
 
+    numerical_rcond = np.finfo(dtype).eps * max(
+        factors.u.shape[0],
+        factors.vh.shape[1],
+    )
+    effective_rcond = max(resolved_rcond, numerical_rcond)
+    retained = factors.s > dtype.type(effective_rcond) * factors.s[0]
     reciprocal = np.zeros_like(factors.s)
-    retained = factors.s > 0.0
-    if resolved_rcond > 0.0:
-        retained &= factors.s > dtype.type(resolved_rcond) * factors.s[0]
     np.divide(
         dtype.type(1.0),
         factors.s,

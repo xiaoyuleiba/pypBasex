@@ -71,6 +71,15 @@ def test_exact_zero_singular_values_have_zero_reciprocal() -> None:
     np.testing.assert_array_equal(solve_weighted(factors, np.ones(3)), [0.0, 0.0])
 
 
+def test_default_solver_truncates_numerical_null_space() -> None:
+    design = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+    data = np.array([1e-12, -1e-12, 1e-12])
+
+    actual = solve_weighted(factorize_weighted(design), data)
+
+    np.testing.assert_allclose(actual, [1e-12 / 14.0, 1e-12 / 14.0])
+
+
 def test_factorization_owns_immutable_weights_and_factor_arrays() -> None:
     weights = np.array([1.0, 2.0, 3.0])
 

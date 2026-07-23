@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+import pypbasex.result as result_module
 from pypbasex.geometry import DetectorGeometry
 from pypbasex.result import build_result
 
@@ -93,6 +94,46 @@ def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
         result.reconstructed[:, 4],
     )
     assert result.reconstructed[0, 0] == 0.0
+
+
+def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = result_module.gaussian_radial_basis
+    radial_sizes: list[int] = []
+
+    def recording_radial_basis(
+        radii: object,
+        centers: object,
+        **keywords: object,
+    ) -> np.ndarray:
+        radial_sizes.append(np.asarray(radii).size)
+        return original(radii, centers, **keywords)
+
+    monkeypatch.setattr(
+        result_module,
+        "_RECONSTRUCTION_BASIS_ELEMENTS",
+        6,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        result_module,
+        "gaussian_radial_basis",
+        recording_radial_basis,
+    )
+
+    result = build_result(
+        geometry=DetectorGeometry.create((5, 5), rmax=2),
+        radial_centers=np.array([0.0, 1.0, 2.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0, 0.5, 0.25]]),
+        fwhm=2.0,
+        reconstruct=True,
+    )
+
+    assert result.reconstructed is not None
+    assert radial_sizes[0] == 3
+    assert max(radial_sizes[1:]) <= 2
 
 
 def test_result_arrays_are_owned_and_read_only() -> None:

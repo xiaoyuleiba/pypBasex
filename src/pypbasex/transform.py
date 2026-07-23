@@ -72,6 +72,30 @@ def _validated_weights(
     return result
 
 
+def _freeze_sampling_grid(
+    grid: PolarSamplingGrid | CartesianSamplingGrid,
+) -> None:
+    if isinstance(grid, PolarSamplingGrid):
+        arrays = (
+            grid.radii,
+            grid.theta,
+            grid.rows,
+            grid.columns_positive,
+            grid.columns_negative,
+        )
+    else:
+        arrays = (
+            grid.rows,
+            grid.columns,
+            grid.reflected_columns,
+            grid.radii,
+            grid.detector_cosine,
+            grid.valid,
+        )
+    for values in arrays:
+        values.setflags(write=False)
+
+
 class PBasex:
     """Reusable immutable in-memory solver for one detector geometry.
 
@@ -79,6 +103,8 @@ class PBasex:
     in pixels with `x = column - cx`, `y = cy - row`, and theta from `+y`.
     Polar weights have shape `(n_theta, rmax + 1)`. Cartesian weights have shape
     `(N, N - ceil(cx))`, with entries outside the valid-radius mask ignored.
+    Polar grids with more coefficient columns than independent angular-radial
+    constraints return the numerical-rank minimum-norm solution.
     """
 
     __slots__ = (
@@ -106,7 +132,7 @@ class PBasex:
         legendre_orders: Sequence[int] | None = None,
         rmax: int | None = None,
         fwhm: Real = 2.0,
-        radial_step: int = 1,
+        radial_step: int = 2,
         n_theta: int = 180,
         projection_step: Real = 0.1,
         projection_cutoff: Real = 10.0,
@@ -198,6 +224,7 @@ class PBasex:
             design = np.concatenate(projected_blocks, axis=1)
             solver_weights = resolved_weights[grid.valid]
 
+        _freeze_sampling_grid(grid)
         self.geometry = geometry
         self.legendre_orders = orders
         self.radial_centers = centers
@@ -238,8 +265,9 @@ class PBasex:
     ) -> PBasexResult:
         """Invert one image shaped like the configured `(row, column)` detector.
 
-        `rcond` truncates singular values at transform time. Returned coefficients
-        have shape `(n_orders, n_centers)`, and harmonics have shape
+        `rcond` sets a relative cutoff no lower than the dtype-dependent
+        numerical-rank floor. Returned coefficients have shape
+        `(n_orders, n_centers)`, and harmonics have shape
         `(n_orders, rmax + 1)`. With `reconstruct=True`, `reconstructed` has the
         configured square image shape and uses theta from detector `+y`.
         """
@@ -296,7 +324,7 @@ def pbasex_transform(
     legendre_orders: Sequence[int] | None = None,
     rmax: int | None = None,
     fwhm: Real = 2.0,
-    radial_step: int = 1,
+    radial_step: int = 2,
     n_theta: int = 180,
     projection_step: Real = 0.1,
     projection_cutoff: Real = 10.0,

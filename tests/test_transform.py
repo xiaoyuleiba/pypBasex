@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import fields
 
 import numpy as np
 import pytest
@@ -58,6 +59,7 @@ def test_cartesian_one_shot_recovers_even_and_odd_coefficients() -> None:
         legendre_orders=[1, 0, 1],
         rmax=2,
         n_theta=8,
+        radial_step=1,
         projection_step=0.05,
         sampling="cartesian",
     )
@@ -65,6 +67,29 @@ def test_cartesian_one_shot_recovers_even_and_odd_coefficients() -> None:
     assert isinstance(result, PBasexResult)
     np.testing.assert_allclose(result.coefficients, coefficients, atol=2e-9)
     assert result.harmonics[1, 1] > 0.0
+
+
+def test_default_polar_transform_recovers_known_even_coefficients() -> None:
+    coefficients = np.array([[1.0, 0.1], [0.3, -0.05]])
+    image = synthetic_projected_image(
+        image_shape=(5, 5),
+        radial_centers=np.array([0.0, 2.0]),
+        legendre_orders=np.array([0, 2]),
+        coefficients=coefficients,
+        fwhm=2.0,
+        projection_step=0.05,
+    )
+
+    result = pbasex_transform(
+        image,
+        legendre_orders=[0, 2],
+        rmax=2,
+        n_theta=8,
+        projection_step=0.05,
+        sampling="polar",
+    )
+
+    np.testing.assert_allclose(result.coefficients, coefficients, atol=0.04)
 
 
 def test_pbasex_instance_reuses_its_in_memory_factorization() -> None:
@@ -116,6 +141,7 @@ def test_polar_weighted_fit_masks_a_corrupted_solver_sample() -> None:
         legendre_orders=[0],
         rmax=2,
         n_theta=2,
+        radial_step=1,
         projection_step=0.05,
         sampling="polar",
     )
@@ -124,6 +150,7 @@ def test_polar_weighted_fit_masks_a_corrupted_solver_sample() -> None:
         legendre_orders=[0],
         rmax=2,
         n_theta=2,
+        radial_step=1,
         projection_step=0.05,
         sampling="polar",
         weights=weights,
@@ -226,6 +253,22 @@ def test_pbasex_configuration_cannot_be_reassigned(
 
     with pytest.raises(AttributeError, match="immutable"):
         setattr(transform, attribute, value)
+
+
+@pytest.mark.parametrize("sampling", ["polar", "cartesian"])
+def test_pbasex_sampling_grid_arrays_cannot_be_modified(sampling: str) -> None:
+    transform = PBasex(
+        (5, 5),
+        rmax=1,
+        n_theta=4,
+        legendre_orders=[0],
+        sampling=sampling,
+    )
+
+    for field in fields(transform._grid):
+        values = getattr(transform._grid, field.name)
+        with pytest.raises(ValueError, match="read-only"):
+            values.flat[0] = values.flat[0]
 
 
 @pytest.mark.parametrize(

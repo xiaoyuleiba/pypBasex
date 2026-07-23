@@ -13,6 +13,7 @@ from pypbasex.basis import gaussian_radial_basis, legendre_angular_basis
 from pypbasex.geometry import DetectorGeometry
 
 _AXIS_CONVENTION = "theta from +y; x=column-cx; y=cy-row"
+_RECONSTRUCTION_BASIS_ELEMENTS = 1 << 20
 
 
 def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
@@ -147,23 +148,33 @@ def build_result(
         cartesian_radii = np.hypot(x, y)
         cosine = np.zeros_like(cartesian_radii)
         np.divide(y, cartesian_radii, out=cosine, where=cartesian_radii > 0.0)
-        radial_values = gaussian_radial_basis(
-            cartesian_radii.ravel(),
-            centers,
-            fwhm=fwhm,
-            dtype=resolved_dtype,
+        flat_radii = cartesian_radii.ravel()
+        flat_cosine = cosine.ravel()
+        block_size = max(
+            1,
+            _RECONSTRUCTION_BASIS_ELEMENTS // max(centers.size, orders.size),
         )
-        angular_values = legendre_angular_basis(
-            cosine.ravel(),
-            orders.tolist(),
-            dtype=resolved_dtype,
-        )
-        radial_components = coefficient_values @ radial_values
-        reconstructed = np.sum(
-            radial_components * angular_values,
-            axis=0,
-            dtype=resolved_dtype,
-        ).reshape(geometry.image_shape)
+        reconstructed_flat = np.empty(flat_radii.size, dtype=resolved_dtype)
+        for start in range(0, flat_radii.size, block_size):
+            stop = min(start + block_size, flat_radii.size)
+            radial_values = gaussian_radial_basis(
+                flat_radii[start:stop],
+                centers,
+                fwhm=fwhm,
+                dtype=resolved_dtype,
+            )
+            angular_values = legendre_angular_basis(
+                flat_cosine[start:stop],
+                orders.tolist(),
+                dtype=resolved_dtype,
+            )
+            radial_components = coefficient_values @ radial_values
+            reconstructed_flat[start:stop] = np.sum(
+                radial_components * angular_values,
+                axis=0,
+                dtype=resolved_dtype,
+            )
+        reconstructed = reconstructed_flat.reshape(geometry.image_shape)
         reconstructed[cartesian_radii > geometry.rmax] = 0.0
 
     return PBasexResult(
