@@ -369,3 +369,137 @@ class TestPBasexBasisFactorize:
         weights[0, 0] = 0.0
         model = basis.factorize(weights=weights)
         assert model.factors.weights.shape[0] == 4 * 4
+
+
+class TestPBasexBasisPersistence:
+    """Tests for basis save() and load()."""
+
+    def test_save_and_load_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        loaded = PBasexBasis.load(target)
+        assert loaded._state is _BasisState.READY
+        assert loaded.sampling == basis.sampling
+        np.testing.assert_array_equal(loaded.legendre_orders, basis.legendre_orders)
+        np.testing.assert_array_equal(loaded.radial_centers, basis.radial_centers)
+
+    def test_save_requires_ready_state(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
+        with pytest.raises(PBasexBasisNotPreparedError, match="prepare"):
+            basis.save(str(tmp_path / "test"))
+
+    def test_save_rejects_existing_target(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        with pytest.raises(FileExistsError):
+            basis.save(target)
+
+    def test_save_requires_existing_parent_dir(self) -> None:
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare()
+        with pytest.raises(FileNotFoundError):
+            basis.save("/nonexistent_dir_xyz/test_basis")
+
+    def test_artifact_layout_matches_spec(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0, 1], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        import os
+
+        contents = sorted(os.listdir(target))
+        assert "metadata.json" in contents
+        assert "radial_centers.npy" in contents
+        assert "sampling_grid" in contents
+        assert "projected" in contents
+        projected_files = sorted(os.listdir(os.path.join(target, "projected")))
+        assert "order_0.npz" in projected_files
+        assert "order_1.npz" in projected_files
+
+    def test_load_works_without_immediately_loading_orders(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        loaded = PBasexBasis.load(target)
+        assert loaded._state is _BasisState.READY
+        # Orders should not be loaded yet (lazy)
+        assert loaded._projected_loaded == {}
+
+    def test_first_factorize_loads_and_caches_order(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        loaded = PBasexBasis.load(target)
+        assert 0 not in loaded._projected_loaded
+        model = loaded.factorize()
+        assert 0 in loaded._projected_loaded
+
+    def test_per_order_load_is_instance_local(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        loaded_a = PBasexBasis.load(target)
+        loaded_b = PBasexBasis.load(target)
+        loaded_a.factorize()
+        assert 0 not in loaded_b._projected_loaded
+
+    def test_cartesian_basis_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            sampling="cartesian",
+        )
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        basis.save(target)
+        loaded = PBasexBasis.load(target)
+        assert loaded.sampling == "cartesian"
+        model = loaded.factorize()
+        result = model.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 1
+
+    def test_save_is_atomic_no_partial_publish(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare()
+        target = str(tmp_path / "test_basis")
+        import os as os_module
+
+        original_replace = os_module.replace
+
+        def failing_replace(src, dst, **kw):  # type: ignore[no-untyped-def]
+            raise OSError("simulated failure")
+
+        monkeypatch.setattr(os_module, "replace", failing_replace)
+        with pytest.raises(OSError, match="simulated"):
+            basis.save(target)
+        # Target should not exist
+        assert not os_module.path.exists(target)
+
+    def test_load_rejects_missing_directory(self) -> None:
+        with pytest.raises(FileNotFoundError):
+            PBasexBasis.load("/nonexistent_dir_xyz/basis")
+
+    def test_load_rejects_missing_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        import os
+
+        target = str(tmp_path / "bad_basis")
+        os.makedirs(target)
+        with pytest.raises(RuntimeError):
+            PBasexBasis.load(target)

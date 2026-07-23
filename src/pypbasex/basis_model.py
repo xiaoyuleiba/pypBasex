@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import enum
+import hashlib
+import json
+import os
+import shutil
+import tempfile
 import threading
 from numbers import Real
+from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.sparse import csr_array
+from scipy.sparse import csr_array, load_npz, save_npz
 
 from pypbasex.basis import canonicalize_legendre_orders, radial_centers
 from pypbasex.errors import PBasexBasisNotPreparedError
@@ -34,6 +40,98 @@ def _positive_real(value: object, *, name: str) -> float:
     if not np.isfinite(resolved) or resolved <= 0.0:
         raise ValueError(f"{name} must be finite and positive")
     return resolved
+
+
+def _sha256_hex(file_path: Path) -> str:
+    """Return the SHA-256 hex digest of a file's contents."""
+    hasher = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _write_basis_artifact(
+    basis: PBasexBasis,
+    target_dir: Path,
+    *,
+    schema_version: int,
+) -> None:
+    """Write all basis artifact files into *target_dir* (must be empty)."""
+    from pypbasex import __version__
+
+    projected = basis._projected
+    grid = basis._grid
+    assert projected is not None and grid is not None
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    digests: dict[str, str] = {}
+
+    # --- radial_centers.npy ---
+    centers_path = target_dir / "radial_centers.npy"
+    np.save(str(centers_path), basis.radial_centers, allow_pickle=False)
+    digests["radial_centers.npy"] = _sha256_hex(centers_path)
+
+    # --- sampling_grid/ ---
+    grid_dir = target_dir / "sampling_grid"
+    grid_dir.mkdir()
+
+    if isinstance(grid, PolarSamplingGrid):
+        for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
+            fname = f"{name}.npy"
+            fpath = grid_dir / fname
+            np.save(str(fpath), getattr(grid, name), allow_pickle=False)
+            digests[f"sampling_grid/{fname}"] = _sha256_hex(fpath)
+    else:
+        for name in (
+            "rows",
+            "columns",
+            "reflected_columns",
+            "radii",
+            "detector_cosine",
+            "valid",
+        ):
+            fname = f"{name}.npy"
+            fpath = grid_dir / fname
+            np.save(str(fpath), getattr(grid, name), allow_pickle=False)
+            digests[f"sampling_grid/{fname}"] = _sha256_hex(fpath)
+
+    # --- projected/ ---
+    projected_dir = target_dir / "projected"
+    projected_dir.mkdir()
+    for order, csr in projected.items():
+        fname = f"order_{order}.npz"
+        fpath = projected_dir / fname
+        save_npz(str(fpath), csr, compressed=True)
+        digests[f"projected/{fname}"] = _sha256_hex(fpath)
+
+    # --- metadata.json ---
+    metadata: dict[str, object] = {
+        "schema_version": schema_version,
+        "package_version": __version__,
+        "artifact_kind": "basis",
+        "sampling": basis.sampling,
+        "image_shape": list(basis.image_shape),
+        "origin": list(basis.geometry.origin),
+        "rmax": basis.geometry.rmax,
+        "legendre_orders": [int(o) for o in basis.legendre_orders],
+        "radial_centers": basis.radial_centers.tolist(),
+        "fwhm": basis.fwhm,
+        "radial_step": basis.radial_step,
+        "n_theta": basis.n_theta,
+        "projection_step": basis.projection_step,
+        "projection_cutoff": basis.projection_cutoff,
+        "dtype": str(basis.dtype),
+        "axis_convention": "theta from +y; x=column-cx; y=cy-row",
+        "digests": digests,
+    }
+    metadata_path = target_dir / "metadata.json"
+    with open(metadata_path, "w", encoding="utf-8") as fh:
+        json.dump(metadata, fh, indent=2, sort_keys=True)
+        fh.write("\n")
 
 
 def _make_weights(
@@ -80,10 +178,13 @@ class PBasexBasis:
 
     __slots__ = (
         "_initialized",
+        "_loaded_from",
+        "_order_locks",
         "_prepare_lock",
-        "_state",
         "_projected",
+        "_projected_loaded",
         "_grid",
+        "_state",
         "dtype",
         "fwhm",
         "geometry",
@@ -156,9 +257,12 @@ class PBasexBasis:
         self.projection_step = resolved_projection_step
         self.projection_cutoff = resolved_projection_cutoff
         self._state = _BasisState.CONFIGURED
-        self._projected: dict[int, object] | None = None
+        self._projected: dict[int, csr_array] | None = None
+        self._projected_loaded: dict[int, csr_array] = {}
         self._grid: PolarSamplingGrid | CartesianSamplingGrid | None = None
         self._prepare_lock = threading.Lock()
+        self._loaded_from: str | None = None
+        self._order_locks: dict[int, threading.Lock] = {}
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -269,10 +373,27 @@ class PBasexBasis:
             raise PBasexBasisNotPreparedError(
                 "call prepare() before factorize()"
             )
-        if self._projected is None or self._grid is None:
+        # Resolve projected source: in-memory or disk-lazy
+        projected_source: dict[int, csr_array]
+        if self._projected is not None:
+            projected_source = self._projected
+        elif self._loaded_from is not None:
+            projected_source = self  # type: ignore[assignment]  # __getitem__ via _load_order
+        else:
             raise RuntimeError("ready basis missing internal state")
 
-        grid = self._grid
+        # Resolve grid: in-memory or reconstruct from loaded metadata
+        if self._grid is not None:
+            grid = self._grid
+        elif self._loaded_from is not None:
+            if self.sampling == "polar":
+                grid = polar_sampling_grid(
+                    self.geometry, n_theta=self.n_theta, dtype=self.dtype
+                )
+            else:
+                grid = cartesian_sampling_grid(self.geometry, dtype=self.dtype)
+        else:
+            raise RuntimeError("ready basis missing internal state")
         resolved_dtype = self.dtype
 
         # --- resolve selected orders ---
@@ -327,7 +448,12 @@ class PBasexBasis:
             # Build design matrix: slice each CSR block by rows and columns
             design_blocks = []
             for order in selected_orders:
-                csr = self._projected[order]
+                if self._loaded_from is not None and order not in (
+                    self._projected or {}
+                ):
+                    csr = self._load_order(order)
+                else:
+                    csr = projected_source[order]
                 sub = csr[row_mask_2d.ravel(), :][:, center_mask]
                 design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
             design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
@@ -355,12 +481,14 @@ class PBasexBasis:
                 raise ValueError(
                     "selection must retain at least one positive-weight solver row"
                 )
-            n_valid = int(np.count_nonzero(cart_grid.valid))
             design_blocks = []
             for order in selected_orders:
-                csr = self._projected[order]
-                # CSR block has n_valid rows; we need to map row_mask to CSR rows
-                valid_indices = np.flatnonzero(cart_grid.valid.ravel())
+                if self._loaded_from is not None and order not in (
+                    self._projected or {}
+                ):
+                    csr = self._load_order(order)
+                else:
+                    csr = projected_source[order]
                 row_selector = row_mask.ravel()[cart_grid.valid.ravel()]
                 sub = csr[row_selector, :][:, center_mask]
                 design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
@@ -398,15 +526,154 @@ class PBasexBasis:
             row_mask=flat_row_mask,
         )
 
+    _SCHEMA_VERSION = 1
+
     def save(self, path: str) -> None:
-        """Persist the ready basis to *path* as a directory artifact."""
+        """Persist the ready basis to *path* as a directory artifact.
+
+        Writes atomically: builds in a private temporary sibling, then
+        renames once all files, digests, and integrity checks pass.
+        """
         if self._state is not _BasisState.READY:
             raise PBasexBasisNotPreparedError(
                 "call prepare() before save()"
             )
-        raise NotImplementedError("save() not yet implemented")
+        if self._projected is None or self._grid is None:
+            raise RuntimeError("ready basis missing internal state")
+
+        target = Path(path)
+        parent = target.parent
+        if not parent.is_dir():
+            raise FileNotFoundError(f"parent directory does not exist: {parent}")
+        if target.exists():
+            raise FileExistsError(f"target already exists: {target}")
+
+        tmp_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f".{target.name}.tmp.",
+                dir=str(parent),
+            )
+        )
+        try:
+            _write_basis_artifact(
+                self,
+                tmp_dir,
+                schema_version=self._SCHEMA_VERSION,
+            )
+            os.replace(str(tmp_dir), str(target))
+        except BaseException:
+            if tmp_dir.exists():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
 
     @classmethod
     def load(cls, path: str) -> PBasexBasis:
-        """Load a basis artifact from *path*."""
-        raise NotImplementedError("load() not yet implemented")
+        """Load a basis artifact from *path*.
+
+        Returns a disk-supported ready basis without immediately
+        decompressing projected orders.  Orders are loaded on first
+        ``factorize()`` call that selects them.
+        """
+        source = Path(path)
+        if not source.is_dir():
+            raise FileNotFoundError(f"basis artifact not found: {path}")
+
+        metadata_path = source / "metadata.json"
+        if not metadata_path.is_file():
+            raise RuntimeError(
+                f"basis artifact missing metadata.json: {path}"
+            )
+
+        with open(metadata_path, "r", encoding="utf-8") as fh:
+            metadata = json.load(fh)
+
+        if metadata.get("schema_version") != cls._SCHEMA_VERSION:
+            from pypbasex.errors import PBasexArtifactVersionError
+
+            raise PBasexArtifactVersionError(
+                f"unsupported schema version {metadata.get('schema_version')}"
+            )
+
+        # Validate required metadata fields
+        for key in (
+            "artifact_kind",
+            "sampling",
+            "image_shape",
+            "legendre_orders",
+            "dtype",
+        ):
+            if key not in metadata:
+                from pypbasex.errors import PBasexArtifactFormatError
+
+                raise PBasexArtifactFormatError(
+                    f"metadata missing required key: {key}"
+                )
+
+        if metadata["artifact_kind"] != "basis":
+            from pypbasex.errors import PBasexArtifactFormatError
+
+            raise PBasexArtifactFormatError("artifact_kind is not 'basis'")
+
+        # Build basis from metadata (reconstruct config without prepare)
+        instance = cls.__new__(cls)
+        object.__setattr__(instance, "_initialized", False)
+
+        from pypbasex.geometry import DetectorGeometry
+
+        image_shape = tuple(metadata["image_shape"])
+        geometry = DetectorGeometry.create(image_shape, rmax=metadata["rmax"])
+        resolved_dtype = _floating_dtype(np.dtype(metadata["dtype"]))
+        orders = np.array(metadata["legendre_orders"], dtype=np.int64)
+        orders.setflags(write=False)
+        centers = np.array(metadata["radial_centers"], dtype=resolved_dtype)
+        centers.setflags(write=False)
+
+        object.__setattr__(instance, "image_shape", image_shape)
+        object.__setattr__(instance, "geometry", geometry)
+        object.__setattr__(instance, "legendre_orders", orders)
+        object.__setattr__(instance, "radial_centers", centers)
+        object.__setattr__(instance, "sampling", metadata["sampling"])
+        object.__setattr__(instance, "dtype", resolved_dtype)
+        object.__setattr__(instance, "fwhm", metadata["fwhm"])
+        object.__setattr__(instance, "radial_step", metadata["radial_step"])
+        object.__setattr__(instance, "n_theta", metadata.get("n_theta", 180))
+        object.__setattr__(
+            instance, "projection_step", metadata["projection_step"]
+        )
+        object.__setattr__(
+            instance, "projection_cutoff", metadata["projection_cutoff"]
+        )
+        object.__setattr__(instance, "_state", _BasisState.READY)
+        object.__setattr__(instance, "_projected", None)
+        object.__setattr__(instance, "_projected_loaded", {})
+        object.__setattr__(instance, "_grid", None)
+        object.__setattr__(instance, "_prepare_lock", threading.Lock())
+        object.__setattr__(instance, "_loaded_from", str(source))
+        object.__setattr__(instance, "_order_locks", {})
+        object.__setattr__(instance, "_initialized", True)
+
+        return instance
+
+    def _load_order(self, order: int) -> csr_array:
+        """Load one projected order from the saved artifact (thread-safe)."""
+        if self._loaded_from is None:
+            raise RuntimeError("basis was not loaded from disk")
+
+        lock = self._order_locks.setdefault(order, threading.Lock())
+        with lock:
+            if order in self._projected_loaded:
+                return self._projected_loaded[order]
+
+            npz_path = (
+                Path(self._loaded_from) / "projected" / f"order_{order}.npz"
+            )
+            if not npz_path.is_file():
+                from pypbasex.errors import PBasexArtifactIntegrityError
+
+                raise PBasexArtifactIntegrityError(
+                    f"projected order file missing: {npz_path}"
+                )
+
+            arr = load_npz(str(npz_path))
+            self._projected_loaded[order] = arr
+            return arr

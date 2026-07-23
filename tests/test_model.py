@@ -121,3 +121,66 @@ class TestPBasexValidation:
         model = basis.factorize()
         with pytest.raises(error, match=match):
             model.transform(image, **keywords)
+
+
+class TestPBasexPersistence:
+    """Tests for model save() and load()."""
+
+    def test_model_save_load_round_trip_compressed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "test_model")
+        model.save(target, compression="compressed")
+        loaded = PBasex.load(target)
+        result = loaded.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 2
+
+    def test_model_save_load_round_trip_uncompressed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "test_model")
+        model.save(target, compression="uncompressed")
+        loaded = PBasex.load(target)
+        result = loaded.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 2
+
+    def test_model_save_default_compression(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "test_model")
+        model.save(target)
+        loaded = PBasex.load(target)
+        assert loaded is not None
+
+    def test_model_is_self_contained(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "test_model")
+        model.save(target)
+        del basis
+        del model
+        loaded = PBasex.load(target)
+        result = loaded.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 2
+
+    def test_model_save_rejects_existing(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "test_model")
+        model.save(target)
+        with pytest.raises(FileExistsError):
+            model.save(target)
+
+    def test_model_load_rejects_missing(self) -> None:
+        with pytest.raises(FileNotFoundError):
+            PBasex.load("/nonexistent/model")
+
+    def test_model_transform_after_load(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "test_model")
+        model.save(target)
+        loaded = PBasex.load(target)
+        orig = model.transform(np.ones((10, 10)))
+        reloaded = loaded.transform(np.ones((10, 10)))
+        np.testing.assert_allclose(orig.coefficients, reloaded.coefficients)
