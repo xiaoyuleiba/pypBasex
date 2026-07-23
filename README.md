@@ -4,10 +4,12 @@
 charged-particle image inversion method described by García, Nahon, and Powis
 (2004), DOI [`10.1063/1.1807578`](https://doi.org/10.1063/1.1807578).
 
-The package currently implements the validated detector geometry, Gaussian radial
-basis, Legendre angular basis, and fixed-step line-of-sight projection specified
-for the pBasex numerical core. Solver, cache, public transform, and PyAbel adapter
-work remains under staged implementation plans.
+The package currently implements validated detector geometry, Gaussian radial and
+Legendre angular bases, fixed-step line-of-sight projection, polar and right-half
+Cartesian sampling, weighted economy-SVD inversion, radial result construction,
+and in-memory one-shot and repeated transforms. Process and disk caching, optional
+parallel basis generation, PyAbel integration, and external regression hooks
+remain under staged implementation plans.
 
 ## Layout
 
