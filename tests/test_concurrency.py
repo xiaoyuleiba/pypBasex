@@ -149,10 +149,10 @@ def test_save_and_factorize_concurrently(tmp_path) -> None:  # type: ignore[no-u
 def test_concurrent_prepare_shares_failure() -> None:
     """All waiters in a failed prepare cohort receive the SAME exception.
 
-    Deterministic: the leader blocks on an Event inside projection.  Four
-    waiters then call prepare() and block on the shared Future.  We
-    monkeypatch ``Future.result`` on the waiter side to count how many
-    waiters have entered blocking, then release the leader to fail.
+    Deterministic: the leader blocks on an Event inside projection.  Waiters
+    then call prepare() and block on the shared Future.  We monkeypatch
+    ``Future.result`` to count how many waiters have entered blocking, then
+    release the leader to fail.
     """
     import pypbasex.basis_model as bm
 
@@ -162,11 +162,8 @@ def test_concurrent_prepare_shares_failure() -> None:
     original_projection = bm.project_polar_block
     original_future_result = Future.result
 
-    # Leader blocks inside projection until released.
     leader_block = threading.Event()
-    # Leader signals when it has entered projection.
     leader_inside = threading.Event()
-    # Count of waiters that have entered fut.result().
     waiters_blocked = 0
     waiters_cond = threading.Condition()
 
@@ -189,6 +186,7 @@ def test_concurrent_prepare_shares_failure() -> None:
 
     errors: list[Exception] = []
     err_lock = threading.Lock()
+    all_threads: list[threading.Thread] = []
 
     def waiter() -> None:
         try:
@@ -200,34 +198,31 @@ def test_concurrent_prepare_shares_failure() -> None:
     try:
         # Start leader.
         leader_thread = threading.Thread(target=waiter)
+        all_threads.append(leader_thread)
         leader_thread.start()
 
-        # Wait for leader to enter projection and create the Future.
-        leader_inside.wait()
-        for _ in range(100):
-            if basis._prepare_inflight is not None:
-                break
-            threading.Event().wait(0.001)
-        assert basis._prepare_inflight is not None
+        # Wait for leader to enter projection.
+        assert leader_inside.wait(timeout=2), "leader did not enter projection"
 
         # Start 4 waiter threads.
         waiter_threads = [threading.Thread(target=waiter) for _ in range(4)]
+        all_threads.extend(waiter_threads)
         for t in waiter_threads:
             t.start()
 
         # Wait for all 4 waiters to enter fut.result().
         with waiters_cond:
-            while waiters_blocked < 4:
-                waiters_cond.wait(timeout=2)
+            ok = waiters_cond.wait_for(lambda: waiters_blocked >= 4, timeout=2)
+            assert ok, f"only {waiters_blocked}/4 waiters blocked"
 
         # Release the leader → failure propagates to all waiters.
         leader_block.set()
 
-        leader_thread.join(timeout=2)
-        for t in waiter_threads:
+        for t in all_threads:
             t.join(timeout=2)
+            assert not t.is_alive(), "thread did not terminate"
 
-        # Assertions.
+        # 5 errors: 1 leader + 4 waiters.
         assert len(errors) == 5, f"expected 5 errors, got {len(errors)}"
         assert call_count == 1, f"expected 1 projection call, got {call_count}"
         for e in errors:
@@ -317,3 +312,103 @@ def test_save_atomic_observer_never_sees_empty_target(
     model.save(model_target)
     assert rename_called
     assert os_module.path.isfile(os_module.path.join(model_target, "metadata.json"))
+
+
+def test_two_basis_instances_save_to_same_target_one_wins(
+    tmp_path,
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """Two independent PBasexBasis instances → same target → exactly one
+    succeeds, the other receives FileExistsError.  Uses a Barrier to hold
+    both rename calls until both temp directories are fully written."""
+    import os as os_module
+
+    target = str(tmp_path / "shared_basis")
+    basis_a = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+    basis_b = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+    basis_a.prepare()
+    basis_b.prepare()
+
+    rename_barrier = threading.Barrier(2)
+    original_rename = os_module.rename
+
+    def coordinated_rename(src: str, dst: str) -> None:
+        # Both threads rendezvous before any rename executes.
+        rename_barrier.wait()
+        original_rename(src, dst)
+
+    monkeypatch.setattr(os_module, "rename", coordinated_rename)
+
+    successes = 0
+    file_errors = 0
+    lock = threading.Lock()
+
+    def worker(basis: PBasexBasis) -> None:
+        nonlocal successes, file_errors
+        try:
+            basis.save(target)
+            with lock:
+                successes += 1
+        except FileExistsError:
+            with lock:
+                file_errors += 1
+
+    t_a = threading.Thread(target=worker, args=(basis_a,))
+    t_b = threading.Thread(target=worker, args=(basis_b,))
+    t_a.start()
+    t_b.start()
+    t_a.join(timeout=5)
+    t_b.join(timeout=5)
+
+    assert successes == 1, f"expected 1 success, got {successes}"
+    assert file_errors == 1, f"expected 1 FileExistsError, got {file_errors}"
+    assert os_module.path.isfile(os_module.path.join(target, "metadata.json"))
+
+
+def test_two_model_instances_save_to_same_target_one_wins(
+    tmp_path,
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """Two independent PBasex instances → same target → exactly one
+    succeeds, the other receives FileExistsError."""
+    import os as os_module
+
+    target = str(tmp_path / "shared_model")
+    basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+    basis.prepare()
+    model_a = basis.factorize()
+    model_b = basis.factorize()
+
+    rename_barrier = threading.Barrier(2)
+    original_rename = os_module.rename
+
+    def coordinated_rename(src: str, dst: str) -> None:
+        rename_barrier.wait()
+        original_rename(src, dst)
+
+    monkeypatch.setattr(os_module, "rename", coordinated_rename)
+
+    successes = 0
+    file_errors = 0
+    lock = threading.Lock()
+
+    def worker(model: object) -> None:
+        nonlocal successes, file_errors
+        try:
+            model.save(target)  # type: ignore[union-attr]
+            with lock:
+                successes += 1
+        except FileExistsError:
+            with lock:
+                file_errors += 1
+
+    t_a = threading.Thread(target=worker, args=(model_a,))
+    t_b = threading.Thread(target=worker, args=(model_b,))
+    t_a.start()
+    t_b.start()
+    t_a.join(timeout=5)
+    t_b.join(timeout=5)
+
+    assert successes == 1, f"expected 1 success, got {successes}"
+    assert file_errors == 1, f"expected 1 FileExistsError, got {file_errors}"
+    assert os_module.path.isfile(os_module.path.join(target, "metadata.json"))

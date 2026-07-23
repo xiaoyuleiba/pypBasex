@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -215,6 +216,14 @@ class PBasex:
             )
             # Atomic publish — observers see nothing or the complete artifact.
             os.rename(str(tmp_dir), str(target))
+        except OSError as e:
+            if e.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                if tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise FileExistsError(f"target already exists: {target}")
+            if tmp_dir.exists():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
         except BaseException:
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)

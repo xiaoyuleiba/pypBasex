@@ -133,7 +133,7 @@ preserved as internal dependencies.
   * `test_structural_zero_fraction_polar` — for canonical config, fraction ≈ 49.2%
   * `test_structural_zero_fraction_cartesian` — ≈ 65.7%
   * `test_prepare_failure_rolls_back_to_configured` — mock projection to raise → state back to CONFIGURED, `_projected` is None
-  * `test_ready_basis_is_still_immutable` 
+  * `test_ready_basis_is_still_immutable`
   ```bash
   uv run pytest tests/test_basis_model.py -v  # FAIL
   ```
