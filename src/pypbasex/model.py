@@ -169,7 +169,13 @@ class PBasex:
                 compression=compression,
                 schema_version=self._SCHEMA_VERSION,
             )
-            os.replace(str(tmp_dir), str(target))
+            try:
+                os.replace(str(tmp_dir), str(target))
+            except OSError:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise FileExistsError(f"target already exists: {target}")
+        except FileExistsError:
+            raise
         except BaseException:
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)
