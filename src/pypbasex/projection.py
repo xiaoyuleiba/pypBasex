@@ -149,3 +149,56 @@ def project_polar_block(
                     dtype=resolved_dtype,
                 )
     return block
+
+
+def project_cartesian_block(
+    radii: ArrayLike,
+    detector_cosine: ArrayLike,
+    centers: ArrayLike,
+    legendre_order: int,
+    *,
+    fwhm: Real = 2.0,
+    projection_step: Real = 0.1,
+    projection_cutoff: Real = 10.0,
+    dtype: object = np.float64,
+) -> NDArray[np.floating]:
+    """Return a projection block shaped `(n_points, n_centers)`."""
+    resolved_dtype = _floating_dtype(dtype)
+    radius_values = np.asarray(radii, dtype=resolved_dtype)
+    cosine_values = np.asarray(detector_cosine, dtype=resolved_dtype)
+    center_values = np.asarray(centers, dtype=resolved_dtype)
+    for name, values in (
+        ("radii", radius_values),
+        ("detector_cosine", cosine_values),
+        ("centers", center_values),
+    ):
+        if values.ndim != 1:
+            raise ValueError(f"{name} must be one-dimensional")
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{name} must contain only finite values")
+    if radius_values.size != cosine_values.size:
+        raise ValueError("radii and detector_cosine must have the same length")
+    if np.any(radius_values < 0.0) or np.any(center_values < 0.0):
+        raise ValueError("radii and centers must be nonnegative")
+    if np.any(np.abs(cosine_values) > 1.0):
+        raise ValueError("detector_cosine values must lie from -1 through 1")
+
+    block = np.empty(
+        (radius_values.size, center_values.size),
+        dtype=resolved_dtype,
+    )
+    for point_index, (radius, cosine) in enumerate(
+        zip(radius_values, cosine_values, strict=True)
+    ):
+        for center_index, center in enumerate(center_values):
+            block[point_index, center_index] = project_basis_point(
+                float(radius),
+                float(cosine),
+                float(center),
+                legendre_order,
+                fwhm=fwhm,
+                projection_step=projection_step,
+                projection_cutoff=projection_cutoff,
+                dtype=resolved_dtype,
+            )
+    return block
