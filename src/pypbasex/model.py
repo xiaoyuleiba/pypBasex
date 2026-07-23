@@ -159,9 +159,7 @@ class PBasex:
         if target.exists():
             raise FileExistsError(f"target already exists: {target}")
 
-        tmp_dir = Path(
-            tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent))
-        )
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent)))
         try:
             _write_model_artifact(
                 self,
@@ -184,7 +182,6 @@ class PBasex:
     @classmethod
     def load(cls, path: str) -> PBasex:
         """Load a model artifact from *path*."""
-        import hashlib
 
         source = Path(path)
         if not source.is_dir():
@@ -236,15 +233,9 @@ class PBasex:
             result.setflags(write=False)
             return result
 
-        u = _load_factor(
-            "svd_u.npz" if comp == "compressed" else "svd_u.npy"
-        )
-        s = _load_factor(
-            "svd_s.npz" if comp == "compressed" else "svd_s.npy"
-        )
-        vh = _load_factor(
-            "svd_vh.npz" if comp == "compressed" else "svd_vh.npy"
-        )
+        u = _load_factor("svd_u.npz" if comp == "compressed" else "svd_u.npy")
+        s = _load_factor("svd_s.npz" if comp == "compressed" else "svd_s.npy")
+        vh = _load_factor("svd_vh.npz" if comp == "compressed" else "svd_vh.npy")
         w = _load_factor("weights.npy")
         factors = SVDFactors(u=u, s=s, vh=vh, weights=w)
 
@@ -378,15 +369,23 @@ def _write_model_artifact(
     grid = model._grid
     if isinstance(grid, PolarSamplingGrid):
         for name in (
-            "radii", "theta", "rows", "columns_positive", "columns_negative",
+            "radii",
+            "theta",
+            "rows",
+            "columns_positive",
+            "columns_negative",
         ):
             fname = f"{name}.npy"
             fpath = grid_dir / fname
             np.save(str(fpath), getattr(grid, name), allow_pickle=False)
     else:
         for name in (
-            "rows", "columns", "reflected_columns", "radii",
-            "detector_cosine", "valid",
+            "rows",
+            "columns",
+            "reflected_columns",
+            "radii",
+            "detector_cosine",
+            "valid",
         ):
             fname = f"{name}.npy"
             fpath = grid_dir / fname

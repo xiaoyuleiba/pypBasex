@@ -1,10 +1,8 @@
 """Concurrency safety tests for basis and model lifecycle."""
 
 import threading
-import time
 
 import numpy as np
-import pytest
 
 from pypbasex.basis_model import PBasexBasis
 

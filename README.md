@@ -4,12 +4,48 @@
 charged-particle image inversion method described by García, Nahon, and Powis
 (2004), DOI [`10.1063/1.1807578`](https://doi.org/10.1063/1.1807578).
 
-The package currently implements validated detector geometry, Gaussian radial and
-Legendre angular bases, fixed-step line-of-sight projection, polar and right-half
-Cartesian sampling, weighted economy-SVD inversion, radial result construction,
-and in-memory one-shot and repeated transforms. Process and disk caching, optional
-parallel basis generation, PyAbel integration, and external regression hooks
-remain under staged implementation plans.
+The package currently implements `PBasexBasis` (configuration, sparse CSR projected
+basis preparation, explicit persistence) and `PBasex` (factorized model for image
+transform, explicit persistence), along with validated detector geometry, Gaussian
+radial and Legendre angular bases, fixed-step line-of-sight projection, polar and
+right-half Cartesian sampling, weighted economy-SVD inversion, radial result
+construction, and subset factorization. Process-wide caches and one-shot convenience
+functions have been superseded by the explicit basis-model lifecycle.
+
+## Quick Start
+
+```python
+import numpy as np
+import pypbasex
+
+# Prepare a projected basis once
+basis = pypbasex.PBasexBasis(
+    image_shape=(1000, 1000),
+    legendre_orders=[0, 1, 2, 3, 4, 5, 6],
+    sampling="polar",
+).prepare()
+
+# Save the basis for later reuse
+basis.save("artifacts/vmi_1000_polar_basis")
+
+# Factorize — create one or more independent models
+model = basis.factorize(
+    legendre_orders=[0, 2, 4, 6],
+    radial_center_range=(0.0, 300.0),
+    fit_radius=(20.0, 300.0),
+)
+
+# Save the model
+model.save("artifacts/vmi_1000_model")
+
+# Transform an image
+image: np.ndarray  # your (1000, 1000) detector image
+result = model.transform(image)
+
+# Load saved artifacts
+basis = pypbasex.PBasexBasis.load("artifacts/vmi_1000_polar_basis")
+model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
+```
 
 ## Numerical and resource limits
 

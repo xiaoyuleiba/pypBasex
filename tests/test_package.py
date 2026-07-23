@@ -1,7 +1,8 @@
 """Tests for the public package surface."""
 
-import pypbasex
 import pytest
+
+import pypbasex
 
 
 def test_package_version() -> None:
@@ -15,7 +16,7 @@ def test_public_exports() -> None:
         "PBasexResult",
         "__version__",
     ]
-    from pypbasex import PBasexBasis, PBasex, PBasexResult
+    from pypbasex import PBasex, PBasexBasis, PBasexResult
 
     assert PBasexBasis is not None
     assert PBasex is not None

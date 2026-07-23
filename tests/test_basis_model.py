@@ -322,10 +322,8 @@ class TestPBasexBasisFactorize:
         basis.prepare()
         model = basis.factorize(fit_radius=(1.0, 3.0))
         # Weights shape should reflect row selection (polar: n_theta * (rmax+1))
+        # Radii are [0,1,2,3,4]; fit_radius (1,3) selects indices 1,2,3 → 3 radii
         n_theta = 6
-        rmax = 4
-        rows_in_range = (rmax + 1) - 1  # radii 1..4 = 4 rows but r=0 excluded
-        # Actually: radii are [0,1,2,3,4], fit_radius (1,3) selects indices 1,2,3 => 2 actual radii
         # Radius values: 0, 1, 2, 3, 4. In range [1,3]: 1,2,3 → 3 radii
         # Weights are (n_theta, rmax+1). Row mask: radius in [1,3].
         # Total rows masked = n_theta * 3
@@ -443,7 +441,7 @@ class TestPBasexBasisPersistence:
         basis.save(target)
         loaded = PBasexBasis.load(target)
         assert 0 not in loaded._projected_loaded
-        model = loaded.factorize()
+        _model = loaded.factorize()
         assert 0 in loaded._projected_loaded
 
     def test_per_order_load_is_instance_local(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -481,13 +479,13 @@ class TestPBasexBasisPersistence:
         target = str(tmp_path / "test_basis")
         import os as os_module
 
-        original_replace = os_module.replace
+        import pypbasex.basis_model as bm
 
-        def failing_replace(src, dst, **kw):  # type: ignore[no-untyped-def]
-            raise OSError("simulated failure")
+        def failing_write(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("simulated write failure")
 
-        monkeypatch.setattr(os_module, "replace", failing_replace)
-        with pytest.raises(OSError, match="simulated"):
+        monkeypatch.setattr(bm, "_write_basis_artifact", failing_write)
+        with pytest.raises(RuntimeError, match="simulated write failure"):
             basis.save(target)
         # Target should not exist
         assert not os_module.path.exists(target)

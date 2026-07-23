@@ -42,7 +42,12 @@ class TestPBasexConstruction:
         assert model.factors.u.size > 0
         assert model.factors.s.size > 0
         assert model.factors.vh.size > 0
-        for arr in (model.factors.u, model.factors.s, model.factors.vh, model.factors.weights):
+        for arr in (
+            model.factors.u,
+            model.factors.s,
+            model.factors.vh,
+            model.factors.weights,
+        ):
             assert not arr.flags.writeable
 
 
@@ -91,9 +96,7 @@ class TestPBasexTransform:
         model = basis.factorize()
         result1 = model.transform(np.ones((10, 10)))
         result2 = model.transform(np.ones((10, 10)))
-        np.testing.assert_array_equal(
-            result1.coefficients, result2.coefficients
-        )
+        np.testing.assert_array_equal(result1.coefficients, result2.coefficients)
 
     def test_model_does_not_retain_projected_basis(self) -> None:
         basis = _prepare_basis()

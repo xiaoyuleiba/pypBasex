@@ -370,9 +370,7 @@ class PBasexBasis:
             ``None`` for uniform ones.
         """
         if self._state is not _BasisState.READY:
-            raise PBasexBasisNotPreparedError(
-                "call prepare() before factorize()"
-            )
+            raise PBasexBasisNotPreparedError("call prepare() before factorize()")
         # Resolve projected source: in-memory or disk-lazy
         projected_source: dict[int, csr_array]
         if self._projected is not None:
@@ -535,9 +533,7 @@ class PBasexBasis:
         renames once all files, digests, and integrity checks pass.
         """
         if self._state is not _BasisState.READY:
-            raise PBasexBasisNotPreparedError(
-                "call prepare() before save()"
-            )
+            raise PBasexBasisNotPreparedError("call prepare() before save()")
         if self._projected is None or self._grid is None:
             raise RuntimeError("ready basis missing internal state")
 
@@ -586,9 +582,7 @@ class PBasexBasis:
 
         metadata_path = source / "metadata.json"
         if not metadata_path.is_file():
-            raise RuntimeError(
-                f"basis artifact missing metadata.json: {path}"
-            )
+            raise RuntimeError(f"basis artifact missing metadata.json: {path}")
 
         with open(metadata_path, "r", encoding="utf-8") as fh:
             metadata = json.load(fh)
@@ -611,9 +605,7 @@ class PBasexBasis:
             if key not in metadata:
                 from pypbasex.errors import PBasexArtifactFormatError
 
-                raise PBasexArtifactFormatError(
-                    f"metadata missing required key: {key}"
-                )
+                raise PBasexArtifactFormatError(f"metadata missing required key: {key}")
 
         if metadata["artifact_kind"] != "basis":
             from pypbasex.errors import PBasexArtifactFormatError
@@ -643,12 +635,8 @@ class PBasexBasis:
         object.__setattr__(instance, "fwhm", metadata["fwhm"])
         object.__setattr__(instance, "radial_step", metadata["radial_step"])
         object.__setattr__(instance, "n_theta", metadata.get("n_theta", 180))
-        object.__setattr__(
-            instance, "projection_step", metadata["projection_step"]
-        )
-        object.__setattr__(
-            instance, "projection_cutoff", metadata["projection_cutoff"]
-        )
+        object.__setattr__(instance, "projection_step", metadata["projection_step"])
+        object.__setattr__(instance, "projection_cutoff", metadata["projection_cutoff"])
         object.__setattr__(instance, "_state", _BasisState.READY)
         object.__setattr__(instance, "_projected", None)
         object.__setattr__(instance, "_projected_loaded", {})
@@ -670,9 +658,7 @@ class PBasexBasis:
             if order in self._projected_loaded:
                 return self._projected_loaded[order]
 
-            npz_path = (
-                Path(self._loaded_from) / "projected" / f"order_{order}.npz"
-            )
+            npz_path = Path(self._loaded_from) / "projected" / f"order_{order}.npz"
             if not npz_path.is_file():
                 from pypbasex.errors import PBasexArtifactIntegrityError
 
