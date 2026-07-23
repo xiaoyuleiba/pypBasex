@@ -131,9 +131,8 @@ def polar_sampling_grid(
     resolved_dtype = _floating_dtype(dtype)
 
     radii = np.arange(geometry.rmax + 1, dtype=resolved_dtype)
-    theta = (
-        np.arange(n_theta, dtype=resolved_dtype)
-        * resolved_dtype.type(np.pi / n_theta)
+    theta = np.arange(n_theta, dtype=resolved_dtype) * resolved_dtype.type(
+        np.pi / n_theta
     )
     radial = radii[np.newaxis, :]
     angular = theta[:, np.newaxis]

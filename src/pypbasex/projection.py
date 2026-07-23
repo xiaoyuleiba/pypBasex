@@ -97,8 +97,7 @@ def project_basis_point(
         copy=False,
     )
     return float(
-        resolved_dtype.type(2.0)
-        * np.trapezoid(gaussian * angular, x=line_of_sight)
+        resolved_dtype.type(2.0) * np.trapezoid(gaussian * angular, x=line_of_sight)
     )
 
 
@@ -139,16 +138,14 @@ def project_polar_block(
     for angular_index, cosine in enumerate(cosine_values):
         for radial_index, radius in enumerate(radius_values):
             for center_index, center in enumerate(center_values):
-                block[angular_index, radial_index, center_index] = (
-                    project_basis_point(
-                        float(radius),
-                        float(cosine),
-                        float(center),
-                        legendre_order,
-                        fwhm=fwhm,
-                        projection_step=projection_step,
-                        projection_cutoff=projection_cutoff,
-                        dtype=resolved_dtype,
-                    )
+                block[angular_index, radial_index, center_index] = project_basis_point(
+                    float(radius),
+                    float(cosine),
+                    float(center),
+                    legendre_order,
+                    fwhm=fwhm,
+                    projection_step=projection_step,
+                    projection_cutoff=projection_cutoff,
+                    dtype=resolved_dtype,
                 )
     return block

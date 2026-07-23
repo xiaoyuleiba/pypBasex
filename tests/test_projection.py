@@ -29,9 +29,7 @@ def adaptive_reference(
     def integrand(line_of_sight: float) -> float:
         radius = np.hypot(detector_radius, line_of_sight)
         cosine = 0.0 if radius == 0.0 else detector_radius * detector_cosine / radius
-        gaussian = np.exp(
-            -_GAUSSIAN_EXPONENT * ((radius - radial_center) / fwhm) ** 2
-        )
+        gaussian = np.exp(-_GAUSSIAN_EXPONENT * ((radius - radial_center) / fwhm) ** 2)
         return float(gaussian * eval_legendre(legendre_order, cosine))
 
     value, _ = quad(integrand, 0.0, maximum_u, epsabs=1e-12, epsrel=1e-12)
