@@ -272,8 +272,11 @@ class PBasex:
         _verify_digests(source, stored_digests)
 
         resolved_dtype = np.dtype(metadata["dtype"])
+        raw_origin = metadata.get("origin")
+        origin = tuple(raw_origin) if raw_origin is not None else None
         geometry = DetectorGeometry.create(
             tuple(metadata["image_shape"]),
+            origin=origin,
             rmax=metadata["rmax"],
         )
         orders = np.array(metadata["legendre_orders"], dtype=np.int64)
