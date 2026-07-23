@@ -201,6 +201,10 @@ class PBasex:
         if not parent.is_dir():
             raise FileNotFoundError(f"parent directory does not exist: {parent}")
 
+        # Explicitly reject an existing target (spec rule 4).
+        if target.exists():
+            raise FileExistsError(f"target already exists: {target}")
+
         tmp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent)))
         try:
             _write_model_artifact(
@@ -209,18 +213,8 @@ class PBasex:
                 compression=compression,
                 schema_version=self._SCHEMA_VERSION,
             )
-            # Atomically claim the target: os.mkdir() fails with EEXIST if
-            # the directory already exists, ensuring at most one publisher
-            # succeeds regardless of concurrent callers.
-            try:
-                os.mkdir(str(target))
-            except FileExistsError:
-                raise FileExistsError(f"target already exists: {target}")
-            try:
-                os.replace(str(tmp_dir), str(target))
-            except BaseException:
-                shutil.rmtree(str(target), ignore_errors=True)
-                raise
+            # Atomic publish — observers see nothing or the complete artifact.
+            os.rename(str(tmp_dir), str(target))
         except BaseException:
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)

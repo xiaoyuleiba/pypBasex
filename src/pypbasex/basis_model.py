@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import threading
+from concurrent.futures import Future
 from numbers import Real
 from pathlib import Path
 from typing import Sequence
@@ -211,10 +212,12 @@ class PBasexBasis:
         "_initialized",
         "_loaded_from",
         "_order_locks",
+        "_prepare_inflight",
         "_prepare_lock",
         "_projected",
         "_projected_loaded",
         "_grid",
+        "_save_lock",
         "_state",
         "dtype",
         "fwhm",
@@ -292,6 +295,8 @@ class PBasexBasis:
         self._projected_loaded: dict[int, csr_array] = {}
         self._grid: PolarSamplingGrid | CartesianSamplingGrid | None = None
         self._prepare_lock = threading.Lock()
+        self._prepare_inflight: Future[PBasexBasis] | None = None
+        self._save_lock = threading.Lock()
         self._loaded_from: str | None = None
         self._order_locks: dict[int, threading.Lock] = {}
         self._initialized = True
@@ -310,70 +315,98 @@ class PBasexBasis:
         """Generate the projected basis and transition to READY.
 
         Idempotent — a ready basis returns immediately.  Concurrent callers
-        share one active preparation via double-checked locking.  A failed
-        preparation discards partial state and returns the basis to
-        CONFIGURED.
+        share one active preparation: the first creates an in-flight
+        ``Future``, and subsequent callers block on ``future.result()``,
+        receiving the identical success or failure.  A fresh call after a
+        failed preparation may retry.
         """
+        # Fast path: already ready (no lock needed for read).
         if self._state is _BasisState.READY:
             return self
 
         with self._prepare_lock:
+            # Re-check under lock.
             if self._state is _BasisState.READY:
                 return self
-            self._state = _BasisState.PREPARING
 
-            try:
-                resolved_dtype = self.dtype
-                if self.sampling == "polar":
-                    grid = polar_sampling_grid(
-                        self.geometry,
-                        n_theta=self.n_theta,
+            if self._prepare_inflight is not None:
+                # Another thread is (or was) the leader — wait on its result.
+                fut = self._prepare_inflight
+                leader = False
+            else:
+                # This thread is the leader.
+                fut = Future()
+                self._prepare_inflight = fut
+                self._state = _BasisState.PREPARING
+                leader = True
+
+        # Waiter: block on the shared future outside the lock.
+        if not leader:
+            return fut.result()
+
+        # --- Leader: compute everything outside the lock ---
+        assert self._state is _BasisState.PREPARING
+        projected: dict[int, csr_array]
+        grid: PolarSamplingGrid | CartesianSamplingGrid
+        try:
+            resolved_dtype = self.dtype
+            if self.sampling == "polar":
+                grid = polar_sampling_grid(
+                    self.geometry,
+                    n_theta=self.n_theta,
+                    dtype=resolved_dtype,
+                )
+                projected = {}
+                for order in self.legendre_orders:
+                    order_int = int(order)
+                    dense = project_polar_block(
+                        grid.radii,
+                        np.cos(grid.theta),
+                        self.radial_centers,
+                        order_int,
+                        fwhm=self.fwhm,
+                        projection_step=self.projection_step,
+                        projection_cutoff=self.projection_cutoff,
                         dtype=resolved_dtype,
                     )
-                    projected: dict[int, csr_array] = {}
-                    for order in self.legendre_orders:
-                        order_int = int(order)
-                        dense = project_polar_block(
-                            grid.radii,
-                            np.cos(grid.theta),
-                            self.radial_centers,
-                            order_int,
-                            fwhm=self.fwhm,
-                            projection_step=self.projection_step,
-                            projection_cutoff=self.projection_cutoff,
-                            dtype=resolved_dtype,
-                        )
-                        n_theta, n_radius, n_centers = dense.shape
-                        dense_2d = dense.reshape(n_theta * n_radius, n_centers)
-                        projected[order_int] = csr_array(dense_2d)
-                else:
-                    grid = cartesian_sampling_grid(
-                        self.geometry,
+                    n_theta, n_radius, n_centers = dense.shape
+                    dense_2d = dense.reshape(n_theta * n_radius, n_centers)
+                    projected[order_int] = csr_array(dense_2d)
+            else:
+                grid = cartesian_sampling_grid(
+                    self.geometry,
+                    dtype=resolved_dtype,
+                )
+                projected = {}
+                for order in self.legendre_orders:
+                    order_int = int(order)
+                    dense = project_cartesian_block(
+                        grid.radii[grid.valid],
+                        grid.detector_cosine[grid.valid],
+                        self.radial_centers,
+                        order_int,
+                        fwhm=self.fwhm,
+                        projection_step=self.projection_step,
+                        projection_cutoff=self.projection_cutoff,
                         dtype=resolved_dtype,
                     )
-                    projected = {}
-                    for order in self.legendre_orders:
-                        order_int = int(order)
-                        dense = project_cartesian_block(
-                            grid.radii[grid.valid],
-                            grid.detector_cosine[grid.valid],
-                            self.radial_centers,
-                            order_int,
-                            fwhm=self.fwhm,
-                            projection_step=self.projection_step,
-                            projection_cutoff=self.projection_cutoff,
-                            dtype=resolved_dtype,
-                        )
-                        projected[order_int] = csr_array(dense)
-
-                self._grid = grid
-                self._projected = projected
-                self._state = _BasisState.READY
-            except BaseException:
+                    projected[order_int] = csr_array(dense)
+        except BaseException as exc:
+            with self._prepare_lock:
                 self._state = _BasisState.CONFIGURED
                 self._projected = None
                 self._grid = None
-                raise
+                self._prepare_inflight = None
+                fut.set_exception(exc)
+            raise
+
+        # --- Leader: publish success under lock ---
+        with self._prepare_lock:
+            self._grid = grid
+            self._projected = projected
+            self._state = _BasisState.READY
+            self._prepare_inflight = None
+            fut.set_result(self)
 
         return self
 
@@ -536,7 +569,15 @@ class PBasexBasis:
                 None if fit_radius is None else row_mask_2d.ravel()
             )
         else:
-            flat_row_mask = None  # Cartesian: valid + fit_radius already baked into CSR
+            # Cartesian: row_selector selects fit_radius rows from valid data
+            cart_grid = grid
+            assert isinstance(cart_grid, CartesianSamplingGrid)
+            if fit_radius is None:
+                flat_row_mask = None
+            else:
+                # Select fit_radius rows from the valid grid points.
+                valid_flat = cart_grid.valid.ravel()
+                flat_row_mask = row_mask.ravel()[valid_flat]
 
         selected_order_array = np.array(selected_orders, dtype=np.int64)
         selected_order_array.setflags(write=False)
@@ -573,37 +614,32 @@ class PBasexBasis:
         if not parent.is_dir():
             raise FileNotFoundError(f"parent directory does not exist: {parent}")
 
-        tmp_dir = Path(
-            tempfile.mkdtemp(
-                prefix=f".{target.name}.tmp.",
-                dir=str(parent),
-            )
-        )
-        try:
-            _write_basis_artifact(
-                self,
-                tmp_dir,
-                schema_version=self._SCHEMA_VERSION,
-            )
-            # Atomically claim the target: os.mkdir() fails with EEXIST if
-            # the directory already exists, ensuring at most one publisher
-            # succeeds regardless of concurrent callers.
-            try:
-                os.mkdir(str(target))
-            except FileExistsError:
+        with self._save_lock:
+            # Explicitly reject an existing target (spec rule 4).
+            if target.exists():
                 raise FileExistsError(f"target already exists: {target}")
+
+            # Build in a private temp directory in the same parent so
+            # os.rename() is atomic (same filesystem).
+            tmp_dir = Path(
+                tempfile.mkdtemp(
+                    prefix=f".{target.name}.tmp.",
+                    dir=str(parent),
+                )
+            )
             try:
-                os.replace(str(tmp_dir), str(target))
+                _write_basis_artifact(
+                    self,
+                    tmp_dir,
+                    schema_version=self._SCHEMA_VERSION,
+                )
+                # Atomic publish.  Observers see either nothing or the
+                # complete artifact directory — never an empty directory.
+                os.rename(str(tmp_dir), str(target))
             except BaseException:
-                # replace failed — remove the empty target directory we
-                # just created, then re-raise so the outer handler also
-                # cleans up the temp dir.
-                shutil.rmtree(str(target), ignore_errors=True)
+                if tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
                 raise
-        except BaseException:
-            if tmp_dir.exists():
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            raise
 
     @classmethod
     def load(cls, path: str) -> PBasexBasis:
@@ -683,6 +719,8 @@ class PBasexBasis:
         object.__setattr__(instance, "_projected_loaded", {})
         object.__setattr__(instance, "_grid", None)
         object.__setattr__(instance, "_prepare_lock", threading.Lock())
+        object.__setattr__(instance, "_prepare_inflight", None)
+        object.__setattr__(instance, "_save_lock", threading.Lock())
         object.__setattr__(instance, "_loaded_from", str(source))
         object.__setattr__(instance, "_order_locks", {})
         object.__setattr__(instance, "_initialized", True)

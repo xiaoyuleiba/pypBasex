@@ -368,6 +368,55 @@ class TestPBasexBasisFactorize:
         model = basis.factorize(weights=weights)
         assert model.factors.weights.shape[0] == 4 * 4
 
+    def test_cartesian_fit_radius_transform(self) -> None:
+        """fit_radius on Cartesian must produce a working transform."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            sampling="cartesian",
+            rmax=3,
+            radial_step=3,
+        )
+        basis.prepare()
+        model = basis.factorize(fit_radius=(1.0, 3.0))
+        result = model.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 1
+
+    def test_cartesian_fit_radius_subpixel_origin(self) -> None:
+        """fit_radius on Cartesian with non-default origin must work."""
+        basis = PBasexBasis(
+            (12, 12),
+            legendre_orders=[0],
+            sampling="cartesian",
+            origin=(5.25, 4.75),
+            rmax=3,
+            radial_step=3,
+        )
+        basis.prepare()
+        model = basis.factorize(fit_radius=(1.0, 3.0))
+        result = model.transform(np.ones((12, 12)))
+        assert result.coefficients.shape[0] == 1
+
+    def test_cartesian_fit_radius_model_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model with fit_radius must work after save/load."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            sampling="cartesian",
+            rmax=3,
+            radial_step=3,
+        )
+        basis.prepare()
+        model = basis.factorize(fit_radius=(1.0, 3.0))
+        target = str(tmp_path / "cartesian_fit_model")
+        model.save(target)
+
+        from pypbasex.model import PBasex
+
+        loaded_model = PBasex.load(target)
+        result = loaded_model.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 1
+
 
 class TestPBasexBasisPersistence:
     """Tests for basis save() and load()."""
