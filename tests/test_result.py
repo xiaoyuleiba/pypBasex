@@ -1,0 +1,187 @@
+import numpy as np
+import pytest
+
+from pypbasex.geometry import DetectorGeometry
+from pypbasex.result import build_result
+
+
+def test_result_builds_harmonics_intensity_and_beta() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    coefficients = np.array([[2.0], [1.0]])
+
+    result = build_result(
+        geometry=geometry,
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([0, 1]),
+        coefficients=coefficients,
+        fwhm=2.0,
+    )
+
+    radial = np.exp(-4.0 * np.log(2.0) * (result.radii / 2.0) ** 2)
+    np.testing.assert_allclose(result.harmonics, coefficients * radial)
+    np.testing.assert_allclose(
+        result.intensity,
+        4.0 * np.pi * result.radii**2 * result.harmonics[0],
+    )
+    np.testing.assert_array_equal(result.beta_orders, [1])
+    np.testing.assert_allclose(result.beta, [[0.5, 0.5, 0.5]])
+    assert result.image_shape == (5, 5)
+    assert result.origin == (2.0, 2.0)
+    assert result.rmax == 2
+    assert result.axis_convention == "theta from +y; x=column-cx; y=cy-row"
+
+
+def test_zero_order_denominator_produces_zero_beta() -> None:
+    result = build_result(
+        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([0, 1]),
+        coefficients=np.array([[0.0], [1.0]]),
+        fwhm=2.0,
+    )
+
+    np.testing.assert_array_equal(result.intensity, [0.0, 0.0])
+    np.testing.assert_array_equal(result.beta, [[0.0, 0.0]])
+
+
+def test_pure_odd_result_has_no_intensity_or_beta() -> None:
+    result = build_result(
+        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([1]),
+        coefficients=np.array([[1.0]]),
+        fwhm=2.0,
+    )
+
+    assert result.intensity is None
+    assert result.beta_orders is None
+    assert result.beta is None
+
+
+def test_zero_order_only_result_has_empty_beta_rows() -> None:
+    result = build_result(
+        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0]]),
+        fwhm=2.0,
+    )
+
+    assert result.beta_orders is not None
+    assert result.beta is not None
+    assert result.beta_orders.shape == (0,)
+    assert result.beta.shape == (0, 2)
+
+
+def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
+    result = build_result(
+        geometry=DetectorGeometry.create((5, 5), rmax=2),
+        radial_centers=np.array([1.0]),
+        legendre_orders=np.array([1]),
+        coefficients=np.array([[2.0]]),
+        fwhm=2.0,
+        reconstruct=True,
+    )
+
+    assert result.reconstructed is not None
+    np.testing.assert_allclose(
+        result.reconstructed[0, 2],
+        -result.reconstructed[4, 2],
+    )
+    np.testing.assert_allclose(
+        result.reconstructed[:, 0],
+        result.reconstructed[:, 4],
+    )
+    assert result.reconstructed[0, 0] == 0.0
+
+
+def test_result_arrays_are_owned_and_read_only() -> None:
+    centers = np.array([0.0])
+    coefficients = np.array([[1.0]])
+
+    result = build_result(
+        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        radial_centers=centers,
+        legendre_orders=np.array([0]),
+        coefficients=coefficients,
+        fwhm=2.0,
+        reconstruct=True,
+    )
+    centers[:] = 2.0
+    coefficients[:] = 2.0
+
+    np.testing.assert_array_equal(result.radial_centers, [0.0])
+    np.testing.assert_array_equal(result.coefficients, [[1.0]])
+    arrays = (
+        result.radii,
+        result.radial_centers,
+        result.legendre_orders,
+        result.coefficients,
+        result.harmonics,
+        result.intensity,
+        result.beta_orders,
+        result.beta,
+        result.reconstructed,
+    )
+    for values in arrays:
+        assert values is not None
+        assert not values.flags.writeable
+
+
+def test_result_preserves_float32() -> None:
+    result = build_result(
+        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        radial_centers=np.array([0.0], dtype=np.float32),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0]], dtype=np.float32),
+        fwhm=2.0,
+        reconstruct=True,
+        dtype=np.float32,
+    )
+
+    for values in (
+        result.radii,
+        result.radial_centers,
+        result.coefficients,
+        result.harmonics,
+        result.intensity,
+        result.beta,
+        result.reconstructed,
+    ):
+        assert values is not None
+        assert values.dtype == np.float32
+
+
+@pytest.mark.parametrize(
+    ("keyword", "value", "error", "message"),
+    [
+        ("geometry", (3, 3), TypeError, "DetectorGeometry"),
+        ("radial_centers", [[0.0]], ValueError, "one-dimensional"),
+        ("radial_centers", [np.nan], ValueError, "finite"),
+        ("legendre_orders", [1, 0], ValueError, "canonical"),
+        ("legendre_orders", [0, 0], ValueError, "canonical"),
+        ("legendre_orders", [1.0], TypeError, "integers"),
+        ("coefficients", [1.0], ValueError, "shape"),
+        ("coefficients", [[np.nan]], ValueError, "finite"),
+        ("fwhm", 0.0, ValueError, "fwhm"),
+        ("reconstruct", 1, TypeError, "reconstruct"),
+        ("dtype", np.float16, TypeError, r"numpy\.float32 or numpy\.float64"),
+    ],
+)
+def test_invalid_result_input_is_rejected(
+    keyword: str,
+    value: object,
+    error: type[Exception],
+    message: str,
+) -> None:
+    arguments: dict[str, object] = {
+        "geometry": DetectorGeometry.create((3, 3), rmax=1),
+        "radial_centers": np.array([0.0]),
+        "legendre_orders": np.array([0]),
+        "coefficients": np.array([[1.0]]),
+        "fwhm": 2.0,
+    }
+    arguments[keyword] = value
+
+    with pytest.raises(error, match=message):
+        build_result(**arguments)
