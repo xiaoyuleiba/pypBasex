@@ -1,5 +1,45 @@
-from pypbasex import __version__
+"""Tests for the public package surface."""
+
+import pypbasex
+import pytest
 
 
 def test_package_version() -> None:
-    assert __version__ == "0.1.0"
+    assert pypbasex.__version__ == "0.1.0"
+
+
+def test_public_exports() -> None:
+    assert pypbasex.__all__ == [
+        "PBasexBasis",
+        "PBasex",
+        "PBasexResult",
+        "__version__",
+    ]
+    from pypbasex import PBasexBasis, PBasex, PBasexResult
+
+    assert PBasexBasis is not None
+    assert PBasex is not None
+    assert PBasexResult is not None
+
+
+def test_no_pbasex_transform() -> None:
+    with pytest.raises(AttributeError):
+        pypbasex.pbasex_transform  # type: ignore[attr-defined]
+
+
+def test_no_cache_functions() -> None:
+    for name in (
+        "set_memory_cache_size",
+        "memory_cache_info",
+        "clear_memory_cache",
+    ):
+        with pytest.raises(AttributeError):
+            getattr(pypbasex, name)
+
+
+def test_no_old_pbasex_constructor_export() -> None:
+    """The old direct-PBasex constructor workflow is removed."""
+    # Verify PBasex exists but is the new one (from model.py, not transform.py)
+    from pypbasex.model import PBasex as ModelPBasex
+
+    assert pypbasex.PBasex is ModelPBasex
