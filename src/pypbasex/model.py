@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -20,6 +21,46 @@ from pypbasex.sampling import (
     sample_polar_image,
 )
 from pypbasex.solver import SVDFactors, solve_weighted
+
+
+def _sha256_hex(file_path: Path) -> str:
+    """Return the SHA-256 hex digest of a file's contents."""
+    hasher = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _verify_digests(
+    source_dir: Path,
+    digests: dict[str, str],
+) -> None:
+    """Verify every file in *digests* matches its recorded SHA-256 hex digest.
+
+    Raises ``PBasexArtifactIntegrityError`` on the first mismatch or missing
+    file, and ``PBasexArtifactFormatError`` if the digest value is malformed.
+    """
+    from pypbasex.errors import PBasexArtifactFormatError, PBasexArtifactIntegrityError
+
+    for rel_path, expected_hex in digests.items():
+        file_path = source_dir / rel_path
+        if not file_path.is_file():
+            raise PBasexArtifactIntegrityError(
+                f"artifact file missing during digest verification: {rel_path}"
+            )
+        if not isinstance(expected_hex, str) or len(expected_hex) != 64:
+            raise PBasexArtifactFormatError(
+                f"malformed digest for {rel_path}: {expected_hex!r}"
+            )
+        actual = _sha256_hex(file_path)
+        if actual != expected_hex:
+            raise PBasexArtifactIntegrityError(
+                f"digest mismatch for {rel_path}: expected {expected_hex}, got {actual}"
+            )
 
 
 class PBasex:
@@ -66,7 +107,10 @@ class PBasex:
         self._grid = grid
         self.factors = factors
         self.weights = weights
-        self._row_mask: NDArray[np.bool_] | None = row_mask
+        self.weights.setflags(write=False)
+        if row_mask is not None:
+            row_mask.setflags(write=False)
+        self._row_mask = row_mask
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -156,8 +200,6 @@ class PBasex:
         parent = target.parent
         if not parent.is_dir():
             raise FileNotFoundError(f"parent directory does not exist: {parent}")
-        if target.exists():
-            raise FileExistsError(f"target already exists: {target}")
 
         tmp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent)))
         try:
@@ -167,13 +209,18 @@ class PBasex:
                 compression=compression,
                 schema_version=self._SCHEMA_VERSION,
             )
+            # Atomically claim the target: os.mkdir() fails with EEXIST if
+            # the directory already exists, ensuring at most one publisher
+            # succeeds regardless of concurrent callers.
+            try:
+                os.mkdir(str(target))
+            except FileExistsError:
+                raise FileExistsError(f"target already exists: {target}")
             try:
                 os.replace(str(tmp_dir), str(target))
-            except OSError:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                raise FileExistsError(f"target already exists: {target}")
-        except FileExistsError:
-            raise
+            except BaseException:
+                shutil.rmtree(str(target), ignore_errors=True)
+                raise
         except BaseException:
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -194,16 +241,35 @@ class PBasex:
         with open(metadata_path, "r", encoding="utf-8") as fh:
             metadata = json.load(fh)
 
-        from pypbasex.errors import PBasexArtifactVersionError
+        from pypbasex.errors import (
+            PBasexArtifactFormatError,
+            PBasexArtifactIntegrityError,
+            PBasexArtifactVersionError,
+        )
 
         if metadata.get("schema_version") != cls._SCHEMA_VERSION:
             raise PBasexArtifactVersionError(
                 f"unsupported schema version {metadata.get('schema_version')}"
             )
         if metadata.get("artifact_kind") != "model":
-            from pypbasex.errors import PBasexArtifactFormatError
-
             raise PBasexArtifactFormatError("artifact_kind is not 'model'")
+
+        # Validate required metadata fields
+        for key in (
+            "schema_version",
+            "artifact_kind",
+            "image_shape",
+            "legendre_orders",
+            "radial_centers",
+            "dtype",
+            "sampling",
+        ):
+            if key not in metadata:
+                raise PBasexArtifactFormatError(f"metadata missing required key: {key}")
+
+        # Verify file digests against metadata
+        stored_digests = metadata.get("digests", {})
+        _verify_digests(source, stored_digests)
 
         resolved_dtype = np.dtype(metadata["dtype"])
         geometry = DetectorGeometry.create(
@@ -220,8 +286,6 @@ class PBasex:
         def _load_factor(name: str) -> NDArray[np.floating]:
             fpath = source / name
             if not fpath.is_file():
-                from pypbasex.errors import PBasexArtifactIntegrityError
-
                 raise PBasexArtifactIntegrityError(f"missing factor file: {fpath}")
             loaded = np.load(str(fpath), allow_pickle=False)
             if hasattr(loaded, "files"):
@@ -246,8 +310,6 @@ class PBasex:
         else:
             grid_dir = source / "sampling_grid"
             grid = _load_cartesian_grid_from_dir(grid_dir, dtype=resolved_dtype)
-
-        from pypbasex.errors import PBasexArtifactFormatError
 
         row_mask = None
         if "row_mask" in metadata:
@@ -320,8 +382,6 @@ def _write_model_artifact(
     schema_version: int,
 ) -> None:
     """Write all model artifact files into *target_dir* (must be empty)."""
-    import hashlib
-
     from pypbasex import __version__
 
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -375,9 +435,17 @@ def _write_model_artifact(
             "columns_positive",
             "columns_negative",
         ):
-            fname = f"{name}.npy"
-            fpath = grid_dir / fname
+            fname = f"sampling_grid/{name}.npy"
+            fpath = grid_dir / f"{name}.npy"
             np.save(str(fpath), getattr(grid, name), allow_pickle=False)
+            h = hashlib.sha256()
+            with open(fpath, "rb") as fh:
+                while True:
+                    chunk = fh.read(1 << 20)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            digests[fname] = h.hexdigest()
     else:
         for name in (
             "rows",
@@ -387,9 +455,17 @@ def _write_model_artifact(
             "detector_cosine",
             "valid",
         ):
-            fname = f"{name}.npy"
-            fpath = grid_dir / fname
+            fname = f"sampling_grid/{name}.npy"
+            fpath = grid_dir / f"{name}.npy"
             np.save(str(fpath), getattr(grid, name), allow_pickle=False)
+            h = hashlib.sha256()
+            with open(fpath, "rb") as fh:
+                while True:
+                    chunk = fh.read(1 << 20)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            digests[fname] = h.hexdigest()
 
     # row_mask
     if model._row_mask is not None:

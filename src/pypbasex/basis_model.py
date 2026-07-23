@@ -18,7 +18,12 @@ from numpy.typing import NDArray
 from scipy.sparse import csr_array, load_npz, save_npz
 
 from pypbasex.basis import canonicalize_legendre_orders, radial_centers
-from pypbasex.errors import PBasexBasisNotPreparedError
+from pypbasex.errors import (
+    PBasexArtifactFormatError,
+    PBasexArtifactIntegrityError,
+    PBasexArtifactVersionError,
+    PBasexBasisNotPreparedError,
+)
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid, polar_sampling_grid
 from pypbasex.model import PBasex
 from pypbasex.projection import project_cartesian_block, project_polar_block
@@ -52,6 +57,32 @@ def _sha256_hex(file_path: Path) -> str:
                 break
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def _verify_digests(
+    source_dir: Path,
+    digests: dict[str, str],
+) -> None:
+    """Verify every file in *digests* matches its recorded SHA-256 hex digest.
+
+    Raises ``PBasexArtifactIntegrityError`` on the first mismatch or missing
+    file, and ``PBasexArtifactFormatError`` if the digest value is malformed.
+    """
+    for rel_path, expected_hex in digests.items():
+        file_path = source_dir / rel_path
+        if not file_path.is_file():
+            raise PBasexArtifactIntegrityError(
+                f"artifact file missing during digest verification: {rel_path}"
+            )
+        if not isinstance(expected_hex, str) or len(expected_hex) != 64:
+            raise PBasexArtifactFormatError(
+                f"malformed digest for {rel_path}: {expected_hex!r}"
+            )
+        actual = _sha256_hex(file_path)
+        if actual != expected_hex:
+            raise PBasexArtifactIntegrityError(
+                f"digest mismatch for {rel_path}: expected {expected_hex}, got {actual}"
+            )
 
 
 def _write_basis_artifact(
@@ -541,8 +572,6 @@ class PBasexBasis:
         parent = target.parent
         if not parent.is_dir():
             raise FileNotFoundError(f"parent directory does not exist: {parent}")
-        if target.exists():
-            raise FileExistsError(f"target already exists: {target}")
 
         tmp_dir = Path(
             tempfile.mkdtemp(
@@ -556,13 +585,21 @@ class PBasexBasis:
                 tmp_dir,
                 schema_version=self._SCHEMA_VERSION,
             )
+            # Atomically claim the target: os.mkdir() fails with EEXIST if
+            # the directory already exists, ensuring at most one publisher
+            # succeeds regardless of concurrent callers.
+            try:
+                os.mkdir(str(target))
+            except FileExistsError:
+                raise FileExistsError(f"target already exists: {target}")
             try:
                 os.replace(str(tmp_dir), str(target))
-            except OSError:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                raise FileExistsError(f"target already exists: {target}")
-        except FileExistsError:
-            raise
+            except BaseException:
+                # replace failed — remove the empty target directory we
+                # just created, then re-raise so the outer handler also
+                # cleans up the temp dir.
+                shutil.rmtree(str(target), ignore_errors=True)
+                raise
         except BaseException:
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -588,8 +625,6 @@ class PBasexBasis:
             metadata = json.load(fh)
 
         if metadata.get("schema_version") != cls._SCHEMA_VERSION:
-            from pypbasex.errors import PBasexArtifactVersionError
-
             raise PBasexArtifactVersionError(
                 f"unsupported schema version {metadata.get('schema_version')}"
             )
@@ -603,14 +638,14 @@ class PBasexBasis:
             "dtype",
         ):
             if key not in metadata:
-                from pypbasex.errors import PBasexArtifactFormatError
-
                 raise PBasexArtifactFormatError(f"metadata missing required key: {key}")
 
         if metadata["artifact_kind"] != "basis":
-            from pypbasex.errors import PBasexArtifactFormatError
-
             raise PBasexArtifactFormatError("artifact_kind is not 'basis'")
+
+        # Verify file digests against metadata
+        stored_digests = metadata.get("digests", {})
+        _verify_digests(source, stored_digests)
 
         # Build basis from metadata (reconstruct config without prepare)
         instance = cls.__new__(cls)
@@ -619,7 +654,13 @@ class PBasexBasis:
         from pypbasex.geometry import DetectorGeometry
 
         image_shape = tuple(metadata["image_shape"])
-        geometry = DetectorGeometry.create(image_shape, rmax=metadata["rmax"])
+        raw_origin = metadata.get("origin")
+        origin = tuple(raw_origin) if raw_origin is not None else None
+        geometry = DetectorGeometry.create(
+            image_shape,
+            origin=origin,
+            rmax=metadata["rmax"],
+        )
         resolved_dtype = _floating_dtype(np.dtype(metadata["dtype"]))
         orders = np.array(metadata["legendre_orders"], dtype=np.int64)
         orders.setflags(write=False)
@@ -660,8 +701,6 @@ class PBasexBasis:
 
             npz_path = Path(self._loaded_from) / "projected" / f"order_{order}.npz"
             if not npz_path.is_file():
-                from pypbasex.errors import PBasexArtifactIntegrityError
-
                 raise PBasexArtifactIntegrityError(
                     f"projected order file missing: {npz_path}"
                 )
