@@ -7,7 +7,10 @@ authors = [
     { name = "xiaoyuleiba", email = "153716309+xiaoyuleiba@users.noreply.github.com" },
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "numpy>=2.4",
+    "scipy>=1.17",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.29,<0.12.0"]

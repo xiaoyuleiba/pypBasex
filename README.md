@@ -4,9 +4,10 @@
 charged-particle image inversion method described by García, Nahon, and Powis
 (2004), DOI [`10.1063/1.1807578`](https://doi.org/10.1063/1.1807578).
 
-The repository currently contains an importable package scaffold and a LaTeX
-workspace. Numerical routines will be added only after their interfaces,
-conventions, and validation data are specified.
+The package currently implements the validated detector geometry, Gaussian radial
+basis, Legendre angular basis, and fixed-step line-of-sight projection specified
+for the pBasex numerical core. Solver, cache, public transform, and PyAbel adapter
+work remains under staged implementation plans.
 
 ## Layout
 
