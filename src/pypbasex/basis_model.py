@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import enum
+import threading
 from numbers import Real
 from typing import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.sparse import csr_array
 
 from pypbasex.basis import canonicalize_legendre_orders, radial_centers
 from pypbasex.errors import PBasexBasisNotPreparedError
-from pypbasex.geometry import DetectorGeometry
+from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid, polar_sampling_grid
+from pypbasex.projection import project_cartesian_block, project_polar_block
+from pypbasex.sampling import CartesianSamplingGrid, cartesian_sampling_grid
 
 
 def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
@@ -49,6 +53,7 @@ class PBasexBasis:
 
     __slots__ = (
         "_initialized",
+        "_prepare_lock",
         "_state",
         "_projected",
         "_grid",
@@ -125,25 +130,90 @@ class PBasexBasis:
         self.projection_cutoff = resolved_projection_cutoff
         self._state = _BasisState.CONFIGURED
         self._projected: dict[int, object] | None = None
-        self._grid: object | None = None
+        self._grid: PolarSamplingGrid | CartesianSamplingGrid | None = None
+        self._prepare_lock = threading.Lock()
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
-        if getattr(self, "_initialized", False):
+        if getattr(self, "_initialized", False) and not name.startswith("_"):
             raise AttributeError("PBasexBasis configuration is immutable")
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if getattr(self, "_initialized", False):
+        if getattr(self, "_initialized", False) and not name.startswith("_"):
             raise AttributeError("PBasexBasis configuration is immutable")
         object.__delattr__(self, name)
 
     def prepare(self) -> PBasexBasis:
         """Generate the projected basis and transition to READY.
 
-        This is a stub — full implementation in Task 3.
+        Idempotent — a ready basis returns immediately.  Concurrent callers
+        share one active preparation via double-checked locking.  A failed
+        preparation discards partial state and returns the basis to
+        CONFIGURED.
         """
-        raise NotImplementedError("prepare() not yet implemented")
+        if self._state is _BasisState.READY:
+            return self
+
+        with self._prepare_lock:
+            if self._state is _BasisState.READY:
+                return self
+            self._state = _BasisState.PREPARING
+
+            try:
+                resolved_dtype = self.dtype
+                if self.sampling == "polar":
+                    grid = polar_sampling_grid(
+                        self.geometry,
+                        n_theta=self.n_theta,
+                        dtype=resolved_dtype,
+                    )
+                    projected: dict[int, csr_array] = {}
+                    for order in self.legendre_orders:
+                        order_int = int(order)
+                        dense = project_polar_block(
+                            grid.radii,
+                            np.cos(grid.theta),
+                            self.radial_centers,
+                            order_int,
+                            fwhm=self.fwhm,
+                            projection_step=self.projection_step,
+                            projection_cutoff=self.projection_cutoff,
+                            dtype=resolved_dtype,
+                        )
+                        n_theta, n_radius, n_centers = dense.shape
+                        dense_2d = dense.reshape(n_theta * n_radius, n_centers)
+                        projected[order_int] = csr_array(dense_2d)
+                else:
+                    grid = cartesian_sampling_grid(
+                        self.geometry,
+                        dtype=resolved_dtype,
+                    )
+                    projected = {}
+                    for order in self.legendre_orders:
+                        order_int = int(order)
+                        dense = project_cartesian_block(
+                            grid.radii[grid.valid],
+                            grid.detector_cosine[grid.valid],
+                            self.radial_centers,
+                            order_int,
+                            fwhm=self.fwhm,
+                            projection_step=self.projection_step,
+                            projection_cutoff=self.projection_cutoff,
+                            dtype=resolved_dtype,
+                        )
+                        projected[order_int] = csr_array(dense)
+
+                self._grid = grid
+                self._projected = projected
+                self._state = _BasisState.READY
+            except BaseException:
+                self._state = _BasisState.CONFIGURED
+                self._projected = None
+                self._grid = None
+                raise
+
+        return self
 
     def factorize(
         self,

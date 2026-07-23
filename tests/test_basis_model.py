@@ -92,3 +92,158 @@ class TestPBasexBasisConstruction:
             basis.radial_centers,
             [0.0, 5.0, 10.0, 15.0, 20.0],
         )
+
+
+class TestPBasexBasisPrepare:
+    """Tests for prepare() with sparse CSR projection."""
+
+    def test_prepare_polar_returns_self_and_transitions_to_ready(self) -> None:
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        result = basis.prepare()
+        assert result is basis
+        assert basis._state is _BasisState.READY
+        assert basis._projected is not None
+
+    def test_prepare_is_idempotent(self) -> None:
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        first = basis.prepare()
+        second = basis.prepare()
+        assert first is second
+        assert basis._state is _BasisState.READY
+
+    def test_prepare_polar_generates_csr_blocks_per_order(self) -> None:
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        )
+        basis.prepare()
+        assert basis._projected is not None
+        assert set(basis._projected.keys()) == {0, 2}
+        from scipy.sparse import csr_array
+
+        for arr in basis._projected.values():
+            assert isinstance(arr, csr_array)
+
+    def test_csr_polar_block_correct_shape(self) -> None:
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=4,
+            n_theta=4,
+            radial_step=2,
+        )
+        basis.prepare()
+        csr_block = basis._projected[0]
+        n_rows = 4 * (4 + 1)  # n_theta * (rmax + 1)
+        n_cols = 3  # centers: [0, 2, 4]
+        assert csr_block.shape == (n_rows, n_cols)
+
+    def test_csr_only_drops_exact_zeros(self) -> None:
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=4,
+            n_theta=4,
+            radial_step=2,
+        )
+        basis.prepare()
+        csr_block = basis._projected[0]
+        assert csr_block.nnz <= csr_block.shape[0] * csr_block.shape[1]
+        # No magnitude threshold — only exact 0.0 removed
+        nonzero_data = csr_block.data
+        assert np.all(nonzero_data != 0.0)
+
+    def test_csr_vs_dense_numerical_equivalence(self) -> None:
+        """CSR reconstruction equals original dense projection."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 1],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+            projection_step=0.05,
+        )
+        # Generate dense reference before CSR conversion
+        from pypbasex.geometry import polar_sampling_grid
+        from pypbasex.projection import project_polar_block
+
+        grid = polar_sampling_grid(basis.geometry, n_theta=4)
+        for order in basis.legendre_orders:
+            dense = project_polar_block(
+                grid.radii,
+                np.cos(grid.theta),
+                basis.radial_centers,
+                int(order),
+                fwhm=basis.fwhm,
+                projection_step=basis.projection_step,
+                projection_cutoff=basis.projection_cutoff,
+                dtype=basis.dtype,
+            )
+            basis.prepare()
+            csr = basis._projected[int(order)]
+            dense_flat = dense.reshape(csr.shape)
+            np.testing.assert_allclose(
+                csr.toarray(),
+                dense_flat,
+                atol=0,
+                rtol=0,
+            )
+
+    def test_prepare_polar_and_cartesian_both_supported(self) -> None:
+        for sampling in ("polar", "cartesian"):
+            basis = PBasexBasis(
+                (10, 10),
+                legendre_orders=[0],
+                rmax=3,
+                n_theta=4,
+                sampling=sampling,
+            )
+            basis.prepare()
+            assert basis._state is _BasisState.READY
+            assert basis._projected is not None
+
+    def test_prepare_preserves_float32(self) -> None:
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            dtype=np.float32,
+        )
+        basis.prepare()
+        assert basis._projected[0].dtype == np.float32
+
+    def test_prepare_failure_rolls_back_to_configured(self) -> None:
+        """When projection fails, state returns to CONFIGURED."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+        )
+        # Force failure by monkeypatching the projection function
+        import pypbasex.basis_model as bm
+
+        original = bm.project_polar_block
+
+        def failing(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated projection failure")
+
+        bm.project_polar_block = failing  # type: ignore[assignment]
+        try:
+            with pytest.raises(RuntimeError, match="simulated"):
+                basis.prepare()
+            assert basis._state is _BasisState.CONFIGURED
+            assert basis._projected is None
+            assert basis._grid is None
+        finally:
+            bm.project_polar_block = original  # type: ignore[assignment]
+
+    def test_ready_basis_is_still_immutable(self) -> None:
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare()
+        with pytest.raises(AttributeError, match="immutable"):
+            basis.sampling = "cartesian"
