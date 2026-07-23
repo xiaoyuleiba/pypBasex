@@ -48,7 +48,13 @@ def _canonical_orders(
 
 @dataclass(frozen=True, slots=True)
 class PBasexResult:
-    """pBasex output with order-first radial arrays and detector metadata."""
+    """Immutable pBasex output with order-first radial arrays.
+
+    `coefficients` has shape `(n_orders, n_centers)` and `harmonics` has shape
+    `(n_orders, rmax + 1)`. Radii and radial centers are in detector pixels.
+    `origin` is `(row, column)`, and theta is measured from detector `+y`, where
+    `x = column - cx` and `y = cy - row`.
+    """
 
     radii: NDArray[np.floating]
     radial_centers: NDArray[np.floating]
@@ -84,6 +90,8 @@ def build_result(
     centers = np.asarray(radial_centers, dtype=resolved_dtype)
     if centers.ndim != 1:
         raise ValueError("radial_centers must be one-dimensional")
+    if centers.size == 0:
+        raise ValueError("radial_centers must be nonempty")
     if not np.all(np.isfinite(centers)):
         raise ValueError("radial_centers must contain only finite values")
     if np.any(centers < 0.0):

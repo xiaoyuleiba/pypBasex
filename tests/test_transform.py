@@ -97,6 +97,42 @@ def test_polar_weights_are_copied_and_zero_excludes_a_sample() -> None:
     assert transform.factors.weights.size == 8
 
 
+def test_polar_weighted_fit_masks_a_corrupted_solver_sample() -> None:
+    coefficients = np.array([[1.0, -0.2, 0.1]])
+    image = synthetic_projected_image(
+        image_shape=(5, 5),
+        radial_centers=np.array([0.0, 1.0, 2.0]),
+        legendre_orders=np.array([0]),
+        coefficients=coefficients,
+        fwhm=2.0,
+        projection_step=0.05,
+    )
+    image[0, 2] += 100.0
+    weights = np.ones((2, 3))
+    weights[0, 2] = 0.0
+
+    unweighted = pbasex_transform(
+        image,
+        legendre_orders=[0],
+        rmax=2,
+        n_theta=2,
+        projection_step=0.05,
+        sampling="polar",
+    )
+    weighted = pbasex_transform(
+        image,
+        legendre_orders=[0],
+        rmax=2,
+        n_theta=2,
+        projection_step=0.05,
+        sampling="polar",
+        weights=weights,
+    )
+
+    assert np.max(np.abs(unweighted.coefficients - coefficients)) > 1.0
+    np.testing.assert_allclose(weighted.coefficients, coefficients, atol=1e-12)
+
+
 def test_cartesian_weights_outside_valid_radius_do_not_enter_svd() -> None:
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     weights = np.zeros((5, 3))
@@ -165,6 +201,31 @@ def test_public_configuration_uses_canonical_orders_and_solver_shape() -> None:
     assert transform.weights.shape == (3, 2)
     assert transform.factors.u.shape[0] == 6
     assert transform.sampling == "polar"
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"),
+    [
+        ("sampling", "cartesian"),
+        ("legendre_orders", np.array([0])),
+        ("radial_centers", np.array([0.0])),
+        ("weights", np.ones((4, 2))),
+        ("factors", None),
+    ],
+)
+def test_pbasex_configuration_cannot_be_reassigned(
+    attribute: str,
+    value: object,
+) -> None:
+    transform = PBasex(
+        (5, 5),
+        rmax=1,
+        n_theta=4,
+        legendre_orders=[0],
+    )
+
+    with pytest.raises(AttributeError, match="immutable"):
+        setattr(transform, attribute, value)
 
 
 @pytest.mark.parametrize(

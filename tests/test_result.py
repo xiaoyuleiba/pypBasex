@@ -152,6 +152,17 @@ def test_result_preserves_float32() -> None:
         assert values.dtype == np.float32
 
 
+def test_result_requires_at_least_one_radial_center() -> None:
+    with pytest.raises(ValueError, match="nonempty"):
+        build_result(
+            geometry=DetectorGeometry.create((3, 3), rmax=1),
+            radial_centers=np.array([]),
+            legendre_orders=np.array([0]),
+            coefficients=np.empty((1, 0)),
+            fwhm=2.0,
+        )
+
+
 @pytest.mark.parametrize(
     ("keyword", "value", "error", "message"),
     [

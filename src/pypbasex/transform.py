@@ -73,7 +73,30 @@ def _validated_weights(
 
 
 class PBasex:
-    """Reusable in-memory pBasex basis and weighted SVD for one geometry."""
+    """Reusable immutable in-memory solver for one detector geometry.
+
+    `image_shape` and `origin` use `(row, column)` order. Coordinates are measured
+    in pixels with `x = column - cx`, `y = cy - row`, and theta from `+y`.
+    Polar weights have shape `(n_theta, rmax + 1)`. Cartesian weights have shape
+    `(N, N - ceil(cx))`, with entries outside the valid-radius mask ignored.
+    """
+
+    __slots__ = (
+        "_grid",
+        "_initialized",
+        "dtype",
+        "factors",
+        "fwhm",
+        "geometry",
+        "legendre_orders",
+        "n_theta",
+        "projection_cutoff",
+        "projection_step",
+        "radial_centers",
+        "radial_step",
+        "sampling",
+        "weights",
+    )
 
     def __init__(
         self,
@@ -192,6 +215,19 @@ class PBasex:
             dtype=resolved_dtype,
         )
         self._grid = grid
+        self._initialized = True
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Reject configuration replacement after successful construction."""
+        if getattr(self, "_initialized", False):
+            raise AttributeError("PBasex configuration is immutable")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        """Reject configuration removal after successful construction."""
+        if getattr(self, "_initialized", False):
+            raise AttributeError("PBasex configuration is immutable")
+        object.__delattr__(self, name)
 
     def transform(
         self,
@@ -200,7 +236,13 @@ class PBasex:
         rcond: Real = 0.0,
         reconstruct: bool = False,
     ) -> PBasexResult:
-        """Invert one image and return order-first radial distributions."""
+        """Invert one image shaped like the configured `(row, column)` detector.
+
+        `rcond` truncates singular values at transform time. Returned coefficients
+        have shape `(n_orders, n_centers)`, and harmonics have shape
+        `(n_orders, rmax + 1)`. With `reconstruct=True`, `reconstructed` has the
+        configured square image shape and uses theta from detector `+y`.
+        """
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
         source = np.asarray(image)
@@ -264,7 +306,13 @@ def pbasex_transform(
     rcond: Real = 0.0,
     reconstruct: bool = False,
 ) -> PBasexResult:
-    """Construct an in-memory solver and invert one square detector image."""
+    """Invert one square `(row, column)` detector image with an in-memory solver.
+
+    Radii, origins, Gaussian widths, and projection steps are in detector pixels.
+    Polar weights use `(theta, radius)` axes. Cartesian weights use the stored
+    right-half `(row, column)` rectangle. Odd Legendre signs follow theta measured
+    from `+y`, where `x = column - cx` and `y = cy - row`.
+    """
     source = np.asarray(image)
     if source.ndim != 2:
         raise ValueError("image must be two-dimensional")
