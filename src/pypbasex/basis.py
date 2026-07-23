@@ -9,39 +9,17 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.special import eval_legendre
 
+from pypbasex._validation import (
+    floating_dtype as _floating_dtype,
+)
+from pypbasex._validation import (
+    nonnegative_vector as _nonnegative_vector,
+)
+from pypbasex._validation import (
+    positive_real as _positive_real,
+)
+
 _GAUSSIAN_EXPONENT = 4.0 * np.log(2.0)
-
-
-def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
-    resolved = np.dtype(dtype)
-    if resolved not in (np.dtype(np.float32), np.dtype(np.float64)):
-        raise TypeError("dtype must be numpy.float32 or numpy.float64")
-    return resolved
-
-
-def _positive_real(value: object, *, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise TypeError(f"{name} must be a real number")
-    resolved = float(value)
-    if not np.isfinite(resolved) or resolved <= 0.0:
-        raise ValueError(f"{name} must be finite and positive")
-    return resolved
-
-
-def _nonnegative_vector(
-    values: ArrayLike,
-    *,
-    name: str,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
-) -> NDArray[np.floating]:
-    result = np.asarray(values, dtype=dtype)
-    if result.ndim != 1:
-        raise ValueError(f"{name} must be one-dimensional")
-    if not np.all(np.isfinite(result)):
-        raise ValueError(f"{name} must contain only finite values")
-    if np.any(result < 0.0):
-        raise ValueError(f"{name} must contain only nonnegative values")
-    return result
 
 
 def canonicalize_legendre_orders(

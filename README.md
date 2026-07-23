@@ -12,6 +12,40 @@ right-half Cartesian sampling, weighted economy-SVD inversion, radial result
 construction, and subset factorization. Process-wide caches and one-shot convenience
 functions have been superseded by the explicit basis-model lifecycle.
 
+Artifact persistence uses schema version 2 with atomic publication,
+canonical JSON (no NaN/Inf), SHA-256 content digests, safe relative
+paths, and exact expected-file-set validation.  All published arrays
+are frozen read-only.  The default model compression is `"uncompressed"`
+(memory-mappable `.npy`); `"compressed"` (`.npz`) is available but not
+yet the default pending a benchmark report satisfying the documented
+thresholds.
+
+## Optional Dependencies
+
+* **Parallel basis generation**: `pip install "pypbasex[parallel]"` installs
+  joblib.  Pass `n_jobs > 1` to `PBasexBasis` for parallel dispatch over
+  disjoint center-column tasks with deterministic memmap output.
+  `n_jobs=1` (or `None`) uses the serial path and never imports joblib.
+  Negative values are valid per joblib.
+
+## Known Bounded Deferrals
+
+* **PyAbel adapter (`src/pypbasex/pyabel.py`)**: The core design
+  specifies a PyAbel adapter and `PYPBASEX_C_REFERENCE_DIR` external
+  regression hook.  These are deferred pending availability of the
+  required external reference data and a locked PyAbel version
+  compatibility target.  Tests will skip when the optional
+  dependencies are absent.
+* **Compressed model default**: Compressed SVD factors (`.npz`) are
+  supported but not the default (`"uncompressed"`).  A committed
+  canonical benchmark report satisfying the release-rule thresholds
+  in `docs/superpowers/specs/2026-07-23-explicit-basis-model-lifecycle-design.md`
+  must be produced before changing the default.  A smoke benchmark
+  (`--smoke`) is available for CI but its results are non-authoritative.
+* **Canonical benchmark**: Has NOT been run.  The smoke path is
+  CI-tested via `tests/test_benchmark.py`.  Pass `--run-large` to
+  execute the full multi-GiB benchmark.
+
 ## Quick Start
 
 ```python

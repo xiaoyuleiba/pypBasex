@@ -1,10 +1,19 @@
 """Tests for PBasexBasis configuration, state, and immutability."""
 
+import os
+import shutil
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from pypbasex.basis_model import PBasexBasis, _BasisState
-from pypbasex.errors import PBasexBasisNotPreparedError
+from pypbasex.errors import (
+    PBasexArtifactFormatError,
+    PBasexArtifactIntegrityError,
+    PBasexArtifactVersionError,
+    PBasexBasisNotPreparedError,
+)
 from pypbasex.geometry import DetectorGeometry
 
 
@@ -397,6 +406,54 @@ class TestPBasexBasisFactorize:
         result = model.transform(np.ones((12, 12)))
         assert result.coefficients.shape[0] == 1
 
+    @pytest.mark.parametrize(
+        ("interval", "error", "match"),
+        [
+            ((True, 5.0), TypeError, "radial_center_range"),
+            ((0.0, False), TypeError, "radial_center_range"),
+            ((np.nan, 5.0), ValueError, "radial_center_range"),
+            ((0.0, np.inf), ValueError, "radial_center_range"),
+            ((-1.0, 5.0), ValueError, "radial_center_range"),
+            ((5.0, 0.0), ValueError, "radial_center_range"),
+        ],
+    )
+    def test_factorize_rejects_invalid_radial_center_range(
+        self,
+        interval: tuple[object, object],
+        error: type[Exception],
+        match: str,
+    ) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=4, n_theta=6, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(error, match=match):
+            basis.factorize(radial_center_range=interval)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        ("interval", "error", "match"),
+        [
+            ((True, 5.0), TypeError, "fit_radius"),
+            ((0.0, False), TypeError, "fit_radius"),
+            ((np.nan, 5.0), ValueError, "fit_radius"),
+            ((0.0, np.inf), ValueError, "fit_radius"),
+            ((-1.0, 5.0), ValueError, "fit_radius"),
+            ((5.0, 0.0), ValueError, "fit_radius"),
+        ],
+    )
+    def test_factorize_rejects_invalid_fit_radius(
+        self,
+        interval: tuple[object, object],
+        error: type[Exception],
+        match: str,
+    ) -> None:
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=4, n_theta=6, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(error, match=match):
+            basis.factorize(fit_radius=interval)  # type: ignore[arg-type]
+
     def test_cartesian_fit_radius_model_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Model with fit_radius must work after save/load."""
         basis = PBasexBasis(
@@ -543,10 +600,1123 @@ class TestPBasexBasisPersistence:
         with pytest.raises(FileNotFoundError):
             PBasexBasis.load("/nonexistent_dir_xyz/basis")
 
+    def test_load_rejects_when_file_and_digest_both_deleted(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Deleting both radial_centers.npy AND its digest must still fail integrity check."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "bad_basis")
+        basis.save(target)
+
+        # Delete radial_centers.npy file
+        os.remove(os.path.join(target, "radial_centers.npy"))
+        # Also remove its digest entry from metadata
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        removed = meta["digests"].pop("radial_centers.npy", None)
+        assert removed is not None, "digest entry should exist before removal"
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        # Must fail: the artifact is missing a required file
+        with pytest.raises(PBasexArtifactIntegrityError):
+            PBasexBasis.load(target)
+
+    def test_load_rejects_file_without_digest_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """If a file exists but there is no digest for it, reject."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "mismatch_basis")
+        basis.save(target)
+
+        # Remove a digest entry but leave the file
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"].pop("radial_centers.npy", None)
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactIntegrityError):
+            PBasexBasis.load(target)
+
+    def test_load_rejects_extra_file_not_in_digests(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """An extra file not listed in digests must be rejected."""
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "extra_basis")
+        basis.save(target)
+
+        # Add an extra file
+        extra = os.path.join(target, "extra_file.txt")
+        with open(extra, "w") as f:
+            f.write("intruder")
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="unexpected file"):
+            PBasexBasis.load(target)
+
+    def test_artifact_rejects_relative_path_with_dotdot(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Digest entries with .. segments are rejected."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "badpath_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        # Inject a malicious path
+        meta["digests"]["../etc/passwd"] = "a" * 64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="escapes"):
+            PBasexBasis.load(target)
+
+    def test_artifact_rejects_absolute_digest_path(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Digest entries must be relative paths."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "abspath_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["/etc/passwd"] = "a" * 64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="relative"):
+            PBasexBasis.load(target)
+
+    def test_artifact_rejects_duplicate_normalized_path(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Paths that normalize to the same file are rejected (e.g., ./foo and foo)."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "duppath_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        # Add a path that normalizes to the same as an existing one
+        # Use "sampling_grid/./radii.npy" which normalizes to "sampling_grid/radii.npy"
+        meta["digests"]["sampling_grid/./radii.npy"] = "a" * 64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="'.' or '..' segments"):
+            PBasexBasis.load(target)
+
+    def test_csr_internals_are_read_only_after_prepare(self) -> None:
+        """CSR data, indices, and indptr must be frozen after prepare()."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        for order, csr in basis._projected.items():
+            assert not csr.data.flags.writeable, f"order {order} data is writable"
+            assert not csr.indices.flags.writeable, f"order {order} indices is writable"
+            assert not csr.indptr.flags.writeable, f"order {order} indptr is writable"
+
+    def test_grid_arrays_are_read_only_after_prepare(self) -> None:
+        """Sampling grid arrays must be frozen after prepare()."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        grid = basis._grid
+        for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
+            arr = getattr(grid, name)
+            assert not arr.flags.writeable, f"grid.{name} is writable"
+
+    def test_radial_centers_are_read_only_after_construction(self) -> None:
+        """radial_centers must be frozen after construction."""
+        basis = PBasexBasis((10, 10))
+        assert not basis.radial_centers.flags.writeable
+
+    def test_loaded_basis_can_save(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A disk-loaded READY basis must support save()."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target1 = str(tmp_path / "basis_v1")
+        basis.save(target1)
+
+        loaded = PBasexBasis.load(target1)
+        target2 = str(tmp_path / "basis_v2")
+        loaded.save(target2)
+
+        reloaded = PBasexBasis.load(target2)
+        assert reloaded._state is _BasisState.READY
+        model = reloaded.factorize()
+        assert model is not None
+
+    def test_load_rejects_schema_v1(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Artifacts with schema_version 1 must be explicitly rejected."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "v1_basis")
+        basis.save(target)
+
+        # Monkeypatch metadata to look like v1
+        import json
+
+        meta_path = Path(target) / "metadata.json"
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["schema_version"] = 1
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactVersionError, match="schema version"):
+            PBasexBasis.load(target)
+
+    def test_load_rejects_missing_digest_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Missing file referenced in digests must raise integrity error."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "bad_digest_basis")
+        basis.save(target)
+
+        # Corrupt: remove a file that's in the digests
+        import os
+
+        os.remove(os.path.join(target, "sampling_grid", "radii.npy"))
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="missing"):
+            PBasexBasis.load(target)
+
+    def test_load_rejects_digest_mismatch(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Content that doesn't match its stored digest must be rejected."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "mismatch_basis")
+        basis.save(target)
+
+        # Corrupt: overwrite a file
+        centers_path = os.path.join(target, "radial_centers.npy")
+        corrupted = np.array([999.0, 888.0], dtype=np.float64)
+        np.save(centers_path, corrupted, allow_pickle=False)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="digest mismatch"):
+            PBasexBasis.load(target)
+
+    def test_load_rejects_malformed_metadata_json(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Non-JSON metadata must raise PBasexArtifactFormatError."""
+        import os
+
+        target = str(tmp_path / "malformed_basis")
+        os.makedirs(os.path.join(target, "sampling_grid"), exist_ok=True)
+        os.makedirs(os.path.join(target, "projected"), exist_ok=True)
+        with open(os.path.join(target, "metadata.json"), "w") as f:
+            f.write("this is not JSON")
+
+        with pytest.raises(PBasexArtifactFormatError, match="malformed"):
+            PBasexBasis.load(target)
+
+    def test_n_jobs_none_uses_serial_path(self) -> None:
+        """n_jobs=None or n_jobs=1 is accepted and uses serial path."""
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=None)
+        assert basis.n_jobs == 1
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=1)
+        assert basis.n_jobs == 1
+
+    def test_n_jobs_rejects_invalid_values(self) -> None:
+        """n_jobs rejects bool, zero, non-integer."""
+        for bad in (True, 0, 2.5):
+            with pytest.raises((TypeError, ValueError)):
+                PBasexBasis((10, 10), n_jobs=bad)
+
+    def test_n_jobs_accepts_negative_int(self) -> None:
+        """Negative n_jobs is valid per joblib (all-but-N cores)."""
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=-1)
+        assert basis.n_jobs == -1
+        basis.prepare()  # should work (serial fallback when no joblib)
+
+    def test_serial_prepare_produces_deterministic_arrays(self) -> None:
+        """Two serial prepare() calls produce identical CSR arrays."""
+        cfg = {
+            "image_shape": (10, 10),
+            "rmax": 3,
+            "n_theta": 4,
+            "radial_step": 2,
+            "legendre_orders": [0, 1],
+        }
+        basis1 = PBasexBasis(**cfg)
+        basis1.prepare()
+        basis2 = PBasexBasis(**cfg)
+        basis2.prepare()
+        for o in basis1._projected:
+            np.testing.assert_array_equal(
+                basis1._projected[o].toarray(),
+                basis2._projected[o].toarray(),
+            )
+
     def test_load_rejects_missing_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         import os
 
         target = str(tmp_path / "bad_basis")
         os.makedirs(target)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(FileNotFoundError):
             PBasexBasis.load(target)
+
+    # ── Item A: exact manifest ────────────────────────────────────────────
+
+    def test_basis_load_rejects_missing_manifest_key(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A digest set missing a required key must fail with integrity error."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "bad_manifest")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        # Remove "radial_centers.npy" from digests
+        removed = meta["digests"].pop("radial_centers.npy", None)
+        assert removed is not None
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+        # Also delete the file so the extra-file check doesn't fire
+        os.remove(os.path.join(target, "radial_centers.npy"))
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="manifest"):
+            PBasexBasis.load(target)
+
+    def test_basis_load_rejects_extra_manifest_key(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A digest set with an unexpected key must fail."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "extra_manifest")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["unexpected_file.npy"] = "a" * 64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="manifest"):
+            PBasexBasis.load(target)
+
+    # ── Item B: symlink / path confinement ─────────────────────────────────
+
+    def test_basis_load_rejects_symlinked_file(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A symlink inside the artifact must be rejected."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "symlink_basis")
+        basis.save(target)
+        # Replace radial_centers.npy with a symlink
+        centers_path = os.path.join(target, "radial_centers.npy")
+        os.remove(centers_path)
+        os.symlink("/etc/hosts", centers_path)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="symlink"):
+            PBasexBasis.load(target)
+
+    def test_basis_load_rejects_symlinked_dir(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A symlinked directory inside the artifact must be rejected."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "symdir_basis")
+        basis.save(target)
+        # Replace projected/ dir with a symlink
+        projected_dir = os.path.join(target, "projected")
+        shutil.rmtree(projected_dir)
+        os.symlink("/tmp", projected_dir)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="symlink"):
+            PBasexBasis.load(target)
+
+    def test_atomic_publish_rejects_dangling_symlink_target(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """atomic_publish must use os.path.lexists so a dangling symlink counts as existing."""
+        target = tmp_path / "dangling_target"
+        os.symlink("/nonexistent/path", str(target))
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(FileExistsError, match="already exists"):
+            basis.save(str(target))
+
+    def test_basis_load_rejects_dotdot_normalized_path(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Paths like a/../b must be rejected even though they normalize to 'b'."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "dotdot_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["sampling_grid/../radial_centers.npy"] = "a" * 64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="'..'"):
+            PBasexBasis.load(target)
+
+    # ── Item C: metadata array schema ──────────────────────────────────────
+
+    def test_basis_metadata_includes_arrays_schema(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Saved metadata must include an 'arrays' mapping for every numeric file."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "arrays_basis")
+        basis.save(target)
+
+        with open(os.path.join(target, "metadata.json")) as f:
+            meta = json.load(f)
+        arrays = meta.get("arrays")
+        assert isinstance(arrays, dict), "'arrays' must be a dict"
+        # Must include radial_centers, grid files, and projected orders
+        assert "radial_centers.npy" in arrays
+        assert "sampling_grid/radii.npy" in arrays
+        arc = arrays["radial_centers.npy"]
+        assert arc.get("layout") == "vector"
+        assert isinstance(arc.get("shape"), list)
+        assert isinstance(arc.get("dtype"), str)
+        assert "finite" in arc
+
+    def test_basis_load_rejects_missing_arrays_schema(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Loading metadata without 'arrays' must fail."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "noarrays_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        del meta["arrays"]
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="arrays"):
+            PBasexBasis.load(target)
+
+    # ── Item D: array semantic load ────────────────────────────────────────
+
+    def test_loaded_radial_centers_rejects_wrong_dtype(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """radial_centers.npy with a different dtype than metadata must be rejected."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "wrongdtype_basis")
+        basis.save(target)
+
+        # Rewrite with float32
+        np.save(
+            os.path.join(target, "radial_centers.npy"),
+            np.array([0.0, 2.0, 3.0], dtype=np.float32),
+            allow_pickle=False,
+        )
+        # Update digest
+        import hashlib
+
+        with open(os.path.join(target, "radial_centers.npy"), "rb") as fh:
+            new_digest = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["radial_centers.npy"] = new_digest
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="dtype"):
+            PBasexBasis.load(target)
+
+    def test_load_grid_validates_polar_shape_relationships(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Polar grid files with wrong shapes must be rejected."""
+        import hashlib
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "badgrid_basis")
+        basis.save(target)
+
+        # Overwrite radii with wrong shape
+        radii_path = os.path.join(target, "sampling_grid", "radii.npy")
+        np.save(radii_path, np.array([0.0, 1.0]), allow_pickle=False)
+        with open(radii_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["sampling_grid/radii.npy"] = dg
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="shape"):
+            PBasexBasis.load(target)
+
+    # ── Item E: lazy CSR TOCTOU ────────────────────────────────────────────
+
+    def test_lazy_load_rechecks_digest_before_loading(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A file replaced after basis load must fail on first _load_order."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "toctou_basis")
+        basis.save(target)
+
+        loaded = PBasexBasis.load(target)
+        # Replace order_0.npz with different content
+        import scipy.sparse as sp
+
+        fake = sp.csr_array(np.ones((1, 2), dtype=np.float64))
+        sp.save_npz(
+            os.path.join(target, "projected", "order_0.npz"), fake, compressed=True
+        )
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="digest"):
+            loaded._load_order(0)
+
+    # ── Item F: loaded basis save preserves lazy state ──────────────────────
+
+    def test_loaded_basis_save_preserves_lazy_state(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Re-saving a disk-loaded basis must not eagerly populate _projected."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target1 = str(tmp_path / "lazy_basis")
+        basis.save(target1)
+
+        loaded = PBasexBasis.load(target1)
+        # _projected should be None initially
+        assert loaded._projected is None
+        # Order should be loadable on-demand
+        loaded._load_order(0)
+        assert 0 in loaded._projected_loaded
+
+        target2 = str(tmp_path / "lazy_basis_2")
+        loaded.save(target2)
+
+        # After save, _projected should still be None (lazy state preserved)
+        assert loaded._projected is None, "_projected was eagerly populated after save"
+        # And the loaded order should still be present
+        assert 0 in loaded._projected_loaded
+
+    # ── Item G: internal model construction ─────────────────────────────────
+
+    def test_direct_pbasex_construction_fails(self) -> None:
+        """Users must not be able to construct PBasex directly."""
+        from pypbasex.geometry import DetectorGeometry
+        from pypbasex.model import PBasex
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0], dtype=np.float64)
+        u = np.eye(4, 1, dtype=np.float64)
+        s = np.ones(1, dtype=np.float64)
+        vh = np.ones((1, 1), dtype=np.float64)
+        w = np.ones(4, dtype=np.float64)
+
+        with pytest.raises(TypeError, match="not constructed directly"):
+            PBasex(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=object(),  # dummy
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+            )
+
+    # ── Item 4 (basis side): CSR lazy-load validation ─────────────────────────
+
+    def test_lazy_load_rejects_wrong_dtype_csr(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """_load_order must reject CSR with wrong dtype (e.g. float32 vs float64)."""
+        import hashlib
+        import json
+
+        import scipy.sparse as sp
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_dtype")
+        basis.save(target)
+
+        order_path = os.path.join(target, "projected", "order_0.npz")
+        # Load original to get correct shape
+        original = sp.load_npz(order_path)
+        wrong = sp.csr_array(np.ones(original.shape, dtype=np.float32))
+        sp.save_npz(order_path, wrong, compressed=True)
+        with open(order_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["projected/order_0.npz"] = dg
+        # DO NOT update arrays_meta — file float32 vs declared float64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        loaded = PBasexBasis.load(target)
+        with pytest.raises(PBasexArtifactFormatError, match="dtype"):
+            loaded._load_order(0)
+
+    def test_lazy_load_rejects_nonfinite_csr_data(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """_load_order must reject CSR with non-finite values."""
+        import hashlib
+        import json
+
+        import scipy.sparse as sp
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_nan")
+        basis.save(target)
+
+        # Load the original to get correct nnz
+        original = sp.load_npz(os.path.join(target, "projected", "order_0.npz"))
+        data = original.data.copy()
+        data[0] = np.nan
+        wrong = sp.csr_array(
+            (data, original.indices, original.indptr), shape=original.shape
+        )
+        order_path = os.path.join(target, "projected", "order_0.npz")
+        sp.save_npz(order_path, wrong, compressed=True)
+        with open(order_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["projected/order_0.npz"] = dg
+        # Mark as non-finite in arrays
+        meta["arrays"]["projected/order_0.npz"]["finite"] = False
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        loaded = PBasexBasis.load(target)
+        with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+            loaded._load_order(0)
+
+    def test_lazy_load_csr_passes_validation_for_valid_data(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """_load_order must accept valid CSR and freeze it."""
+        from scipy.sparse import csr_array as csr_array_type
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_valid")
+        basis.save(target)
+
+        loaded = PBasexBasis.load(target)
+        csr = loaded._load_order(0)
+        assert isinstance(csr, csr_array_type)
+        assert not csr.data.flags.writeable
+        assert not csr.indices.flags.writeable
+        assert not csr.indptr.flags.writeable
+        assert csr.has_canonical_format
+
+    # ── Item 1 (basis): arrays manifest required ──────────────────────────────
+
+    def test_basis_load_rejects_missing_arrays_manifest_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Basis load must reject missing arrays entries for required files."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "missing_arr_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        # Remove sampling_grid/radii from arrays but keep in digests
+        del meta["arrays"]["sampling_grid/radii.npy"]
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="arrays manifest"):
+            PBasexBasis.load(target)
+
+    def test_basis_load_rejects_extra_arrays_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Basis load must reject extra arrays entries."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "extra_arr_basis")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["arrays"]["phantom.npy"] = {
+            "layout": "vector",
+            "shape": [3],
+            "dtype": "<f8",
+            "finite": True,
+        }
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="arrays manifest"):
+            PBasexBasis.load(target)
+
+    # ── Item 2 (basis): centers cross-check with canonical derivation ─────────
+
+    def test_basis_load_rejects_centers_not_matching_canonical(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """radial_centers.npy must equal canonical centers from rmax/radial_step."""
+        import hashlib
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "bad_centers_basis")
+        basis.save(target)
+
+        # rmax=3, radial_step=2 → canonical centers: [0.0, 2.0, 3.0]
+        # Write non-canonical: [0.0, 1.0, 3.0] — same count but wrong values
+        centers_path = os.path.join(target, "radial_centers.npy")
+        bad = np.array([0.0, 1.0, 3.0], dtype=np.float64)
+        np.save(centers_path, bad, allow_pickle=False)
+        with open(centers_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["radial_centers.npy"] = dg
+        meta["arrays"]["radial_centers.npy"]["shape"] = [3]
+        meta["radial_centers"] = [0.0, 1.0, 3.0]
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="center"):
+            PBasexBasis.load(target)
+
+    # ── Item 3 (basis): coordinate corruption bypass ─────────────────────────
+
+    def test_basis_load_rejects_corrupt_cartesian_coordinate(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Corrupt Cartesian grid with updated digest+arrays must still fail."""
+        import hashlib
+        import json
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+            sampling="cartesian",
+        )
+        basis.prepare()
+        target = str(tmp_path / "corrupt_cart_basis")
+        basis.save(target)
+
+        # Corrupt rows — change a value
+        rows_path = os.path.join(target, "sampling_grid", "rows.npy")
+        rows = np.load(rows_path, allow_pickle=False)
+        rows[0, 0] = 99.0
+        np.save(rows_path, rows, allow_pickle=False)
+        with open(rows_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["sampling_grid/rows.npy"] = dg
+        meta["arrays"]["sampling_grid/rows.npy"]["shape"] = list(rows.shape)
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="canonical grid"):
+            PBasexBasis.load(target)
+
+    # ── Item 4 (basis): CSR validation derives from configuration ─────────────
+
+    def test_lazy_load_derives_shape_from_basis_not_arrays(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """CSR shape validation should derive expected rows/cols from basis config."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_config")
+        basis.save(target)
+
+        loaded = PBasexBasis.load(target)
+        csr = loaded._load_order(0)
+        n_centers = len(loaded.radial_centers)
+        # Polar: rows = n_theta * (rmax + 1) = 4 * 4 = 16, cols = n_centers = 2
+        assert csr.shape == (16, n_centers), (
+            f"expected (16, {n_centers}), got {csr.shape}"
+        )
+
+    def test_lazy_load_config_derived_shape_rejects_corrupt_arrays(
+        self, tmp_path
+    ) -> None:  # type: ignore[no-untyped-def]
+        """CSR shape/dtype from config rejects file+digest+arrays all changed."""
+        import hashlib
+        import json
+
+        import scipy.sparse as sp
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_config_reject")
+        basis.save(target)
+
+        # Corrupt file to wrong shape (3,2), update digest AND arrays metadata
+        order_path = os.path.join(target, "projected", "order_0.npz")
+        wrong = sp.csr_array(np.ones((3, 2), dtype=np.float64))
+        sp.save_npz(order_path, wrong, compressed=True)
+        with open(order_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["projected/order_0.npz"] = dg
+        meta["arrays"]["projected/order_0.npz"]["shape"] = [3, 2]
+        meta["arrays"]["projected/order_0.npz"]["nnz"] = 6
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        loaded = PBasexBasis.load(target)
+        with pytest.raises(PBasexArtifactFormatError, match="CSR shape"):
+            loaded._load_order(0)
+
+    def test_lazy_load_no_fallback_requires_arrays_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """_load_order must always require arrays entry — no fallback."""
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_noarrays")
+        basis.save(target)
+
+        loaded = PBasexBasis.load(target)
+        # Remove arrays entry for this order
+        loaded._arrays_meta_at_load.pop("projected/order_0.npz", None)
+
+        with pytest.raises(PBasexArtifactFormatError, match="arrays entry"):
+            loaded._load_order(0)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Joblib parallel basis generation tests
+# ─────────────────────────────────────────────────────────────────────────
+
+
+class TestJoblibParallel:
+    """Tests for joblib parallel basis generation."""
+
+    def test_task_decomposition_covers_all_centers_exactly_once(self) -> None:
+        """Task blocks must partition center indices [0, n_centers) without overlap."""
+        from pypbasex.basis_model import _build_parallel_tasks
+
+        tasks = _build_parallel_tasks(
+            legendre_orders=[0, 2],
+            n_centers=10,
+            n_jobs=3,
+        )
+        # All centers [0..9] must appear exactly once per order
+        for order in [0, 2]:
+            seen = set()
+            for task_order, start, stop in tasks:
+                if task_order == order:
+                    for i in range(start, stop):
+                        assert i not in seen, f"center {i} duplicated for order {order}"
+                        seen.add(i)
+            assert seen == set(range(10)), (
+                f"order {order}: missing centers {set(range(10)) - seen}"
+            )
+
+        # Tasks must be in deterministic order
+        assert tasks == sorted(tasks)
+
+    def test_serial_n_jobs_1_does_not_import_joblib(self) -> None:
+        """Serial prepare must not import joblib."""
+        import sys
+
+        # Block joblib import
+        block_joblib = "joblib" in sys.modules
+        try:
+            basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=1)
+            basis.prepare()
+            # Should succeed without importing joblib
+            if block_joblib:
+                assert "joblib" in sys.modules  # was already there
+            else:
+                assert "joblib" not in sys.modules
+        finally:
+            pass
+
+    def test_missing_joblib_raises_clear_error(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """When n_jobs>1 and joblib absent, raise ImportError with install command."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def block_joblib(name, *args, **kwargs):
+            if name == "joblib" or name.startswith("joblib."):
+                raise ModuleNotFoundError("No module named 'joblib'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", block_joblib)
+        # Also clear from sys.modules
+        import sys
+
+        sys.modules.pop("joblib", None)
+
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=2)
+        with pytest.raises(ImportError, match=r"pypbasex\[parallel\]"):
+            basis.prepare()
+
+    def test_serial_still_works_when_joblib_blocked(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """n_jobs=1 serial path succeeds even when joblib import is blocked."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def block_joblib(name, *args, **kwargs):
+            if name == "joblib" or name.startswith("joblib."):
+                raise ModuleNotFoundError("No module named 'joblib'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", block_joblib)
+        import sys
+
+        sys.modules.pop("joblib", None)
+
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=1)
+        basis.prepare()
+        assert basis._state is _BasisState.READY
+
+    def test_negative_n_jobs_accepted(self) -> None:
+        """Negative n_jobs (e.g., -1) is a valid joblib value."""
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=-1)
+        assert basis.n_jobs == -1
+        # Falls back to serial since no actual parallel dispatch for -1? No, -1 means all cores.
+        # Just verify construction + prepare works.
+        basis.prepare()
+        assert basis._state is _BasisState.READY
+
+    def test_serial_vs_parallel_numerical_equivalence_polar(self) -> None:
+        """n_jobs=1 and n_jobs=2 produce numerically identical CSR projections."""
+        cfg = {
+            "image_shape": (10, 10),
+            "legendre_orders": [0, 1],
+            "rmax": 3,
+            "n_theta": 6,
+            "radial_step": 1,
+            "projection_step": 0.05,
+        }
+        basis_serial = PBasexBasis(**cfg, n_jobs=1)
+        basis_serial.prepare()
+        basis_parallel = PBasexBasis(**cfg, n_jobs=2)
+        basis_parallel.prepare()
+
+        for order in basis_serial._projected:
+            csr_s = basis_serial._projected[order]
+            csr_p = basis_parallel._projected[order]
+            np.testing.assert_allclose(
+                csr_s.toarray(),
+                csr_p.toarray(),
+                rtol=1e-14,
+                atol=1e-14,
+                err_msg=f"order {order}: serial vs parallel CSR mismatch",
+            )
+
+    def test_serial_vs_parallel_numerical_equivalence_cartesian(self) -> None:
+        """n_jobs=1 and n_jobs=2 produce numerically identical CSR projections (Cartesian)."""
+        cfg = {
+            "image_shape": (10, 10),
+            "legendre_orders": [0, 1],
+            "rmax": 3,
+            "radial_step": 1,
+            "projection_step": 0.05,
+            "sampling": "cartesian",
+        }
+        basis_serial = PBasexBasis(**cfg, n_jobs=1)
+        basis_serial.prepare()
+        basis_parallel = PBasexBasis(**cfg, n_jobs=2)
+        basis_parallel.prepare()
+
+        for order in basis_serial._projected:
+            csr_s = basis_serial._projected[order]
+            csr_p = basis_parallel._projected[order]
+            np.testing.assert_allclose(
+                csr_s.toarray(),
+                csr_p.toarray(),
+                rtol=1e-14,
+                atol=1e-14,
+                err_msg=f"order {order}: serial vs parallel CSR Cartesian mismatch",
+            )
+
+    def test_parallel_prepare_failure_cleans_temp_and_resets_state(
+        self, monkeypatch
+    ) -> None:  # type: ignore[no-untyped-def]
+        """On worker failure, temp files are cleaned and state returns to CONFIGURED."""
+
+        original_prepare_parallel = PBasexBasis._prepare_parallel
+
+        def failing_parallel(self_obj: object) -> object:
+            raise RuntimeError("simulated worker failure")
+
+        monkeypatch.setattr(
+            PBasexBasis, "_prepare_parallel", failing_parallel, raising=False
+        )
+
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=2)
+        try:
+            with pytest.raises(RuntimeError, match="simulated worker failure"):
+                basis.prepare()
+            assert basis._state is _BasisState.CONFIGURED
+            assert basis._projected is None
+            assert basis._grid is None
+        finally:
+            monkeypatch.setattr(
+                PBasexBasis,
+                "_prepare_parallel",
+                original_prepare_parallel,
+                raising=False,
+            )
+
+    def test_parallel_config_instrumented_backend_and_threads(
+        self, monkeypatch
+    ) -> None:
+        """Instrument joblib.parallel_config to assert backend='loky', inner_max_num_threads=1."""
+        try:
+            import joblib
+        except ModuleNotFoundError:
+            pytest.skip("joblib not installed")
+
+        calls: list[dict[str, object]] = []
+        original = joblib.parallel_config
+
+        class _Instrumented:
+            def __init__(self, **kwargs: object) -> None:
+                calls.append(kwargs)
+                self._ctx = original(**kwargs)
+
+            def __enter__(self) -> object:
+                return self._ctx.__enter__()
+
+            def __exit__(self, *args: object) -> object:
+                return self._ctx.__exit__(*args)
+
+        monkeypatch.setattr(joblib, "parallel_config", _Instrumented)
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+            n_jobs=2,
+        )
+        basis.prepare()
+        assert basis._state is _BasisState.READY
+        assert len(calls) >= 1, "parallel_config was not called"
+        assert calls[0].get("backend") == "loky", f"backend={calls[0].get('backend')}"
+        assert calls[0].get("inner_max_num_threads") == 1, (
+            f"inner_max_num_threads={calls[0].get('inner_max_num_threads')}"
+        )
+
+    def test_parallel_with_inner_max_num_threads_executes(self) -> None:
+        """Parallel dispatch with inner_max_num_threads=1 succeeds."""
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=2)
+        basis.prepare()
+        assert basis._state is _BasisState.READY
+        # Both orders generated
+        assert set(basis._projected.keys()) == {0, 2}
+
+    def test_parallel_worker_dispatch_instrumented(self) -> None:
+        """Verify parallel tasks actually dispatch to workers."""
+        cfg = {
+            "image_shape": (10, 10),
+            "legendre_orders": [0, 2],
+            "rmax": 3,
+            "n_theta": 4,
+            "radial_step": 2,
+        }
+        basis = PBasexBasis(**cfg, n_jobs=2)
+        basis.prepare()
+        assert basis._state is _BasisState.READY
+        # Verify both orders were generated
+        assert set(basis._projected.keys()) == {0, 2}

@@ -4,6 +4,7 @@ import threading
 from concurrent.futures import Future
 
 import numpy as np
+import pytest
 
 from pypbasex.basis_model import PBasexBasis
 
@@ -301,7 +302,7 @@ def test_save_atomic_observer_never_sees_empty_target(
             "source missing sampling_grid"
         )
         # Model artifact: svd factors and weights must exist.
-        for fname in ("svd_u.npz", "svd_s.npz", "svd_vh.npz", "weights.npy"):
+        for fname in ("svd_u.npy", "svd_s.npy", "svd_vh.npy", "weights.npy"):
             assert os_module.path.isfile(os_module.path.join(src, fname)), (
                 f"source missing {fname}"
             )
@@ -412,3 +413,134 @@ def test_two_model_instances_save_to_same_target_one_wins(
     assert successes == 1, f"expected 1 success, got {successes}"
     assert file_errors == 1, f"expected 1 FileExistsError, got {file_errors}"
     assert os_module.path.isfile(os_module.path.join(target, "metadata.json"))
+
+
+def test_one_physical_load_for_same_order_two_callers(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Two threads requesting the same order must trigger exactly one physical load."""
+    import pypbasex.basis_model as bm
+
+    basis = PBasexBasis(
+        (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+    )
+    basis.prepare()
+    target = str(tmp_path / "concurrent_order_basis")
+    basis.save(target)
+
+    loaded = PBasexBasis.load(target)
+    # Instrument load_npz to count actual disk reads
+    original_load_npz = bm.load_npz
+    load_count_lock = threading.Lock()
+    physical_loads: list[str] = []
+
+    def instrumented_load_npz(fname: str) -> object:
+        with load_count_lock:
+            physical_loads.append(fname)
+        return original_load_npz(fname)
+
+    monkeypatch.setattr(bm, "load_npz", instrumented_load_npz)
+
+    barrier = threading.Barrier(2)
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait()
+            loaded.factorize(legendre_orders=[0])
+        except Exception as e:
+            errors.append(e)
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert len(errors) == 0, f"errors: {errors}"
+    assert len(physical_loads) == 1, (
+        f"expected 1 physical load, got {len(physical_loads)}"
+    )
+
+
+def test_concurrent_physical_loads_for_different_orders(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Two threads loading different orders must both perform physical loads."""
+    import pypbasex.basis_model as bm
+
+    basis = PBasexBasis(
+        (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+    )
+    basis.prepare()
+    target = str(tmp_path / "diff_order_basis")
+    basis.save(target)
+
+    loaded = PBasexBasis.load(target)
+    original_load_npz = bm.load_npz
+    load_count_lock = threading.Lock()
+    physical_loads: list[str] = []
+
+    def instrumented_load_npz(fname: str) -> object:
+        with load_count_lock:
+            physical_loads.append(fname)
+        return original_load_npz(fname)
+
+    monkeypatch.setattr(bm, "load_npz", instrumented_load_npz)
+
+    errors: list[Exception] = []
+
+    def worker(order_subset: list[int]) -> None:
+        try:
+            loaded.factorize(legendre_orders=order_subset)
+        except Exception as e:
+            errors.append(e)
+
+    t0 = threading.Thread(target=worker, args=([0],))
+    t2 = threading.Thread(target=worker, args=([2],))
+    t0.start()
+    t2.start()
+    t0.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert len(errors) == 0, f"errors: {errors}"
+    assert len(physical_loads) == 2, (
+        f"expected 2 physical loads, got {len(physical_loads)}"
+    )
+
+
+def test_preserve_loaded_orders_when_another_order_fails(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """One order failing to load must not discard already-loaded orders."""
+
+    basis = PBasexBasis(
+        (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+    )
+    basis.prepare()
+    target = str(tmp_path / "partial_fail_basis")
+    basis.save(target)
+
+    loaded = PBasexBasis.load(target)
+    # Load order 0 first
+    loaded._load_order(0)
+    assert 0 in loaded._projected_loaded
+
+    # Now simulate failure by monkeypatching load_npz to raise for order 2
+    import pypbasex.basis_model as bm
+
+    original_load_npz = bm.load_npz
+
+    def failing_load_npz(fname: str) -> object:
+        if "order_2" in fname:
+            from pypbasex.errors import PBasexArtifactIntegrityError
+
+            raise PBasexArtifactIntegrityError(f"simulated load failure for {fname}")
+        return original_load_npz(fname)
+
+    monkeypatch.setattr(bm, "load_npz", failing_load_npz)
+
+    from pypbasex.errors import PBasexArtifactIntegrityError
+
+    with pytest.raises(PBasexArtifactIntegrityError):
+        loaded._load_order(2)
+
+    # Order 0 should still be loaded
+    assert 0 in loaded._projected_loaded, (
+        "order 0 should remain loaded after order 2 failure"
+    )

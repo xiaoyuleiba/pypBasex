@@ -1,9 +1,16 @@
 """Tests for the factorized PBasex model."""
 
+import os
+
 import numpy as np
 import pytest
 
-from pypbasex.basis_model import PBasexBasis
+from pypbasex.basis_model import PBasexBasis, _BasisState
+from pypbasex.errors import (
+    PBasexArtifactFormatError,
+    PBasexArtifactIntegrityError,
+    PBasexArtifactVersionError,
+)
 from pypbasex.model import PBasex
 from pypbasex.result import PBasexResult
 
@@ -187,3 +194,1099 @@ class TestPBasexPersistence:
         orig = model.transform(np.ones((10, 10)))
         reloaded = loaded.transform(np.ones((10, 10)))
         np.testing.assert_allclose(orig.coefficients, reloaded.coefficients)
+
+    def test_model_load_rejects_digest_mismatch(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model load must reject content that doesn't match its digest."""
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "mismatch_model")
+        model.save(target)
+
+        # Corrupt: overwrite a factor file
+        u_path = os.path.join(target, "svd_u.npy")
+        np.save(u_path, np.array([[1.0]], dtype=np.float64), allow_pickle=False)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="digest mismatch"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_missing_file(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model load must reject missing factor files."""
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "missing_model")
+        model.save(target)
+
+        os.remove(os.path.join(target, "svd_u.npy"))
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="missing"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_schema_v1(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model artifacts with schema_version 1 must be explicitly rejected."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "v1_model")
+        model.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["schema_version"] = 1
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactVersionError, match="schema version"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_malformed_json(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Non-JSON metadata must raise PBasexArtifactFormatError."""
+        target = str(tmp_path / "bad_model")
+        os.makedirs(os.path.join(target, "sampling_grid"), exist_ok=True)
+        with open(os.path.join(target, "metadata.json"), "w") as f:
+            f.write("not json at all")
+
+        with pytest.raises(PBasexArtifactFormatError, match="malformed"):
+            PBasex.load(target)
+
+    def test_weighted_design_reconstruction(self) -> None:
+        """Verify (U*s)@Vh == diag(weights)@G — independent G from CSR blocks."""
+        basis = _prepare_basis(legendre_orders=[0], radial_step=1)
+        model = basis.factorize()
+        u, s, vh, w = (
+            model.factors.u,
+            model.factors.s,
+            model.factors.vh,
+            model.factors.weights,
+        )
+
+        # Build G independently by concatenating CSR blocks in model's order
+        csr_blocks = [basis._projected[int(o)].toarray() for o in model.legendre_orders]
+        G = np.concatenate(csr_blocks, axis=1)
+        weighted_recon = (u * s) @ vh
+        weighted_direct = w[:, np.newaxis] * G
+        eps = np.finfo(model.dtype).eps
+        np.testing.assert_allclose(
+            weighted_recon, weighted_direct, rtol=eps * 100, atol=eps * 10
+        )
+
+    def test_model_load_rejects_wrong_shape_radial_centers(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Loaded radial_centers.npy with wrong shape must be rejected."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        # Overwrite radial_centers.npy with wrong shape AND update digest
+        centers_path = os.path.join(target, "radial_centers.npy")
+        bad = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float64)
+        np.save(centers_path, bad, allow_pickle=False)
+        with open(centers_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["radial_centers.npy"] = digest
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="shape"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_nonfinite_weights(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Loaded weights.npy with non-finite values must be rejected."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        w_path = os.path.join(target, "weights.npy")
+        # Read original weights to get the correct shape
+        orig_w = np.load(w_path, allow_pickle=False)
+        bad = orig_w.copy()
+        bad[0] = np.nan
+        np.save(w_path, bad, allow_pickle=False)
+        with open(w_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["weights.npy"] = digest
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_invalid_sampling_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Metadata with invalid sampling value must be rejected."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["sampling"] = "spherical"
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="sampling"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_invalid_compression_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Metadata with invalid compression value must be rejected."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["compression"] = "gzip"
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="compression"):
+            PBasex.load(target)
+
+    def test_model_load_validates_factor_shapes(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """SVD factor shapes must be consistent: U[m,k], s[k], Vh[k,n], weights[m]."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        # Overwrite s.npy with wrong shape AND update digest
+        s_path = os.path.join(target, "svd_s.npy")
+        bad = np.ones((5, 5), dtype=np.float64)
+        np.save(s_path, bad, allow_pickle=False)
+        with open(s_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["svd_s.npy"] = digest
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="shape"):
+            PBasex.load(target)
+
+    def test_uncompressed_model_loads_with_mmap(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Uncompressed model factors should be loadable with mmap_mode."""
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "mmap_model")
+        model.save(target, compression="uncompressed")
+
+        loaded = PBasex.load(target)
+        # Factors should be read-only
+        assert not loaded.factors.u.flags.writeable
+        assert not loaded.weights.flags.writeable
+        # Grid must be read-only
+        for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
+            arr = getattr(loaded._grid, name)
+            assert not arr.flags.writeable, f"grid.{name} is writable"
+
+    def test_disk_loaded_basis_save_without_eager_load(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Disk-loaded basis save must work without fully loading all orders."""
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target1 = str(tmp_path / "orig_basis")
+        basis.save(target1)
+
+        loaded = PBasexBasis.load(target1)
+        # Don't call factorize() - save should handle lazy loading
+        target2 = str(tmp_path / "re_saved_basis")
+        loaded.save(target2)
+
+        reloaded = PBasexBasis.load(target2)
+        assert reloaded._state is _BasisState.READY
+
+    def test_end_to_end_known_coefficient_recovery(self) -> None:
+        """Recover known coefficients for orders [0,1,2,3] on Cartesian grid.
+
+        Proven config: (9,9), rmax=3, radial_step=2, G.shape=(18,12), rank=12.
+        Odd l=1,3 sign assertions and top-bottom odd-orientation algebra.
+        """
+        from numpy.linalg import matrix_rank
+
+        from pypbasex.sampling import CartesianSamplingGrid
+
+        cfg = {
+            "image_shape": (9, 9),
+            "legendre_orders": [0, 1, 2, 3],
+            "rmax": 3,
+            "radial_step": 2,
+            "projection_step": 0.05,
+            "sampling": "cartesian",
+        }
+        basis = PBasexBasis(**cfg)
+        basis.prepare()
+        cart_grid = basis._grid
+        assert isinstance(cart_grid, CartesianSamplingGrid)
+
+        blocks = [basis._projected[int(o)].toarray() for o in basis.legendre_orders]
+        G = np.concatenate(blocks, axis=1)
+        n_orders = len(basis.legendre_orders)
+        n_centers = len(basis.radial_centers)
+        assert G.shape == (18, 12), f"expected (18,12) got {G.shape}"
+        assert matrix_rank(G) == 12, "design must be full column rank"
+
+        known = np.array(
+            [
+                [1.0, 0.5, -0.2],
+                [0.3, -0.4, 0.15],
+                [-0.25, 0.2, 0.1],
+                [0.12, -0.08, 0.04],
+            ],
+            dtype=np.float64,
+        )
+        assert known.shape == (n_orders, n_centers)
+        known_flat = known.ravel(order="C")
+        sampled = G @ known_flat
+
+        image = np.zeros((9, 9), dtype=np.float64)
+        valid_flat = np.flatnonzero(cart_grid.valid.ravel())
+        for fi, val in zip(valid_flat, sampled):
+            r = int(cart_grid.rows.ravel()[fi])
+            cp = int(cart_grid.columns.ravel()[fi])
+            cn = int(cart_grid.reflected_columns.ravel()[fi])
+            image[r, cp] = val
+            image[r, cn] = val
+
+        model = basis.factorize()
+        result = model.transform(image)
+        np.testing.assert_allclose(result.coefficients, known, rtol=1e-12, atol=1e-12)
+        # Odd l=1,3 sign preservation at specific entries
+        assert np.sign(result.coefficients[1, 0]) == np.sign(0.3), "l=1 c0 sign"
+        assert np.sign(result.coefficients[1, 1]) == np.sign(-0.4), "l=1 c1 sign"
+        assert np.sign(result.coefficients[3, 0]) == np.sign(0.12), "l=3 c0 sign"
+        assert np.sign(result.coefficients[3, 2]) == np.sign(0.04), "l=3 c2 sign"
+        # Verify l=1 and l=3 coefficient rows match known exactly
+        np.testing.assert_allclose(
+            result.coefficients[1], known[1], rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            result.coefficients[3], known[3], rtol=1e-12, atol=1e-12
+        )
+
+        # Top-bottom odd order: odd-only G columns produce antisymmetric rows
+        # Coordinate-indexed: find two valid grid positions having the same
+        # columns value and rows origin_row-d, origin_row+d, then compare
+        # their odd-order sampled values as negatives.
+        odd_blocks = [basis._projected[int(o)].toarray() for o in [1, 3]]
+        G_odd = np.concatenate(odd_blocks, axis=1)
+        origin_row = basis.geometry.origin[0]
+        # Map (image_row, image_col) → valid-row index in G
+        valid_rows_img = cart_grid.rows[cart_grid.valid]
+        valid_cols_img = cart_grid.columns[cart_grid.valid]
+        pos_to_idx: dict[tuple[int, int], int] = {}
+        for idx in range(len(valid_rows_img)):
+            r = int(valid_rows_img[idx])
+            c = int(valid_cols_img[idx])
+            pos_to_idx[(r, c)] = idx
+        # Find a symmetric pair with d >= 1
+        found = False
+        for (r, c), idx_a in pos_to_idx.items():
+            r_sym = 2 * int(origin_row) - r
+            if r_sym > r and (r_sym, c) in pos_to_idx:
+                idx_b = pos_to_idx[(r_sym, c)]
+                np.testing.assert_allclose(
+                    G_odd[idx_a],
+                    -G_odd[idx_b],
+                    rtol=0,
+                    atol=1e-15,
+                )
+                found = True
+                break
+        assert found, "no symmetric grid pair found for odd-order antisymmetry check"
+
+    def test_weighted_recovery_with_zero_weight_region(self) -> None:
+        """Recover coefficients when some rows have zero weight."""
+        from pypbasex.sampling import CartesianSamplingGrid
+
+        cfg = {
+            "image_shape": (7, 7),
+            "legendre_orders": [0, 2],
+            "rmax": 3,
+            "radial_step": 1,
+            "projection_step": 0.05,
+            "sampling": "cartesian",
+        }
+        basis = PBasexBasis(**cfg)
+        basis.prepare()
+        cart_grid = basis._grid
+        assert isinstance(cart_grid, CartesianSamplingGrid)
+
+        blocks = [basis._projected[int(o)].toarray() for o in basis.legendre_orders]
+        G = np.concatenate(blocks, axis=1)
+        known = np.array(
+            [[1.0, 0.5, 0.2, 0.0], [-0.3, 0.1, -0.05, 0.02]], dtype=np.float64
+        )
+        known_flat = known.ravel(order="C")
+        sampled = G @ known_flat
+
+        # Weights with zero region on first few valid rows
+        weights = np.ones(cart_grid.valid.shape, dtype=np.float64)
+        vr, vc = np.nonzero(cart_grid.valid)
+        for i in range(min(3, len(vr))):
+            weights[vr[i], vc[i]] = 0.0
+
+        image = np.zeros((7, 7), dtype=np.float64)
+        valid_flat = np.flatnonzero(cart_grid.valid.ravel())
+        for fi, val in zip(valid_flat, sampled):
+            r = int(cart_grid.rows.ravel()[fi])
+            cp = int(cart_grid.columns.ravel()[fi])
+            cn = int(cart_grid.reflected_columns.ravel()[fi])
+            image[r, cp] = val
+            image[r, cn] = val
+
+        model = basis.factorize(weights=weights)
+        result = model.transform(image)
+        np.testing.assert_allclose(result.coefficients, known, rtol=1e-2, atol=5e-4)
+
+    def test_canonical_polar_zero_fraction(self) -> None:
+        """Polar structural zero fraction rmax=499: 49.2048%."""
+        import math
+
+        from pypbasex.basis import radial_centers
+
+        rmax, fwhm, cutoff = 499, 2.0, 10.0
+        support = fwhm * math.sqrt(cutoff / (4.0 * math.log(2.0)))
+        centers = radial_centers(rmax, radial_step=2)
+        n_radius = rmax + 1
+        valid_radii = np.arange(n_radius, dtype=np.float64)
+        zero_total = sum(np.count_nonzero(valid_radii >= c + support) for c in centers)
+        zero = zero_total * 180
+        total = 180 * n_radius * len(centers)
+        density = 1.0 - zero / total
+        assert abs(1 - density - 0.4920478087649403) < 1e-12
+
+    def test_canonical_cartesian_zero_fraction(self) -> None:
+        """Cartesian structural zero fraction rmax=499: 65.7091%."""
+        import math
+
+        from pypbasex.basis import radial_centers
+        from pypbasex.geometry import DetectorGeometry
+        from pypbasex.sampling import cartesian_sampling_grid
+
+        rmax, fwhm, cutoff = 499, 2.0, 10.0
+        support = fwhm * math.sqrt(cutoff / (4.0 * math.log(2.0)))
+        centers = radial_centers(rmax, radial_step=2)
+        geometry = DetectorGeometry.create((1000, 1000), rmax=rmax)
+        cgrid = cartesian_sampling_grid(geometry)
+        valid_radii = cgrid.radii[cgrid.valid]
+        valid_total = len(valid_radii)
+        zero_total = sum(np.count_nonzero(valid_radii >= c + support) for c in centers)
+        density = 1.0 - zero_total / (valid_total * len(centers))
+        assert abs(1 - density - 0.6570907307889735) < 1e-12
+
+    def test_small_projection_csr_no_retained_zeros(self) -> None:
+        """CSR stores only nonzero projection values — no exact zeros."""
+        import math
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=4,
+            n_theta=6,
+            radial_step=2,
+            projection_step=0.05,
+        )
+        basis.prepare()
+        csr = basis._projected[0]
+
+        # Structural zeros: radius >= center + support across all theta rows
+        support = basis.fwhm * math.sqrt(
+            basis.projection_cutoff / (4.0 * math.log(2.0))
+        )
+        n_radius = basis.geometry.rmax + 1
+        n_theta = basis.n_theta
+        n_centers = len(basis.radial_centers)
+        radii_1d = np.arange(n_radius, dtype=np.float64)
+        struct_zero_2d = radii_1d[:, np.newaxis] >= (
+            basis.radial_centers[np.newaxis, :] + support
+        )
+        expected_zero = np.broadcast_to(
+            struct_zero_2d[np.newaxis, :, :],
+            (n_theta, n_radius, n_centers),
+        ).reshape(n_theta * n_radius, n_centers)
+
+        dense = csr.toarray()
+        # Structural zeros must match exactly where dense == 0
+        np.testing.assert_array_equal(dense == 0, expected_zero)
+        # CSR must contain no explicit zeros
+        assert np.all(np.abs(csr.data) > 0.0)
+
+    # ── Item A: exact model manifest ───────────────────────────────────────
+
+    def test_model_load_rejects_missing_manifest_key(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model digest set missing a required key must fail."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "model_bad_manifest")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        removed = meta["digests"].pop("radial_centers.npy", None)
+        assert removed is not None
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+        os.remove(os.path.join(target, "radial_centers.npy"))
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="manifest"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_extra_manifest_key(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model digest set with unexpected key must fail."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "model_extra_manifest")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["unexpected_file.npy"] = "a" * 64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="manifest"):
+            PBasex.load(target)
+
+    # ── Item B: symlink tests for model ────────────────────────────────────
+
+    def test_model_load_rejects_symlinked_file(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A symlink inside model artifact must be rejected."""
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "symlink_model")
+        model.save(target, compression="uncompressed")
+
+        centers_path = os.path.join(target, "radial_centers.npy")
+        os.remove(centers_path)
+        os.symlink("/etc/hosts", centers_path)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="symlink"):
+            PBasex.load(target)
+
+    # ── Item G: internal model construction ─────────────────────────────────
+
+    def test_direct_pbasex_construction_fails(self) -> None:
+        """Users must not construct PBasex directly."""
+        from pypbasex.geometry import DetectorGeometry
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0], dtype=np.float64)
+        u = np.eye(4, 1, dtype=np.float64)
+        s = np.ones(1, dtype=np.float64)
+        vh = np.ones((1, 1), dtype=np.float64)
+        w = np.ones(4, dtype=np.float64)
+
+        with pytest.raises(TypeError, match="not constructed directly"):
+            PBasex(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=object(),
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+            )
+
+    # ── Item 1: strict grid loading (no astype bypass) ────────────────────────
+
+    def test_model_grid_load_uses_strict_validation(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Grid loaded with wrong dtype must fail via strict loader, not astype cast."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "grid_corrupt")
+        model.save(target, compression="uncompressed")
+
+        # Overwrite sampling_grid/radii.npy with float32, update digest + arrays
+        radii_path = os.path.join(target, "sampling_grid", "radii.npy")
+        np.save(
+            radii_path,
+            np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32),
+            allow_pickle=False,
+        )
+        with open(radii_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["sampling_grid/radii.npy"] = dg
+        # DO NOT update arrays_meta — file dtype float32 vs declared float64
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="dtype"):
+            PBasex.load(target)
+
+    # ── Item 2: arrays entry required, validated ──────────────────────────────
+
+    def test_model_load_rejects_missing_arrays_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """strict_load_npy must reject a file with no arrays entry."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "noentry_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        # Remove radial_centers from arrays but keep in digests
+        del meta["arrays"]["radial_centers.npy"]
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="arrays manifest"):
+            PBasex.load(target)
+
+    # ── Item 3: mmap_mode for uncompressed factors ────────────────────────────
+
+    def test_uncompressed_factors_are_memmap(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Uncompressed model .npy factors must be np.memmap, not in-memory copies."""
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "memmap_model")
+        model.save(target, compression="uncompressed")
+
+        loaded = PBasex.load(target)
+        assert isinstance(loaded.factors.u, np.memmap), f"U is {type(loaded.factors.u)}"
+        assert isinstance(loaded.factors.s, np.memmap), f"s is {type(loaded.factors.s)}"
+        assert isinstance(loaded.factors.vh, np.memmap), (
+            f"Vh is {type(loaded.factors.vh)}"
+        )
+        assert not loaded.factors.u.flags.writeable
+        assert not loaded.factors.s.flags.writeable
+        assert not loaded.factors.vh.flags.writeable
+
+    # ── Item 4: CSR lazy-load validation ─────────────────────────────────────
+
+    def test_lazy_load_rejects_wrong_shape_csr(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """_load_order must check CSR shape matches expected (n_rows, n_centers)."""
+        import scipy.sparse as sp
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_shape")
+        basis.save(target)
+
+        # Overwrite order_0.npz with wrong shape, update digest + arrays
+        order_path = os.path.join(target, "projected", "order_0.npz")
+        wrong = sp.csr_array(np.ones((3, 3), dtype=np.float64))
+        sp.save_npz(order_path, wrong, compressed=True)
+        # Update digest
+        import hashlib
+        import json
+
+        with open(order_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["projected/order_0.npz"] = dg
+        # DO NOT update arrays_meta shape — file shape differs from declared
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        loaded = PBasexBasis.load(target)
+        with pytest.raises(PBasexArtifactFormatError, match="shape"):
+            loaded._load_order(0)
+
+    def test_lazy_load_rejects_nnz_mismatch(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """_load_order must reject CSR whose nnz doesn't match metadata."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        target = str(tmp_path / "csr_nnz")
+        basis.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["arrays"]["projected/order_0.npz"]["nnz"] = 9999
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        loaded = PBasexBasis.load(target)
+        with pytest.raises(PBasexArtifactFormatError, match="nnz"):
+            loaded._load_order(0)
+
+    # ── Item 5: cross-check semantic metadata ────────────────────────────────
+
+    def test_model_load_crosschecks_radial_centers_count(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """radial_centers.npy length must match config-derived expected count."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "xcheck_model")
+        model.save(target, compression="uncompressed")
+
+        # Write 2 centers instead of expected 2 (same for rmax=3, step=2 gives [0,2,3]→3)
+        centers_path = os.path.join(target, "radial_centers.npy")
+        np.save(
+            centers_path, np.array([0.0, 5.0], dtype=np.float64), allow_pickle=False
+        )
+        with open(centers_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["radial_centers.npy"] = dg
+        meta["arrays"]["radial_centers.npy"]["shape"] = [2]
+        meta["radial_centers"] = [0.0, 5.0]
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="center"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_nonfinite_u_despite_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """U with NaN must be rejected even if arrays metadata sets finite=false."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "nan_u_model")
+        model.save(target, compression="uncompressed")
+
+        u_path = os.path.join(target, "svd_u.npy")
+        bad = model.factors.u.copy()
+        bad[0, 0] = np.nan
+        np.save(u_path, bad, allow_pickle=False)
+        with open(u_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["svd_u.npy"] = dg
+        meta["arrays"]["svd_u.npy"]["finite"] = False
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+            PBasex.load(target)
+
+    # ── Item 1 (model): arrays manifest required ──────────────────────────────
+
+    def test_model_load_rejects_extra_arrays_entry(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model load must reject extra arrays entries not in required file set."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "extra_arr_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["arrays"]["phantom.npy"] = {
+            "layout": "vector",
+            "shape": [3],
+            "dtype": "<f8",
+            "finite": True,
+        }
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="arrays manifest"):
+            PBasex.load(target)
+
+    # ── Item 2 (model): centers cross-check against metadata values ───────────
+
+    def test_model_load_rejects_centers_value_mismatch(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """radial_centers.npy values not matching metadata list must be rejected."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "val_mismatch_model")
+        model.save(target, compression="uncompressed")
+
+        # Keep count same but change one value in file
+        centers_path = os.path.join(target, "radial_centers.npy")
+        original_centers = model.radial_centers.copy()
+        original_centers[0] = 99.0
+        np.save(centers_path, original_centers, allow_pickle=False)
+        with open(centers_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["radial_centers.npy"] = dg
+        # metadata list is unchanged → mismatch with file values
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="center"):
+            PBasex.load(target)
+
+    # ── Item 3 (model): coordinate corruption bypass ──────────────────────────
+
+    def test_model_load_rejects_corrupt_polar_coordinate(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Corrupt polar grid coordinate with updated digest+arrays must still fail."""
+        import hashlib
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "corrupt_polar_model")
+        model.save(target, compression="uncompressed")
+
+        # Corrupt radii — change first value
+        radii_path = os.path.join(target, "sampling_grid", "radii.npy")
+        radii = np.load(radii_path, allow_pickle=False)
+        radii[0] = 99.0
+        np.save(radii_path, radii, allow_pickle=False)
+        with open(radii_path, "rb") as fh:
+            dg = hashlib.sha256(fh.read()).hexdigest()
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["digests"]["sampling_grid/radii.npy"] = dg
+        meta["arrays"]["sampling_grid/radii.npy"]["shape"] = list(radii.shape)
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="canonical grid"):
+            PBasex.load(target)
+
+    # ── Item 5: _create_validated cross-validation ────────────────────────────
+
+    def test_create_validated_rejects_wrong_factor_dtype(self) -> None:
+        """_create_validated must reject factors with wrong dtype."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float32)  # wrong dtype
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+
+        with pytest.raises(PBasexArtifactFormatError, match="dtype"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+            )
+
+    def test_create_validated_rejects_non_bool_row_mask(self) -> None:
+        """_create_validated must reject row_mask with non-bool dtype."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+        bad_mask = np.array(
+            [
+                1.0,
+                2.0,
+                3.0,
+                4.0,
+                5.0,
+                6.0,
+                7.0,
+                8.0,
+                9.0,
+                10.0,
+                11.0,
+                12.0,
+                13.0,
+                14.0,
+                15.0,
+                16.0,
+            ],
+            dtype=np.float64,
+        )
+
+        with pytest.raises(PBasexArtifactFormatError, match="row_mask"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+                row_mask=bad_mask,
+            )
+
+    def test_create_validated_rejects_legendre_orders_not_int64(self) -> None:
+        """_create_validated must reject legendre_orders with wrong dtype."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int32)  # wrong dtype
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+
+        with pytest.raises(PBasexArtifactFormatError, match="legendre"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+            )
+
+    def test_create_validated_rejects_mismatched_factors_weights(self) -> None:
+        """_create_validated must reject factors.weights != weights."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+        w2 = np.full(12, 0.5, dtype=np.float64)  # different values
+
+        with pytest.raises(PBasexArtifactFormatError, match="factors.weights"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w2),
+                weights=w,
+            )
+
+    def test_create_validated_rejects_wrong_row_mask_size(self) -> None:
+        """_create_validated must reject row_mask with wrong size."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+        # full rows = 4*4 = 16, mask has 12 entries != 16
+        bad_mask = np.ones(8, dtype=bool)  # length 8 != full rows 16
+
+        with pytest.raises(PBasexArtifactFormatError, match="row_mask size"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+                row_mask=bad_mask,
+            )
+
+    def test_create_validated_freezes_grid_arrays(self) -> None:
+        """_create_validated must freeze every grid array."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+
+        PBasex._create_validated(
+            geometry=geo,
+            legendre_orders=orders,
+            radial_centers=centers,
+            fwhm=2.0,
+            sampling="polar",
+            dtype=np.float64,
+            grid=grid,
+            factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+            weights=w,
+        )
+        for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
+            assert not getattr(grid, name).flags.writeable, f"grid.{name} writable"
+
+    def test_create_validated_all_arrays_read_only(self) -> None:
+        """_create_validated must freeze all owned arrays."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+        mask = np.ones(16, dtype=bool)
+
+        result = PBasex._create_validated(
+            geometry=geo,
+            legendre_orders=orders,
+            radial_centers=centers,
+            fwhm=2.0,
+            sampling="polar",
+            dtype=np.float64,
+            grid=grid,
+            factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+            weights=w,
+            row_mask=mask,
+        )
+        assert not result.legendre_orders.flags.writeable
+        assert not result.radial_centers.flags.writeable
+        assert not result.weights.flags.writeable
+        assert not result.factors.u.flags.writeable
+        assert not result.factors.s.flags.writeable
+        assert not result.factors.vh.flags.writeable
+        assert not result.factors.weights.flags.writeable
+        assert result._row_mask is not None and not result._row_mask.flags.writeable
+
+    def test_create_validated_rejects_wrong_factors_weights_dtype(self) -> None:
+        """_create_validated must reject factors.weights with wrong dtype."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+        w_factors = np.ones(16, dtype=np.float32)  # wrong dtype
+
+        with pytest.raises(PBasexArtifactFormatError, match="factors.weights"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w_factors),
+                weights=w,
+            )
+
+    def test_create_validated_rejects_row_mask_wrong_true_count(self) -> None:
+        """_create_validated must reject row_mask with wrong true count."""
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+        from pypbasex.solver import SVDFactors
+
+        geo = DetectorGeometry.create((10, 10), rmax=3)
+        grid = polar_sampling_grid(geo, n_theta=4, dtype=np.float64)
+        orders = np.array([0], dtype=np.int64)
+        centers = np.array([0.0, 2.0, 3.0], dtype=np.float64)
+        u = np.eye(16, 3, dtype=np.float64)
+        s = np.ones(3, dtype=np.float64)
+        vh = np.eye(3, 3, dtype=np.float64)
+        w = np.ones(16, dtype=np.float64)
+        # full_rows=16, m_u=16, but 15 True ≠ 16
+        bad_mask = np.ones(16, dtype=bool)
+        bad_mask[0] = False  # only 15 True
+
+        with pytest.raises(PBasexArtifactFormatError, match="row_mask true"):
+            PBasex._create_validated(
+                geometry=geo,
+                legendre_orders=orders,
+                radial_centers=centers,
+                fwhm=2.0,
+                sampling="polar",
+                dtype=np.float64,
+                grid=grid,
+                factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
+                weights=w,
+                row_mask=bad_mask,
+            )
+
+    # ── Item 6: _create_validated internal path ───────────────────────────────
+
+    def test_model_uses_create_validated_internal_path(self) -> None:
+        """PBasex must have _create_validated classmethod."""
+        assert hasattr(PBasex, "_create_validated"), "PBasex missing _create_validated"
+        assert callable(PBasex._create_validated)

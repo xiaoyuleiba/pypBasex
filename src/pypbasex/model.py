@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
-import errno
-import hashlib
-import json
-import os
-import shutil
-import tempfile
 from numbers import Real
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from pypbasex._artifact_io import (
+    atomic_publish,
+    load_metadata_json,
+    sha256_hex,
+    strict_load_cartesian_grid,
+    strict_load_npy,
+    strict_load_polar_grid,
+    validate_artifact_metadata,
+    verify_digests,
+    write_cartesian_grid_files,
+    write_metadata_json,
+    write_polar_grid_files,
+)
+from pypbasex._validation import floating_dtype as _floating_dtype
+from pypbasex.errors import PBasexArtifactFormatError
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
 from pypbasex.result import PBasexResult, build_result
 from pypbasex.sampling import (
@@ -24,44 +33,16 @@ from pypbasex.sampling import (
 from pypbasex.solver import SVDFactors, solve_weighted
 
 
-def _sha256_hex(file_path: Path) -> str:
-    """Return the SHA-256 hex digest of a file's contents."""
-    hasher = hashlib.sha256()
-    with open(file_path, "rb") as fh:
-        while True:
-            chunk = fh.read(1 << 20)
-            if not chunk:
-                break
-            hasher.update(chunk)
-    return hasher.hexdigest()
+class _ConstructionToken:
+    """Private sentinel — only ``factorize()`` and ``load()`` may create PBasex."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<_ConstructionToken>"
 
 
-def _verify_digests(
-    source_dir: Path,
-    digests: dict[str, str],
-) -> None:
-    """Verify every file in *digests* matches its recorded SHA-256 hex digest.
-
-    Raises ``PBasexArtifactIntegrityError`` on the first mismatch or missing
-    file, and ``PBasexArtifactFormatError`` if the digest value is malformed.
-    """
-    from pypbasex.errors import PBasexArtifactFormatError, PBasexArtifactIntegrityError
-
-    for rel_path, expected_hex in digests.items():
-        file_path = source_dir / rel_path
-        if not file_path.is_file():
-            raise PBasexArtifactIntegrityError(
-                f"artifact file missing during digest verification: {rel_path}"
-            )
-        if not isinstance(expected_hex, str) or len(expected_hex) != 64:
-            raise PBasexArtifactFormatError(
-                f"malformed digest for {rel_path}: {expected_hex!r}"
-            )
-        actual = _sha256_hex(file_path)
-        if actual != expected_hex:
-            raise PBasexArtifactIntegrityError(
-                f"digest mismatch for {rel_path}: expected {expected_hex}, got {actual}"
-            )
+_CONSTRUCTION_TOKEN = _ConstructionToken()
 
 
 class PBasex:
@@ -88,6 +69,7 @@ class PBasex:
     def __init__(
         self,
         *,
+        _token: _ConstructionToken | None = None,
         geometry: DetectorGeometry,
         legendre_orders: NDArray[np.integer],
         radial_centers: NDArray[np.floating],
@@ -99,6 +81,11 @@ class PBasex:
         weights: NDArray[np.floating],
         row_mask: NDArray[np.bool_] | None = None,
     ) -> None:
+        if _token is not _CONSTRUCTION_TOKEN:
+            raise TypeError(
+                "PBasex must be created via PBasexBasis.factorize() or PBasex.load(), "
+                "not constructed directly by user code."
+            )
         self.geometry = geometry
         self.legendre_orders = legendre_orders
         self.radial_centers = radial_centers
@@ -186,9 +173,9 @@ class PBasex:
             dtype=self.dtype,
         )
 
-    _SCHEMA_VERSION = 1
+    _SCHEMA_VERSION = 2
 
-    def save(self, path: str, *, compression: str = "compressed") -> None:
+    def save(self, path: str, *, compression: str = "uncompressed") -> None:
         """Persist the model to *path* as a directory artifact.
 
         ``compression`` may be ``"compressed"`` (one ``.npz`` per factor) or
@@ -198,36 +185,11 @@ class PBasex:
             raise ValueError("compression must be 'compressed' or 'uncompressed'")
 
         target = Path(path)
-        parent = target.parent
-        if not parent.is_dir():
-            raise FileNotFoundError(f"parent directory does not exist: {parent}")
-
-        # Explicitly reject an existing target (spec rule 4).
-        if target.exists():
-            raise FileExistsError(f"target already exists: {target}")
-
-        tmp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent)))
-        try:
-            _write_model_artifact(
-                self,
-                tmp_dir,
-                compression=compression,
-                schema_version=self._SCHEMA_VERSION,
-            )
-            # Atomic publish — observers see nothing or the complete artifact.
-            os.rename(str(tmp_dir), str(target))
-        except OSError as e:
-            if e.errno in (errno.EEXIST, errno.ENOTEMPTY):
-                if tmp_dir.exists():
-                    shutil.rmtree(tmp_dir, ignore_errors=True)
-                raise FileExistsError(f"target already exists: {target}")
-            if tmp_dir.exists():
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            raise
-        except BaseException:
-            if tmp_dir.exists():
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            raise
+        atomic_publish(
+            _write_model_artifact,
+            target,
+            build_args=(self, compression, self._SCHEMA_VERSION),
+        )
 
     @classmethod
     def load(cls, path: str) -> PBasex:
@@ -237,44 +199,91 @@ class PBasex:
         if not source.is_dir():
             raise FileNotFoundError(f"model artifact not found: {path}")
 
-        metadata_path = source / "metadata.json"
-        if not metadata_path.is_file():
-            raise RuntimeError(f"model artifact missing metadata.json: {path}")
-
-        with open(metadata_path, "r", encoding="utf-8") as fh:
-            metadata = json.load(fh)
-
-        from pypbasex.errors import (
-            PBasexArtifactFormatError,
-            PBasexArtifactIntegrityError,
-            PBasexArtifactVersionError,
+        metadata = load_metadata_json(source / "metadata.json")
+        validate_artifact_metadata(
+            metadata,
+            expected_kind="model",
+            required_keys=(
+                "schema_version",
+                "artifact_kind",
+                "image_shape",
+                "legendre_orders",
+                "radial_centers",
+                "dtype",
+                "sampling",
+                "rmax",
+                "fwhm",
+                "compression",
+                "digests",
+            ),
+            schema_version=cls._SCHEMA_VERSION,
         )
 
-        if metadata.get("schema_version") != cls._SCHEMA_VERSION:
-            raise PBasexArtifactVersionError(
-                f"unsupported schema version {metadata.get('schema_version')}"
+        # --- Validate metadata field values ---
+        _sampling = metadata.get("sampling")
+        if _sampling not in ("polar", "cartesian"):
+            raise PBasexArtifactFormatError(
+                f"invalid sampling {_sampling!r}, expected 'polar' or 'cartesian'"
             )
-        if metadata.get("artifact_kind") != "model":
-            raise PBasexArtifactFormatError("artifact_kind is not 'model'")
+        _compression = metadata.get("compression")
+        if _compression not in ("compressed", "uncompressed"):
+            raise PBasexArtifactFormatError(
+                f"invalid compression {_compression!r}, expected 'compressed' or 'uncompressed'"
+            )
 
-        # Validate required metadata fields
-        for key in (
-            "schema_version",
-            "artifact_kind",
-            "image_shape",
-            "legendre_orders",
-            "radial_centers",
-            "dtype",
-            "sampling",
-        ):
-            if key not in metadata:
-                raise PBasexArtifactFormatError(f"metadata missing required key: {key}")
+        # --- Validate digest manifest ---
+        stored_digests_raw = metadata.get("digests", {})
+        if not isinstance(stored_digests_raw, dict) or len(stored_digests_raw) == 0:
+            raise PBasexArtifactFormatError(
+                "metadata must contain a nonempty 'digests' object"
+            )
+        from pypbasex._artifact_io import (
+            model_required_files,
+            validate_digest_manifest,
+        )
 
-        # Verify file digests against metadata
-        stored_digests = metadata.get("digests", {})
-        _verify_digests(source, stored_digests)
+        has_row_mask = metadata.get("row_mask") is not None
+        validate_digest_manifest(
+            stored_digests_raw,
+            model_required_files(
+                metadata["sampling"],
+                metadata["compression"],
+                has_row_mask,
+            ),
+        )
+        verify_digests(source, stored_digests_raw)
 
-        resolved_dtype = np.dtype(metadata["dtype"])
+        # --- Validate arrays schema ---
+        arrays_meta = metadata.get("arrays")
+        if not isinstance(arrays_meta, dict):
+            raise PBasexArtifactFormatError("metadata must contain an 'arrays' object")
+        # Require exact match with required file set
+        required_files = model_required_files(
+            metadata["sampling"],
+            metadata["compression"],
+            has_row_mask,
+        )
+        actual_array_keys = set(arrays_meta.keys())
+        if actual_array_keys != required_files:
+            missing = required_files - actual_array_keys
+            extra = actual_array_keys - required_files
+            parts = []
+            if missing:
+                parts.append(f"missing: {sorted(missing)!r}")
+            if extra:
+                parts.append(f"extra: {sorted(extra)!r}")
+            raise PBasexArtifactFormatError(
+                f"arrays manifest mismatch — {', '.join(parts)}"
+            )
+        # Eagerly validate every entry structure
+        for key, entry in arrays_meta.items():
+            from pypbasex._artifact_io import _validate_arrays_entry_structure
+
+            _validate_arrays_entry_structure(entry)
+
+        from pypbasex.errors import PBasexArtifactIntegrityError
+
+        resolved_dtype = _floating_dtype(np.dtype(metadata["dtype"]))
         raw_origin = metadata.get("origin")
         origin = tuple(raw_origin) if raw_origin is not None else None
         geometry = DetectorGeometry.create(
@@ -284,106 +293,362 @@ class PBasex:
         )
         orders = np.array(metadata["legendre_orders"], dtype=np.int64)
         orders.setflags(write=False)
-        centers = np.array(metadata["radial_centers"], dtype=resolved_dtype)
-        centers.setflags(write=False)
 
-        comp = metadata.get("compression", "compressed")
+        # Load radial_centers.npy with strict validation
+        centers = strict_load_npy(
+            source / "radial_centers.npy",
+            arrays_meta=arrays_meta,
+            rel_name="radial_centers.npy",
+        )
+
+        comp = metadata["compression"]
 
         def _load_factor(name: str) -> NDArray[np.floating]:
             fpath = source / name
             if not fpath.is_file():
                 raise PBasexArtifactIntegrityError(f"missing factor file: {fpath}")
-            loaded = np.load(str(fpath), allow_pickle=False)
-            if hasattr(loaded, "files"):
-                # .npz file — extract the first (and only) array
-                arr = loaded[loaded.files[0]]  # type: ignore[index]
-            else:
-                arr = loaded  # type: ignore[assignment]
-            result = np.asarray(arr)
-            result.setflags(write=False)
-            return result
+            mmap = None
+            if comp == "uncompressed" and name.endswith(".npy"):
+                mmap = "r"
+            return strict_load_npy(
+                fpath,
+                arrays_meta=arrays_meta,
+                rel_name=name,
+                mmap_mode=mmap,
+            )
 
         u = _load_factor("svd_u.npz" if comp == "compressed" else "svd_u.npy")
         s = _load_factor("svd_s.npz" if comp == "compressed" else "svd_s.npy")
         vh = _load_factor("svd_vh.npz" if comp == "compressed" else "svd_vh.npy")
         w = _load_factor("weights.npy")
+
+        # Validate SVD factor shape consistency: U[m,k], s[k], Vh[k,n], weights[m]
+        m_u, k_u = u.shape
+        k_s = s.shape[0]
+        k_vh, n_vh = vh.shape
+        m_w = w.shape[0]
+        n_orders = orders.size
+        n_centers = centers.shape[0]
+        if k_u != k_s or k_vh != k_s:
+            raise PBasexArtifactFormatError(
+                f"SVD factor shape mismatch: U.shape={u.shape}, s.shape={s.shape}, Vh.shape={vh.shape}"
+            )
+        if m_u != m_w:
+            raise PBasexArtifactFormatError(
+                f"U rows ({m_u}) must match weights length ({m_w})"
+            )
+        if n_vh != n_orders * n_centers:
+            raise PBasexArtifactFormatError(
+                f"Vh cols ({n_vh}) must equal n_orders*n_centers ({n_orders}*{n_centers}={n_orders * n_centers})"
+            )
+        if not np.all(np.isfinite(s)):
+            raise PBasexArtifactFormatError("svd_s contains non-finite values")
+        if not np.all(np.isfinite(w)):
+            raise PBasexArtifactFormatError("weights.npy contains non-finite values")
         factors = SVDFactors(u=u, s=s, vh=vh, weights=w)
 
         sampling = metadata["sampling"]
+        grid_dir = source / "sampling_grid"
         if sampling == "polar":
-            grid_dir = source / "sampling_grid"
-            grid = _load_polar_grid_from_dir(grid_dir, dtype=resolved_dtype)
+            grid = strict_load_polar_grid(
+                grid_dir,
+                arrays_meta=arrays_meta,
+                rmax=metadata["rmax"],
+                dtype=resolved_dtype,
+            )
         else:
-            grid_dir = source / "sampling_grid"
-            grid = _load_cartesian_grid_from_dir(grid_dir, dtype=resolved_dtype)
+            grid = strict_load_cartesian_grid(
+                grid_dir,
+                arrays_meta=arrays_meta,
+                image_shape=geometry.image_shape,
+                origin_column=geometry.origin[1],
+                dtype=resolved_dtype,
+            )
+        _freeze_grid_arrays(grid)
+        # Cross-validate coordinates against canonical grid
+        from pypbasex._artifact_io import (
+            cross_validate_cartesian_coordinates,
+            cross_validate_polar_coordinates,
+        )
+
+        if sampling == "polar":
+            n_theta_grid = grid.theta.shape[0]
+            cross_validate_polar_coordinates(
+                grid,
+                geometry,
+                n_theta=n_theta_grid,
+                dtype=resolved_dtype,
+            )
+        else:
+            cross_validate_cartesian_coordinates(
+                grid,
+                geometry,
+                dtype=resolved_dtype,
+            )
 
         row_mask = None
-        if "row_mask" in metadata:
+        if has_row_mask:
             mask_path = source / "row_mask.npy"
             if mask_path.is_file():
-                row_mask = np.load(str(mask_path), allow_pickle=False)
-                row_mask.setflags(write=False)
+                row_mask = strict_load_npy(
+                    mask_path,
+                    arrays_meta=arrays_meta,
+                    rel_name="row_mask.npy",
+                )
+                if row_mask.dtype != np.bool_:
+                    raise PBasexArtifactFormatError(
+                        f"row_mask.npy must be bool, got {row_mask.dtype}"
+                    )
+
+        # Cross-check centers — count AND values
+        exp_centers_list = metadata.get("radial_centers", [])
+        exp_centers_count = len(exp_centers_list)
+        if centers.shape[0] != exp_centers_count:
+            raise PBasexArtifactFormatError(
+                f"radial_centers file has {centers.shape[0]} entries "
+                f"but metadata has {exp_centers_count}"
+            )
+        if not np.allclose(
+            centers, np.array(exp_centers_list, dtype=resolved_dtype), rtol=0, atol=0
+        ):
+            raise PBasexArtifactFormatError(
+                "radial_centers.npy values do not match metadata radial_centers"
+            )
+        # Must be within [0, rmax]
+        if np.any(centers < 0) or np.any(centers > metadata["rmax"]):
+            raise PBasexArtifactFormatError(
+                "radial_centers.npy has values outside [0, rmax]"
+            )
+
+        return cls._create_validated(
+            geometry=geometry,
+            legendre_orders=orders,
+            radial_centers=centers,
+            fwhm=metadata["fwhm"],
+            sampling=sampling,
+            dtype=resolved_dtype,
+            grid=grid,
+            factors=factors,
+            weights=w,
+            row_mask=row_mask,
+        )
+
+    @classmethod
+    def _create_validated(
+        cls,
+        *,
+        geometry: DetectorGeometry,
+        legendre_orders: NDArray[np.integer],
+        radial_centers: NDArray[np.floating],
+        fwhm: float,
+        sampling: str,
+        dtype: np.dtype[np.float32] | np.dtype[np.float64],
+        grid: PolarSamplingGrid | CartesianSamplingGrid,
+        factors: SVDFactors,
+        weights: NDArray[np.floating],
+        row_mask: NDArray[np.bool_] | None = None,
+    ) -> PBasex:
+        """Single validated internal construction path."""
+        from pypbasex._validation import floating_dtype
+
+        resolved_dtype = floating_dtype(dtype)
+        if sampling not in ("polar", "cartesian"):
+            raise ValueError(f"invalid sampling: {sampling!r}")
+
+        # Validate all dense arrays have correct dtype
+        for arr_name, arr in [
+            ("legendre_orders", legendre_orders),
+            ("radial_centers", radial_centers),
+            ("U", factors.u),
+            ("s", factors.s),
+            ("Vh", factors.vh),
+            ("weights", weights),
+        ]:
+            if arr.dtype != resolved_dtype and arr_name != "legendre_orders":
+                raise PBasexArtifactFormatError(
+                    f"{arr_name} dtype {arr.dtype} != configured {resolved_dtype}"
+                )
+        # legendre_orders must be int64
+        if legendre_orders.dtype != np.int64:
+            raise PBasexArtifactFormatError(
+                f"legendre_orders dtype {legendre_orders.dtype} != int64"
+            )
+        # Rank checks
+        if legendre_orders.ndim != 1:
+            raise PBasexArtifactFormatError("legendre_orders must be 1-d")
+        if radial_centers.ndim != 1:
+            raise PBasexArtifactFormatError("radial_centers must be 1-d")
+        if weights.ndim != 1:
+            raise PBasexArtifactFormatError("weights must be 1-d")
+
+        n_orders = legendre_orders.size
+        n_centers = radial_centers.shape[0]
+
+        # Factor shape consistency
+        m_u, k_u = factors.u.shape
+        k_s = factors.s.shape[0]
+        k_vh, n_vh = factors.vh.shape
+        m_w = weights.shape[0]
+        if k_u != k_s or k_vh != k_s:
+            raise PBasexArtifactFormatError(
+                f"SVD factor k mismatch: U k={k_u}, s k={k_s}, Vh k={k_vh}"
+            )
+        if m_u != m_w:
+            raise PBasexArtifactFormatError(
+                f"U rows ({m_u}) must match weights length ({m_w})"
+            )
+        if n_vh != n_orders * n_centers:
+            raise PBasexArtifactFormatError(
+                f"Vh cols ({n_vh}) != n_orders*n_centers ({n_orders}*{n_centers})"
+            )
+
+        # Finiteness
+        for name, arr in [
+            ("U", factors.u),
+            ("s", factors.s),
+            ("Vh", factors.vh),
+            ("weights", weights),
+            ("radial_centers", radial_centers),
+            ("factors.weights", factors.weights),
+        ]:
+            if arr.dtype.kind in ("f", "c") and not np.all(np.isfinite(arr)):
+                raise PBasexArtifactFormatError(f"{name} contains non-finite values")
+
+        # Independently validate factors.weights
+        if factors.weights.ndim != 1:
+            raise PBasexArtifactFormatError("factors.weights must be 1-d")
+        if factors.weights.dtype != resolved_dtype:
+            raise PBasexArtifactFormatError(
+                f"factors.weights dtype {factors.weights.dtype} "
+                f"!= configured {resolved_dtype}"
+            )
+        if factors.weights.shape[0] != m_u:
+            raise PBasexArtifactFormatError(
+                f"factors.weights length {factors.weights.shape[0]} != m_u ({m_u})"
+            )
+        if not np.array_equal(factors.weights, weights):
+            raise PBasexArtifactFormatError(
+                "factors.weights must equal weights parameter"
+            )
+
+        # Grid type check (before accessing grid-specific attributes)
+        if sampling == "polar" and not isinstance(grid, PolarSamplingGrid):
+            raise PBasexArtifactFormatError(
+                "sampling='polar' requires PolarSamplingGrid"
+            )
+        if sampling == "cartesian" and not isinstance(grid, CartesianSamplingGrid):
+            raise PBasexArtifactFormatError(
+                "sampling='cartesian' requires CartesianSamplingGrid"
+            )
+
+        # row_mask validation
+        # Determine full sampled row count from grid
+        if sampling == "polar":
+            full_rows = grid.theta.shape[0] * (geometry.rmax + 1)
+        else:
+            full_rows = int(np.count_nonzero(grid.valid))
+        if row_mask is not None:
+            if row_mask.dtype != np.bool_:
+                raise PBasexArtifactFormatError(
+                    f"row_mask must be bool, got {row_mask.dtype}"
+                )
+            if row_mask.ndim != 1:
+                raise PBasexArtifactFormatError(
+                    f"row_mask must be 1-d, got shape {row_mask.shape}"
+                )
+            if row_mask.size != full_rows:
+                raise PBasexArtifactFormatError(
+                    f"row_mask size {row_mask.size} != full sampled rows {full_rows}"
+                )
+            if np.count_nonzero(row_mask) != m_u:
+                raise PBasexArtifactFormatError(
+                    f"row_mask true count {np.count_nonzero(row_mask)} != m_u ({m_u})"
+                )
+        elif m_u != full_rows:
+            raise PBasexArtifactFormatError(
+                f"U rows ({m_u}) != full sampled rows ({full_rows})"
+            )
+
+        # Validate canonical grid coordinates
+        from pypbasex._artifact_io import (
+            cross_validate_cartesian_coordinates,
+            cross_validate_polar_coordinates,
+        )
+
+        if sampling == "polar":
+            n_theta_g = grid.theta.shape[0]
+            cross_validate_polar_coordinates(
+                grid,
+                geometry,
+                n_theta=n_theta_g,
+                dtype=resolved_dtype,
+            )
+        else:
+            cross_validate_cartesian_coordinates(
+                grid,
+                geometry,
+                dtype=resolved_dtype,
+            )
+
+        # Freeze grid arrays inside _create_validated
+        _freeze_grid_arrays(grid)
+
+        # Freeze all owned arrays
+        legendre_orders.setflags(write=False)
+        radial_centers.setflags(write=False)
+        weights.setflags(write=False)
+        factors.u.setflags(write=False)
+        factors.s.setflags(write=False)
+        factors.vh.setflags(write=False)
+        factors.weights.setflags(write=False)
+        if row_mask is not None:
+            row_mask.setflags(write=False)
 
         instance = cls.__new__(cls)
         object.__setattr__(instance, "_initialized", False)
         object.__setattr__(instance, "geometry", geometry)
-        object.__setattr__(instance, "legendre_orders", orders)
-        object.__setattr__(instance, "radial_centers", centers)
-        object.__setattr__(instance, "fwhm", metadata["fwhm"])
+        object.__setattr__(instance, "legendre_orders", legendre_orders)
+        object.__setattr__(instance, "radial_centers", radial_centers)
+        object.__setattr__(instance, "fwhm", fwhm)
         object.__setattr__(instance, "sampling", sampling)
         object.__setattr__(instance, "dtype", resolved_dtype)
         object.__setattr__(instance, "_grid", grid)
         object.__setattr__(instance, "factors", factors)
-        object.__setattr__(instance, "weights", w)
+        object.__setattr__(instance, "weights", weights)
         object.__setattr__(instance, "_row_mask", row_mask)
         object.__setattr__(instance, "_initialized", True)
         return instance
 
 
-def _load_polar_grid_from_dir(
-    grid_dir: Path,
-    *,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
-) -> PolarSamplingGrid:
-    radii = np.load(str(grid_dir / "radii.npy"), allow_pickle=False)
-    theta = np.load(str(grid_dir / "theta.npy"), allow_pickle=False)
-    rows = np.load(str(grid_dir / "rows.npy"), allow_pickle=False)
-    cp = np.load(str(grid_dir / "columns_positive.npy"), allow_pickle=False)
-    cn = np.load(str(grid_dir / "columns_negative.npy"), allow_pickle=False)
-    return PolarSamplingGrid(
-        radii=radii.astype(dtype, copy=False),
-        theta=theta.astype(dtype, copy=False),
-        rows=rows.astype(dtype, copy=False),
-        columns_positive=cp.astype(dtype, copy=False),
-        columns_negative=cn.astype(dtype, copy=False),
-    )
-
-
-def _load_cartesian_grid_from_dir(
-    grid_dir: Path,
-    *,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
-) -> CartesianSamplingGrid:
-    rows = np.load(str(grid_dir / "rows.npy"), allow_pickle=False)
-    cols = np.load(str(grid_dir / "columns.npy"), allow_pickle=False)
-    rc = np.load(str(grid_dir / "reflected_columns.npy"), allow_pickle=False)
-    radii = np.load(str(grid_dir / "radii.npy"), allow_pickle=False)
-    dc = np.load(str(grid_dir / "detector_cosine.npy"), allow_pickle=False)
-    valid = np.load(str(grid_dir / "valid.npy"), allow_pickle=False)
-    return CartesianSamplingGrid(
-        rows=rows.astype(dtype, copy=False),
-        columns=cols.astype(dtype, copy=False),
-        reflected_columns=rc.astype(dtype, copy=False),
-        radii=radii.astype(dtype, copy=False),
-        detector_cosine=dc.astype(dtype, copy=False),
-        valid=valid.astype(bool, copy=False),
-    )
+def _freeze_grid_arrays(grid: object) -> None:
+    """Set ``write=False`` on every array attribute of a grid dataclass."""
+    if isinstance(grid, PolarSamplingGrid):
+        names: tuple[str, ...] = (
+            "radii",
+            "theta",
+            "rows",
+            "columns_positive",
+            "columns_negative",
+        )
+    elif isinstance(grid, CartesianSamplingGrid):
+        names = (
+            "rows",
+            "columns",
+            "reflected_columns",
+            "radii",
+            "detector_cosine",
+            "valid",
+        )
+    else:
+        return
+    for name in names:
+        arr = getattr(grid, name)
+        arr.setflags(write=False)
 
 
 def _write_model_artifact(
-    model: PBasex,
     target_dir: Path,
-    *,
+    model: PBasex,
     compression: str,
     schema_version: int,
 ) -> None:
@@ -396,14 +661,7 @@ def _write_model_artifact(
     def _write_and_digest(fname: str, arr: NDArray[np.generic]) -> None:
         fpath = target_dir / fname
         np.save(str(fpath), arr, allow_pickle=False)
-        h = hashlib.sha256()
-        with open(fpath, "rb") as fh:
-            while True:
-                chunk = fh.read(1 << 20)
-                if not chunk:
-                    break
-                h.update(chunk)
-        digests[fname] = h.hexdigest()
+        digests[fname] = sha256_hex(fpath)
 
     _write_and_digest("radial_centers.npy", model.radial_centers)
     _write_and_digest("weights.npy", model.weights)
@@ -416,14 +674,7 @@ def _write_model_artifact(
         ]:
             fpath = target_dir / f"{name}.npz"
             np.savez_compressed(str(fpath), data=arr)
-            h = hashlib.sha256()
-            with open(fpath, "rb") as fh:
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
-                    h.update(chunk)
-            digests[f"{name}.npz"] = h.hexdigest()
+            digests[f"{name}.npz"] = sha256_hex(fpath)
     else:
         _write_and_digest("svd_u.npy", model.factors.u)
         _write_and_digest("svd_s.npy", model.factors.s)
@@ -434,24 +685,26 @@ def _write_model_artifact(
     grid_dir.mkdir()
     grid = model._grid
     if isinstance(grid, PolarSamplingGrid):
-        for name in (
-            "radii",
-            "theta",
-            "rows",
-            "columns_positive",
-            "columns_negative",
-        ):
-            fname = f"sampling_grid/{name}.npy"
-            fpath = grid_dir / f"{name}.npy"
-            np.save(str(fpath), getattr(grid, name), allow_pickle=False)
-            h = hashlib.sha256()
-            with open(fpath, "rb") as fh:
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
-                    h.update(chunk)
-            digests[fname] = h.hexdigest()
+        write_polar_grid_files(grid_dir, grid, digests)
+    else:
+        write_cartesian_grid_files(grid_dir, grid, digests)
+
+    # row_mask
+    if model._row_mask is not None:
+        _write_and_digest("row_mask.npy", model._row_mask)
+
+    from pypbasex._artifact_io import _build_arrays_entry
+
+    arrays: dict[str, object] = {}
+    arrays["radial_centers.npy"] = _build_arrays_entry("vector", model.radial_centers)
+    arrays["weights.npy"] = _build_arrays_entry("vector", model.weights)
+    if isinstance(grid, PolarSamplingGrid):
+        for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
+            rel = f"sampling_grid/{name}.npy"
+            arrays[rel] = _build_arrays_entry(
+                "matrix" if getattr(grid, name).ndim == 2 else "vector",
+                getattr(grid, name),
+            )
     else:
         for name in (
             "rows",
@@ -461,21 +714,28 @@ def _write_model_artifact(
             "detector_cosine",
             "valid",
         ):
-            fname = f"sampling_grid/{name}.npy"
-            fpath = grid_dir / f"{name}.npy"
-            np.save(str(fpath), getattr(grid, name), allow_pickle=False)
-            h = hashlib.sha256()
-            with open(fpath, "rb") as fh:
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
-                    h.update(chunk)
-            digests[fname] = h.hexdigest()
+            rel = f"sampling_grid/{name}.npy"
+            arr = getattr(grid, name)
+            arrays[rel] = _build_arrays_entry(
+                "matrix" if arr.ndim == 2 else "vector",
+                arr,
+                finite=(name != "valid"),
+            )
 
-    # row_mask
+    if compression == "compressed":
+        arrays["svd_u.npz"] = _build_arrays_entry("matrix", model.factors.u)
+        arrays["svd_s.npz"] = _build_arrays_entry("vector", model.factors.s)
+        arrays["svd_vh.npz"] = _build_arrays_entry("matrix", model.factors.vh)
+    else:
+        arrays["svd_u.npy"] = _build_arrays_entry("matrix", model.factors.u)
+        arrays["svd_s.npy"] = _build_arrays_entry("vector", model.factors.s)
+        arrays["svd_vh.npy"] = _build_arrays_entry("matrix", model.factors.vh)
     if model._row_mask is not None:
-        _write_and_digest("row_mask.npy", model._row_mask)
+        arrays["row_mask.npy"] = _build_arrays_entry(
+            "vector",
+            model._row_mask,
+            finite=True,
+        )
 
     metadata: dict[str, object] = {
         "schema_version": schema_version,
@@ -491,11 +751,9 @@ def _write_model_artifact(
         "dtype": str(model.dtype),
         "compression": compression,
         "digests": digests,
+        "arrays": arrays,
     }
     if model._row_mask is not None:
         metadata["row_mask"] = True
 
-    metadata_path = target_dir / "metadata.json"
-    with open(metadata_path, "w", encoding="utf-8") as fh:
-        json.dump(metadata, fh, indent=2, sort_keys=True)
-        fh.write("\n")
+    write_metadata_json(target_dir / "metadata.json", metadata)

@@ -1,40 +1,37 @@
 #!/usr/bin/env python3
-"""Manual benchmark for the explicit basis–model lifecycle.
+"""Manual benchmark for the explicit basis-model lifecycle.
 
-**Not** collected by pytest.  Run only with an explicit `--run-large` flag:
+Not collected by pytest. Run with flags:
 
+    uv run python benchmarks/benchmark_model_lifecycle.py --smoke --sampling both --repeats 1
     uv run python benchmarks/benchmark_model_lifecycle.py --run-large
 
-Canonical configuration
------------------------
-image_shape        = (1000, 1000)
-legendre_orders    = [0, 1, 2, 3, 4, 5, 6]
-dtype              = float64
-fwhm               = 2.0
-radial_step        = 2
-projection_step    = 0.1
-projection_cutoff  = 10.0
-sampling           = polar and cartesian
-
-Each case runs in its own subprocess.  Each timed phase runs five times.
-Reports raw values, median, minimum, and maximum.
+Reports shapes, byte counts, per-order density, rank, singular-value range,
+system/BLAS/memory info, load-reuse, and numerical equivalence.
 """
 
 from __future__ import annotations
 
 import argparse
+import json as json_mod
 import multiprocessing
 import os
 import platform
+import shutil
 import sys
+import tempfile
 import time
 import tracemalloc
+import uuid
 from typing import Any
 
 import numpy as np
 
 import pypbasex
 
+# ---------------------------------------------------------------------------
+# Canonical configuration (large, multi-GiB)
+# ---------------------------------------------------------------------------
 CANONICAL = {
     "image_shape": (1000, 1000),
     "legendre_orders": [0, 1, 2, 3, 4, 5, 6],
@@ -46,37 +43,87 @@ CANONICAL = {
     "projection_cutoff": 10.0,
 }
 
-REPEATS = 5
+# ---------------------------------------------------------------------------
+# Smoke configuration (small, CI-friendly)
+# ---------------------------------------------------------------------------
+SMOKE = {
+    "image_shape": (30, 30),
+    "legendre_orders": [0, 2],
+    "dtype": np.float64,
+    "fwhm": 2.0,
+    "radial_step": 2,
+    "n_theta": 30,
+    "projection_step": 0.1,
+    "projection_cutoff": 10.0,
+}
 
 
-def _timed(label: str, fn: Any, warmup: int = 0) -> dict[str, object]:
+def _timed(fn: Any, warmup: int = 0, repeats: int = 5) -> dict[str, object]:
     for _ in range(warmup):
         fn()
     raw: list[float] = []
-    for _ in range(REPEATS):
+    for _ in range(repeats):
         t0 = time.perf_counter()
         fn()
         raw.append(time.perf_counter() - t0)
     return {
-        "label": label,
-        "raw": raw,
-        "median": float(np.median(raw)),
-        "min": float(np.min(raw)),
-        "max": float(np.max(raw)),
+        "raw_s": raw,
+        "median_s": float(np.median(raw)),
+        "min_s": float(np.min(raw)),
+        "max_s": float(np.max(raw)),
+        "repeats": repeats,
     }
 
 
 def _rss_mb() -> float:
     import resource
 
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return raw / (1024.0 * 1024.0)
+    return raw / 1024.0
 
 
-def run_case(sampling: str, tmp_dir: str) -> dict[str, object]:
-    """Run one benchmark case (polar or Cartesian)."""
+def _blas_info() -> dict[str, str]:
+    info: dict[str, str] = {}
+    try:
+        import scipy
+
+        cfg = scipy.show_config(mode="dicts")  # type: ignore[attr-defined]
+        for section in ("Build", "BLAS", "LAPACK"):
+            d = cfg.get(section, {})
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    if isinstance(v, (str, int, float)):
+                        info[f"{section}:{k}"] = str(v)
+    except Exception:
+        pass
+    try:
+        np_cfg = np.show_config(mode="dicts")  # type: ignore[attr-defined]
+        for section in ("Build", "BLAS", "LAPACK"):
+            d = np_cfg.get(section, {})
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    key = f"numpy_{section}:{k}"
+                    if key not in info and isinstance(v, (str, int, float)):
+                        info[key] = str(v)
+    except Exception:
+        pass
+    return info
+
+
+def _dir_size(path: str) -> int:
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            total += os.path.getsize(os.path.join(root, f))
+    return total
+
+
+def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, object]:
+    """Run one benchmark case and return structured results."""
+    sampling = str(cfg.get("sampling", "polar"))
     results: dict[str, object] = {"sampling": sampling}
-    cfg = dict(CANONICAL)
-    cfg["sampling"] = sampling
 
     # --- 0. System info ---
     results["system"] = {
@@ -91,115 +138,306 @@ def run_case(sampling: str, tmp_dir: str) -> dict[str, object]:
         results["system"]["scipy"] = scipy.__version__  # type: ignore[union-attr]
     except ImportError:
         pass
-
-    # --- 1. Basis preparation ---
-    basis: pypbasex.PBasexBasis | None = None
-
-    def _do_prepare() -> None:
-        nonlocal basis
-        basis = pypbasex.PBasexBasis(**cfg)
-        basis.prepare()
-
-    tracemalloc.start()
-    _do_prepare()
-    _, peak_bytes = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    results["prepare"] = {
-        "peak_rss_mb": _rss_mb(),
-        "peak_traced_mb": peak_bytes / (1024 * 1024),
+    results["system"]["blas"] = _blas_info()
+    results["config"] = {
+        k: (str(v) if isinstance(v, np.dtype) else v) for k, v in cfg.items()
     }
-    results["prepare"]["timing"] = _timed("prepare", _do_prepare, warmup=1)
 
-    assert basis is not None and basis._projected is not None
-    total_nnz = sum(csr.nnz for csr in basis._projected.values())
-    total_elems = sum(csr.shape[0] * csr.shape[1] for csr in basis._projected.values())
-    results["prepare"]["nnz"] = total_nnz
-    results["prepare"]["density"] = total_nnz / total_elems if total_elems > 0 else 0.0
+    # Session temp root
+    session_root = tempfile.mkdtemp(prefix="pypbasex-bench-", dir=tmp_dir)
+    counter = [0]  # mutable counter for unique names
 
-    # --- 2. Basis save ---
-    basis_path = os.path.join(tmp_dir, f"bench_basis_{sampling}")
+    def _unique_target(prefix: str) -> str:
+        counter[0] += 1
+        return os.path.join(
+            session_root, f"{prefix}_{counter[0]}_{uuid.uuid4().hex[:8]}"
+        )
 
-    results["basis_save"] = _timed("basis_save", lambda: basis.save(basis_path))
-    basis_size = 0
-    for root, _, files in os.walk(basis_path):
-        for f in files:
-            basis_size += os.path.getsize(os.path.join(root, f))
-    results["basis_save"]["size_bytes"] = basis_size
+    try:
+        # --- 1. Basis preparation ---
+        basis: pypbasex.PBasexBasis | None = None
 
-    # --- 3. Basis load ---
-    def _do_load() -> None:
-        pypbasex.PBasexBasis.load(basis_path)
+        def _do_prepare() -> None:
+            nonlocal basis
+            basis = pypbasex.PBasexBasis(**cfg)  # type: ignore[arg-type]
+            basis.prepare()
 
-    results["basis_load"] = _timed("basis_load", _do_load, warmup=1)
+        tracemalloc.start()
+        _do_prepare()
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        results["prepare"] = {
+            "peak_rss_mb": _rss_mb(),
+            "peak_traced_mb": peak_bytes / (1024 * 1024),
+        }
 
-    # --- 4. Factorize ---
-    factorization_cases = [
-        ("full", None, None, None),
-        ("orders_only", [0, 2, 4, 6], None, None),
-        ("radius_only", None, (0, 300), (0, 300)),
-        ("combined", [0, 2, 4, 6], (0, 300), (20, 300)),
-    ]
+        def _prepare_timed() -> None:
+            b = pypbasex.PBasexBasis(**cfg)  # type: ignore[arg-type]
+            b.prepare()
 
-    fact_results: dict[str, object] = {}
-    for name, orders, centers, fit in factorization_cases:
+        results["prepare"]["timing"] = _timed(_prepare_timed, warmup=1, repeats=repeats)
 
-        def _do_fact() -> None:
-            basis.factorize(
-                legendre_orders=orders,
-                radial_center_range=centers,
-                fit_radius=fit,
+        assert basis is not None and basis._projected is not None
+        total_nnz = sum(csr.nnz for csr in basis._projected.values())
+        total_elems = sum(
+            csr.shape[0] * csr.shape[1] for csr in basis._projected.values()
+        )
+        per_order_density = {
+            int(o): csr.nnz / (csr.shape[0] * csr.shape[1]) if csr.shape[0] > 0 else 0.0
+            for o, csr in basis._projected.items()
+        }
+        results["prepare"]["nnz"] = total_nnz
+        results["prepare"]["total_elements"] = total_elems
+        results["prepare"]["overall_density"] = (
+            total_nnz / total_elems if total_elems > 0 else 0.0
+        )
+        results["prepare"]["per_order_density"] = per_order_density
+
+        shapes: dict[str, object] = {
+            "rmax": basis.geometry.rmax,
+            "n_centers": len(basis.radial_centers),
+            "n_orders": len(basis.legendre_orders),
+        }
+        if sampling == "polar":
+            shapes["n_theta"] = basis.n_theta
+            shapes["solver_rows"] = basis.n_theta * (basis.geometry.rmax + 1)
+        results["shapes"] = shapes
+
+        # --- 2. Basis save ---
+        def _do_basis_save() -> None:
+            bp = _unique_target("basis")
+            basis.save(bp)
+
+        results["basis_save"] = _timed(_do_basis_save, warmup=1, repeats=repeats)
+        # Save once for size
+        bp_size = _unique_target("basis_size")
+        basis.save(bp_size)
+        results["basis_save"]["total_size_bytes"] = _dir_size(bp_size)
+
+        # --- 3. Basis load ---
+        bp_load = _unique_target("basis_load")
+        basis.save(bp_load)
+
+        # 3a. Metadata-only load
+        def _meta_load() -> None:
+            pypbasex.PBasexBasis.load(bp_load)
+
+        results["basis_load_meta"] = _timed(_meta_load, warmup=1, repeats=repeats)
+
+        # 3b. First order load
+        first_order = int(basis.legendre_orders[0])
+
+        def _first_order_load() -> None:
+            loaded = pypbasex.PBasexBasis.load(bp_load)
+            loaded._load_order(first_order)
+
+        results["basis_load_first_order"] = _timed(
+            _first_order_load, warmup=1, repeats=repeats
+        )
+
+        # 3c. Repeated same-instance reuse
+        def _order_reuse() -> None:
+            loaded2 = pypbasex.PBasexBasis.load(bp_load)
+            loaded2._load_order(first_order)
+            loaded2._load_order(first_order)  # cached
+
+        results["basis_load_reuse"] = _timed(_order_reuse, warmup=1, repeats=repeats)
+
+        # --- 4. Factorization cases ---
+        rmax = basis.geometry.rmax
+        available_orders = [int(o) for o in basis.legendre_orders]
+
+        factorization_cases: list[tuple[str, object, object, object]] = [
+            ("full", None, None, None),
+        ]
+        if {0, 2, 4, 6}.issubset(set(available_orders)):
+            factorization_cases.append(("orders_only", [0, 2, 4, 6], None, None))
+        if rmax >= 10:
+            factorization_cases.append(
+                ("radius_only", None, (0.0, 300.0), (0.0, 300.0))
+            )
+            if {0, 2, 4, 6}.issubset(set(available_orders)):
+                factorization_cases.append(
+                    ("combined", [0, 2, 4, 6], (0.0, 300.0), (20.0, 300.0))
+                )
+
+        fact_results: dict[str, object] = {}
+        for name, orders, centers, fit in factorization_cases:
+
+            def _do_fact(o=orders, c=centers, f=fit) -> None:
+                basis.factorize(
+                    legendre_orders=o,  # type: ignore[arg-type]
+                    radial_center_range=c,  # type: ignore[arg-type]
+                    fit_radius=f,  # type: ignore[arg-type]
+                )
+
+            fact_results[name] = _timed(_do_fact, repeats=repeats)
+
+        results["factorize"] = fact_results
+
+        # --- 5. Model details ---
+        model = basis.factorize()
+        results["model"] = {
+            "rank": int((model.factors.s > 0).sum()),
+            "singular_value_range": (
+                float(model.factors.s[0]),
+                float(model.factors.s[-1]),
+            ),
+            "n_coefficients": int(
+                model.legendre_orders.size * model.radial_centers.size
+            ),
+            "byte_size": {
+                "u_bytes": int(model.factors.u.nbytes),
+                "s_bytes": int(model.factors.s.nbytes),
+                "vh_bytes": int(model.factors.vh.nbytes),
+                "weights_bytes": int(model.weights.nbytes),
+            },
+            "shapes": {
+                "U": list(model.factors.u.shape),
+                "s": list(model.factors.s.shape),
+                "Vh": list(model.factors.vh.shape),
+                "weights": list(model.weights.shape),
+            },
+        }
+
+        # --- 6. Model save/load per compression ---
+        for comp in ("compressed", "uncompressed"):
+
+            def _do_model_save(c=comp) -> None:
+                target = _unique_target(f"model_{c}")
+                model.save(target, compression=c)
+
+            results[f"model_save_{comp}"] = _timed(
+                _do_model_save, warmup=1, repeats=repeats
             )
 
-        fact_results[name] = _timed(f"factorize_{name}", _do_fact)
+            size_target = _unique_target(f"model_{comp}_size")
+            model.save(size_target, compression=comp)
+            results[f"model_{comp}_total_size_bytes"] = _dir_size(size_target)
 
-    results["factorize"] = fact_results
+            # Warm-load timing
+            load_target = _unique_target(f"model_{comp}_load")
+            model.save(load_target, compression=comp)
 
-    # --- 5. Model save/load ---
-    model = basis.factorize()
-    model_path = os.path.join(tmp_dir, f"bench_model_{sampling}")
+            def _do_model_load(p=load_target) -> None:
+                pypbasex.PBasex.load(p)
 
-    for comp in ("compressed", "uncompressed"):
-        results[f"model_save_{comp}"] = _timed(
-            f"model_save_{comp}",
-            lambda c=comp: model.save(model_path, compression=c),
+            results[f"model_load_{comp}"] = _timed(
+                _do_model_load, warmup=2, repeats=repeats
+            )
+
+        # --- 7. Transform ---
+        image = np.ones(cfg["image_shape"], dtype=cfg["dtype"])  # type: ignore[arg-type]
+
+        def _do_transform() -> None:
+            model.transform(image)
+
+        results["transform"] = _timed(_do_transform, warmup=1, repeats=repeats)
+
+        # --- 8. Numerical equivalence ---
+        eq_target = _unique_target("eq")
+        model.save(eq_target, compression="uncompressed")
+        loaded_uncomp = pypbasex.PBasex.load(eq_target)
+
+        eq_target_c = _unique_target("eq_c")
+        model.save(eq_target_c, compression="compressed")
+        loaded_comp = pypbasex.PBasex.load(eq_target_c)
+
+        orig_c = model.transform(image).coefficients
+        eq = {
+            "in_memory_vs_loaded_coefficients_match": bool(
+                np.allclose(orig_c, loaded_uncomp.transform(image).coefficients)
+            ),
+            "in_memory_vs_compressed_coefficients_match": bool(
+                np.allclose(orig_c, loaded_comp.transform(image).coefficients)
+            ),
+            "dtype": str(model.dtype),
+            "versions": {
+                "pypbasex": pypbasex.__version__,
+                "numpy": np.__version__,
+            },
+        }
+        try:
+            import scipy
+
+            eq["versions"]["scipy"] = scipy.__version__  # type: ignore[union-attr]
+        except ImportError:
+            pass
+        results["numerical_equivalence"] = eq
+
+        # --- 9. Compression release-rule evaluation ---
+        sz_u = results.get("model_uncompressed_total_size_bytes", 0)
+        sz_c = results.get("model_compressed_total_size_bytes", 0)
+        t_u = results.get("model_load_uncompressed", {})
+        t_c = results.get("model_load_compressed", {})
+        mu = float(
+            t_u.get("median_s", float("inf")) if isinstance(t_u, dict) else float("inf")
         )
-        size = 0
-        for root, _, files in os.walk(model_path):
-            for f in files:
-                size += os.path.getsize(os.path.join(root, f))
-        results[f"model_save_{comp}_size_bytes"] = size
-
-        results[f"model_load_{comp}"] = _timed(
-            f"model_load_{comp}",
-            lambda p=model_path: pypbasex.PBasex.load(p),
-            warmup=1,
+        mc = float(
+            t_c.get("median_s", float("inf")) if isinstance(t_c, dict) else float("inf")
         )
+        release_eval = {
+            "size_ratio": sz_c / sz_u if sz_u > 0 else None,
+            "load_time_ratio": mc / mu if mu > 0 else None,
+            "compressed_smaller": sz_c <= 0.75 * sz_u if sz_u > 0 else False,
+            "smoke_note": "smoke results are non-authoritative; canonical benchmark required",
+        }
+        results["release_rule_eval"] = release_eval
 
-    # --- 6. Transform ---
-    image = np.ones(CANONICAL["image_shape"], dtype=CANONICAL["dtype"])
-    results["transform"] = _timed("transform", lambda: model.transform(image), warmup=1)
+    finally:
+        shutil.rmtree(session_root, ignore_errors=True)
 
     return results
+
+
+def _print_case(result: dict[str, object]) -> None:
+    sampling = result.get("sampling", "?")
+    print(f"\n--- {sampling} ---")
+    prep = result.get("prepare", {})
+    if isinstance(prep, dict):
+        t = prep.get("timing", {})
+        if isinstance(t, dict):
+            print(
+                f"  prepare: median={t.get('median_s', '?'):.3f}s RSS={prep.get('peak_rss_mb', 0):.0f}MB"
+            )
+        print(
+            f"  sparse: nnz={prep.get('nnz', '?')} density={prep.get('overall_density', 0):.4f}"
+        )
+    eq = result.get("numerical_equivalence", {})
+    if isinstance(eq, dict):
+        print(f"  equivalence: {eq.get('in_memory_vs_loaded_coefficients_match')}")
+    release = result.get("release_rule_eval", {})
+    if isinstance(release, dict):
+        print(f"  release-eval size_ratio: {release.get('size_ratio')}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="pypBasex lifecycle benchmark")
     parser.add_argument(
-        "--run-large",
-        action="store_true",
-        help="Actually run the large benchmark (required)",
+        "--run-large", action="store_true", help="Run canonical multi-GiB benchmark"
     )
     parser.add_argument(
-        "--sampling",
-        choices=("polar", "cartesian", "both"),
-        default="both",
+        "--smoke", action="store_true", help="Run small CI-friendly smoke test"
+    )
+    parser.add_argument(
+        "--sampling", choices=("polar", "cartesian", "both"), default="polar"
+    )
+    parser.add_argument(
+        "--repeats", type=int, default=5, help="Timing repetitions (default 5)"
+    )
+    parser.add_argument(
+        "--json", type=str, default=None, help="Write raw JSON results to PATH"
     )
     parser.add_argument("--tmp-dir", default=None, help="Scratch directory")
     args = parser.parse_args()
 
-    if not args.run_large:
-        print("Pass --run-large to execute the canonical benchmark.")
-        print("WARNING: requires several GiB of RAM.")
+    if args.smoke:
+        cfg = dict(SMOKE)
+    elif args.run_large:
+        cfg = dict(CANONICAL)
+        print("Running canonical benchmark — several GiB of RAM required.")
+    else:
+        print("Pass --smoke (CI) or --run-large (canonical).")
         return
 
     tmp = args.tmp_dir or os.environ.get("TMPDIR", "/tmp")
@@ -209,47 +447,23 @@ def main() -> None:
 
     all_results: dict[str, object] = {}
     for sampling in samplings:
+        cfg["sampling"] = sampling
         print(f"\n{'=' * 60}")
         print(f"  Running {sampling} case ...")
         print(f"{'=' * 60}\n")
-        # Run in subprocess for clean memory measurement
         ctx = multiprocessing.get_context("spawn")
         with ctx.Pool(1) as pool:
-            result = pool.apply(run_case, (sampling, tmp))
+            result = pool.apply(run_case, (cfg, tmp, args.repeats))
         all_results[sampling] = result
         _print_case(result)
 
+    if args.json:
+        with open(args.json, "w") as f:
+            json_mod.dump(all_results, f, indent=2, sort_keys=True, default=str)
+
     print("\nBenchmark complete.")
-
-
-def _print_case(result: dict[str, object]) -> None:
-    sampling = result["sampling"]
-    prep = result.get("prepare", {})
-    prep_t = prep.get("timing", {}) if isinstance(prep, dict) else {}
-    print(f"--- {sampling} ---")
-    if isinstance(prep, dict):
-        print(
-            f"  prepare: {prep_t.get('median', '?'):.3f}s "
-            f"(peak RSS {prep.get('peak_rss_mb', '?'):.0f} MB, "
-            f"nnz={prep.get('nnz', '?')})"
-        )
-    bs = result.get("basis_save", {})
-    if isinstance(bs, dict):
-        print(
-            f"  basis save: {bs.get('median', '?'):.3f}s "
-            f"({bs.get('size_bytes', 0) / 1024 / 1024:.1f} MiB)"
-        )
-    bl = result.get("basis_load", {})
-    if isinstance(bl, dict):
-        print(f"  basis load (metadata): {bl.get('median', '?'):.3f}s")
-    fact = result.get("factorize", {})
-    if isinstance(fact, dict):
-        for name, t in fact.items():  # type: ignore[assignment]
-            if isinstance(t, dict):
-                print(f"  factorize/{name}: {t.get('median', '?'):.3f}s")
-    tr = result.get("transform", {})
-    if isinstance(tr, dict):
-        print(f"  transform: {tr.get('median', '?'):.3f}s")
+    if args.smoke:
+        print("Smoke results are non-authoritative for release decisions.")
 
 
 if __name__ == "__main__":

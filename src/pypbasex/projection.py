@@ -8,30 +8,17 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.special import eval_legendre
 
+from pypbasex._validation import (
+    finite_real as _finite_real,
+)
+from pypbasex._validation import (
+    floating_dtype as _floating_dtype,
+)
+from pypbasex._validation import (
+    positive_real as _positive_real,
+)
+
 _GAUSSIAN_EXPONENT = 4.0 * np.log(2.0)
-
-
-def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
-    resolved = np.dtype(dtype)
-    if resolved not in (np.dtype(np.float32), np.dtype(np.float64)):
-        raise TypeError("dtype must be numpy.float32 or numpy.float64")
-    return resolved
-
-
-def _finite_real(value: object, *, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise TypeError(f"{name} must be a real number")
-    resolved = float(value)
-    if not np.isfinite(resolved):
-        raise ValueError(f"{name} must be finite")
-    return resolved
-
-
-def _positive_real(value: object, *, name: str) -> float:
-    resolved = _finite_real(value, name=name)
-    if resolved <= 0.0:
-        raise ValueError(f"{name} must be positive")
-    return resolved
 
 
 def project_basis_point(
