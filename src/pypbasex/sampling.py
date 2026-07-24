@@ -9,14 +9,8 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.ndimage import map_coordinates
 
+from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-
-
-def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
-    resolved = np.dtype(dtype)
-    if resolved not in (np.dtype(np.float32), np.dtype(np.float64)):
-        raise TypeError("dtype must be numpy.float32 or numpy.float64")
-    return resolved
 
 
 def _finite_image(

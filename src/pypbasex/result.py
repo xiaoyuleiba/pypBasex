@@ -9,18 +9,12 @@ from typing import Sequence
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.basis import gaussian_radial_basis, legendre_angular_basis
 from pypbasex.geometry import DetectorGeometry
 
 _AXIS_CONVENTION = "theta from +y; x=column-cx; y=cy-row"
 _RECONSTRUCTION_BASIS_ELEMENTS = 1 << 20
-
-
-def _floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
-    resolved = np.dtype(dtype)
-    if resolved not in (np.dtype(np.float32), np.dtype(np.float64)):
-        raise TypeError("dtype must be numpy.float32 or numpy.float64")
-    return resolved
 
 
 def _readonly(values: NDArray[np.generic]) -> NDArray[np.generic]:
