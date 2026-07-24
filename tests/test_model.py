@@ -136,6 +136,25 @@ class TestPBasexValidation:
 class TestPBasexPersistence:
     """Tests for model save() and load()."""
 
+    def test_model_load_rejects_noncanonical_legendre_orders(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Loaded model orders must already be unique and increasing."""
+        import json
+
+        model = _prepare_basis().factorize()
+        artifact = tmp_path / "model"
+        model.save(artifact)
+
+        metadata_path = artifact / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["legendre_orders"] = [2, 0]
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(PBasexArtifactFormatError, match="legendre_orders"):
+            PBasex.load(artifact)
+
     def test_model_save_load_round_trip_compressed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         basis = _prepare_basis()
         model = basis.factorize()

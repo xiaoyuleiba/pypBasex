@@ -261,6 +261,22 @@ class TestPBasexBasisPrepare:
 class TestPBasexBasisFactorize:
     """Tests for factorize() with subset selection."""
 
+    def test_cartesian_weights_validate_invalid_grid_positions(self) -> None:
+        """Full-grid validation rejects NaN outside the valid-radius mask."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            sampling="cartesian",
+            rmax=3,
+            radial_step=2,
+        ).prepare()
+        weights = np.ones(basis._grid.valid.shape, dtype=np.float64)
+        invalid_row, invalid_column = np.argwhere(~basis._grid.valid)[0]
+        weights[invalid_row, invalid_column] = np.nan
+
+        with pytest.raises(ValueError, match="finite"):
+            basis.factorize(weights=weights)
+
     def test_factorize_returns_pbasex(self) -> None:
         from pypbasex.model import PBasex
 
@@ -477,6 +493,66 @@ class TestPBasexBasisFactorize:
 
 class TestPBasexBasisPersistence:
     """Tests for basis save() and load()."""
+
+    def test_disk_loaded_basis_resave_rejects_nonfinite_csr(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Republication must validate lazy CSR contents, not bless corruption."""
+        import json
+
+        from scipy import sparse
+
+        from pypbasex._artifact_io import sha256_hex
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        source = tmp_path / "source_basis"
+        basis.save(source)
+
+        order_path = source / "projected" / "order_0.npz"
+        projected = sparse.load_npz(order_path)
+        projected.data[0] = np.nan
+        sparse.save_npz(order_path, projected, compressed=True)
+
+        metadata_path = source / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["digests"]["projected/order_0.npz"] = sha256_hex(order_path)
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+        loaded = PBasexBasis.load(source)
+        with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+            loaded.save(tmp_path / "republished_basis")
+
+    def test_load_rejects_noncanonical_legendre_orders(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Loaded basis orders must already be unique and increasing."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        artifact = tmp_path / "basis"
+        basis.save(artifact)
+
+        metadata_path = artifact / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["legendre_orders"] = [2, 0]
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(PBasexArtifactFormatError, match="legendre_orders"):
+            PBasexBasis.load(artifact)
 
     def test_save_and_load_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
@@ -1484,6 +1560,38 @@ class TestPBasexBasisPersistence:
 
 class TestJoblibParallel:
     """Tests for joblib parallel basis generation."""
+
+    def test_parallel_prepare_generates_one_order_at_a_time(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """Parallel center tasks must preserve the per-order memory lifecycle."""
+        import pypbasex.basis_model as basis_module
+
+        original = basis_module._build_parallel_tasks
+        submitted_orders: list[tuple[int, ...]] = []
+
+        def recording_build_tasks(
+            legendre_orders: object,
+            n_centers: int,
+            n_jobs: int,
+        ) -> list[tuple[int, int, int]]:
+            order_tuple = tuple(int(order) for order in legendre_orders)
+            submitted_orders.append(order_tuple)
+            return original(order_tuple, n_centers, n_jobs)
+
+        monkeypatch.setattr(
+            basis_module,
+            "_build_parallel_tasks",
+            recording_build_tasks,
+        )
+        PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+            n_jobs=2,
+        ).prepare()
+
+        assert submitted_orders == [(0,), (2,)]
 
     def test_task_decomposition_covers_all_centers_exactly_once(self) -> None:
         """Task blocks must partition center indices [0, n_centers) without overlap."""

@@ -16,12 +16,14 @@ from scipy.sparse import csr_array, load_npz, save_npz
 
 from pypbasex._artifact_io import (
     atomic_publish,
+    freeze_grid_arrays,
     load_metadata_json,
     sha256_hex,
     strict_load_cartesian_grid,
     strict_load_npy,
     strict_load_polar_grid,
     validate_artifact_metadata,
+    validate_canonical_legendre_orders,
     verify_digests,
     write_cartesian_grid_files,
     write_metadata_json,
@@ -222,10 +224,16 @@ def _write_basis_artifact_from_disk(
         rel = f"projected/order_{order_int}.npz"
         src_path = Path(loaded_from) / rel
         dst_path = projected_dir / f"order_{order_int}.npz"
+        expected_digest = basis._digests_at_load.get(rel)
+        actual_digest = sha256_hex(src_path)
+        if expected_digest is None or actual_digest != expected_digest:
+            raise PBasexArtifactIntegrityError(
+                f"digest mismatch for {rel} before republication"
+            )
         shutil.copy2(str(src_path), str(dst_path))
         digests[rel] = sha256_hex(dst_path)
-        # Load to validate
         csr = load_npz(str(dst_path))
+        basis._validate_order_array(order_int, csr)
         arrays[rel] = {
             "layout": "csr",
             "shape": list(csr.shape),
@@ -342,29 +350,6 @@ def _parallel_worker(
     arr.flush()
 
 
-def _freeze_grid_arrays(grid: object) -> None:
-    """Set ``write=False`` on every array attribute of a grid dataclass."""
-    from pypbasex.geometry import PolarSamplingGrid
-    from pypbasex.sampling import CartesianSamplingGrid
-
-    if isinstance(grid, PolarSamplingGrid):
-        names = ("radii", "theta", "rows", "columns_positive", "columns_negative")
-    elif isinstance(grid, CartesianSamplingGrid):
-        names = (
-            "rows",
-            "columns",
-            "reflected_columns",
-            "radii",
-            "detector_cosine",
-            "valid",
-        )
-    else:
-        return
-    for name in names:
-        arr = getattr(grid, name)
-        arr.setflags(write=False)
-
-
 def _make_weights(
     weights: NDArray[np.floating] | None,
     *,
@@ -378,11 +363,11 @@ def _make_weights(
         result = np.array(weights, dtype=dtype, copy=True)
         if result.shape != shape:
             raise ValueError(f"weights must have shape {shape}")
+    if not np.all(np.isfinite(result)):
+        raise ValueError("weights must contain only finite values")
+    if np.any(result < 0.0):
+        raise ValueError("weights must be nonnegative")
     active = result if valid is None else result[valid]
-    if not np.all(np.isfinite(active)):
-        raise ValueError("active weights must contain only finite values")
-    if np.any(active < 0.0):
-        raise ValueError("active weights must be nonnegative")
     if not np.any(active > 0.0):
         raise ValueError("active weights must contain at least one positive value")
     if valid is not None:
@@ -405,6 +390,12 @@ class PBasexBasis:
 
     One basis covers exactly one sampling backend, detector geometry,
     computation dtype, and set of Legendre orders.
+
+    ``n_jobs`` controls projected-basis preparation. ``None`` and ``1`` use
+    the serial path without importing joblib. Any other nonzero built-in
+    integer uses joblib to partition radial-center columns within one
+    Legendre order at a time; negative values follow joblib's worker-count
+    convention. Zero is invalid.
     """
 
     __slots__ = (
@@ -612,60 +603,51 @@ class PBasexBasis:
             )
             n_rows = int(np.count_nonzero(grid.valid))
 
-        tasks = _build_parallel_tasks(
-            self.legendre_orders,
-            n_centers,
-            self.n_jobs,
-        )
-
-        # Preallocate one memmap per order in a private temp directory
         tmp_dir = tempfile.mkdtemp(prefix=".pbasex_parallel.")
-        memmap_files: dict[int, str] = {}
         try:
-            for order in self.legendre_orders:
-                order_int = int(order)
-                fpath = os.path.join(tmp_dir, f"block_order_{order_int}.npy")
-                # Preallocate with zeros
-                arr = np.lib.format.open_memmap(
-                    fpath,
-                    mode="w+",
-                    dtype=resolved_dtype,
-                    shape=(n_rows, n_centers),
-                )
-                arr[:] = 0.0
-                arr.flush()
-                memmap_files[order_int] = fpath
-
-            # Dispatch tasks to workers with oversubscription prevention
             from joblib import Parallel, delayed, parallel_config
 
-            with parallel_config(backend="loky", inner_max_num_threads=1):
-                Parallel(
-                    n_jobs=self.n_jobs,
-                )(
-                    delayed(_parallel_worker)(
-                        task_order=order,
-                        col_start=start,
-                        col_stop=stop,
-                        fpath=memmap_files[order],
-                        sampling=self.sampling,
-                        grid=grid,
-                        centers=self.radial_centers,
-                        fwhm=self.fwhm,
-                        projection_step=self.projection_step,
-                        projection_cutoff=self.projection_cutoff,
-                        dtype=resolved_dtype,
-                    )
-                    for order, start, stop in tasks
-                )
-
-            # Read memmaps in canonical order, convert to CSR
             projected: dict[int, csr_array] = {}
-            for order in self.legendre_orders:
-                order_int = int(order)
-                fpath = memmap_files[order_int]
-                dense = np.load(fpath, mmap_mode="r", allow_pickle=False)
-                projected[order_int] = csr_array(np.asarray(dense))
+            with parallel_config(backend="loky", inner_max_num_threads=1):
+                with Parallel(n_jobs=self.n_jobs) as parallel:
+                    for order in self.legendre_orders:
+                        order_int = int(order)
+                        fpath = os.path.join(tmp_dir, f"block_order_{order_int}.npy")
+                        arr = np.lib.format.open_memmap(
+                            fpath,
+                            mode="w+",
+                            dtype=resolved_dtype,
+                            shape=(n_rows, n_centers),
+                        )
+                        arr[:] = 0.0
+                        arr.flush()
+                        del arr
+
+                        tasks = _build_parallel_tasks(
+                            [order_int],
+                            n_centers,
+                            self.n_jobs,
+                        )
+                        parallel(
+                            delayed(_parallel_worker)(
+                                task_order=task_order,
+                                col_start=start,
+                                col_stop=stop,
+                                fpath=fpath,
+                                sampling=self.sampling,
+                                grid=grid,
+                                centers=self.radial_centers,
+                                fwhm=self.fwhm,
+                                projection_step=self.projection_step,
+                                projection_cutoff=self.projection_cutoff,
+                                dtype=resolved_dtype,
+                            )
+                            for task_order, start, stop in tasks
+                        )
+                        dense = np.load(fpath, mmap_mode="r", allow_pickle=False)
+                        projected[order_int] = csr_array(np.asarray(dense))
+                        del dense
+                        os.unlink(fpath)
         finally:
             # Clean up private temp directory
             import shutil
@@ -730,7 +712,7 @@ class PBasexBasis:
             csr.data.setflags(write=False)
             csr.indices.setflags(write=False)
             csr.indptr.setflags(write=False)
-        _freeze_grid_arrays(grid)
+        freeze_grid_arrays(grid)
 
         with self._prepare_lock:
             self._grid = grid
@@ -1105,8 +1087,7 @@ class PBasexBasis:
             origin=origin,
             rmax=metadata["rmax"],
         )
-        orders = np.array(metadata["legendre_orders"], dtype=np.int64)
-        orders.setflags(write=False)
+        orders = validate_canonical_legendre_orders(metadata["legendre_orders"])
 
         object.__setattr__(instance, "image_shape", image_shape)
         object.__setattr__(instance, "geometry", geometry)
@@ -1140,7 +1121,7 @@ class PBasexBasis:
                 origin_column=instance.geometry.origin[1],
                 dtype=resolved_dtype,
             )
-        _freeze_grid_arrays(grid)
+        freeze_grid_arrays(grid)
         # Cross-validate coordinates against canonical grid
         from pypbasex._artifact_io import (
             cross_validate_cartesian_coordinates,
@@ -1175,6 +1156,60 @@ class PBasexBasis:
         object.__setattr__(instance, "_initialized", True)
 
         return instance
+
+    def _validate_order_array(self, order: int, arr: csr_array) -> None:
+        """Validate and freeze one projected CSR order against basis state."""
+        rel = f"projected/order_{order}.npz"
+        if not isinstance(arr, csr_array):
+            raise PBasexArtifactFormatError(f"{rel} is not a CSR sparse matrix")
+
+        expected_cols = len(self.radial_centers)
+        if self.sampling == "polar":
+            expected_rows = self.n_theta * (self.geometry.rmax + 1)
+        else:
+            expected_rows = int(np.count_nonzero(self._grid.valid))
+            if expected_rows == 0:
+                raise PBasexArtifactFormatError("grid has no valid Cartesian rows")
+        expected_shape = (expected_rows, expected_cols)
+        if arr.shape != expected_shape:
+            raise PBasexArtifactFormatError(
+                f"{rel}: CSR shape {arr.shape} != expected {expected_shape}"
+            )
+        if arr.dtype.str != self.dtype.str:
+            raise PBasexArtifactFormatError(
+                f"{rel}: CSR dtype {arr.dtype.str!r} != expected {self.dtype.str!r}"
+            )
+
+        arrays_meta = getattr(self, "_arrays_meta_at_load", None)
+        if not isinstance(arrays_meta, dict) or rel not in arrays_meta:
+            raise PBasexArtifactFormatError(
+                f"{rel}: missing arrays entry — not in artifact manifest"
+            )
+        exp_nnz = arrays_meta[rel].get("nnz")
+        if exp_nnz is not None and arr.nnz != exp_nnz:
+            raise PBasexArtifactFormatError(
+                f"{rel}: expected nnz {exp_nnz}, got {arr.nnz}"
+            )
+        if not np.all(np.isfinite(arr.data)):
+            raise PBasexArtifactFormatError(
+                f"{rel}: CSR data contains non-finite values"
+            )
+        if arr.indices.dtype.kind not in ("i", "u"):
+            raise PBasexArtifactFormatError(
+                f"{rel}: CSR indices dtype {arr.indices.dtype} is not integer"
+            )
+        if arr.indptr.dtype.kind not in ("i", "u"):
+            raise PBasexArtifactFormatError(
+                f"{rel}: CSR indptr dtype {arr.indptr.dtype} is not integer"
+            )
+        if not arr.has_canonical_format:
+            raise PBasexArtifactFormatError(
+                f"{rel}: CSR indices are not in canonical (sorted) format"
+            )
+
+        arr.data.setflags(write=False)
+        arr.indices.setflags(write=False)
+        arr.indptr.setflags(write=False)
 
     def _load_order(self, order: int) -> csr_array:
         """Load one projected order from the saved artifact (thread-safe).
@@ -1216,69 +1251,7 @@ class PBasexBasis:
                     )
 
             arr = load_npz(str(npz_path))
-            # Validate it's actually CSR
-            if not isinstance(arr, csr_array):
-                raise PBasexArtifactFormatError(f"{rel} is not a CSR sparse matrix")
-
-            # Derive COMPLETE expected shape and dtype from configuration,
-            # not from arrays metadata, so a corrupt file with matching
-            # arrays metadata is still rejected.
-            expected_cols = len(self.radial_centers)
-            if self.sampling == "polar":
-                expected_rows = self.n_theta * (self.geometry.rmax + 1)
-            else:
-                expected_rows = int(np.count_nonzero(self._grid.valid))
-                if expected_rows == 0:
-                    raise PBasexArtifactFormatError("grid has no valid Cartesian rows")
-            expected_shape = (expected_rows, expected_cols)
-            expected_dtype = self.dtype.str
-
-            if arr.shape != expected_shape:
-                raise PBasexArtifactFormatError(
-                    f"{rel}: CSR shape {arr.shape} != expected {expected_shape}"
-                )
-            if arr.dtype.str != expected_dtype:
-                raise PBasexArtifactFormatError(
-                    f"{rel}: CSR dtype {arr.dtype.str!r} != expected {expected_dtype!r}"
-                )
-            # Also cross-validate against arrays metadata nnz
-            arrays_meta = getattr(self, "_arrays_meta_at_load", None)
-            if not isinstance(arrays_meta, dict) or rel not in arrays_meta:
-                raise PBasexArtifactFormatError(
-                    f"{rel}: missing arrays entry — not in artifact manifest"
-                )
-            exp_nnz = arrays_meta[rel].get("nnz")
-            if exp_nnz is not None and arr.nnz != exp_nnz:
-                raise PBasexArtifactFormatError(
-                    f"{rel}: expected nnz {exp_nnz}, got {arr.nnz}"
-                )
-
-            # Validate finiteness of CSR data
-            if not np.all(np.isfinite(arr.data)):
-                raise PBasexArtifactFormatError(
-                    f"{rel}: CSR data contains non-finite values"
-                )
-            # Validate indices/indptr are canonical integer types
-            if arr.indices.dtype.kind not in ("i", "u"):
-                raise PBasexArtifactFormatError(
-                    f"{rel}: CSR indices dtype {arr.indices.dtype} is not integer"
-                )
-            if arr.indptr.dtype.kind not in ("i", "u"):
-                raise PBasexArtifactFormatError(
-                    f"{rel}: CSR indptr dtype {arr.indptr.dtype} is not integer"
-                )
-            # Validate canonical (sorted) indices within each row.
-            # scipy csr_array constructors auto-sort, so this catches
-            # hand-crafted non-canonical files only.
-            if not arr.has_canonical_format:
-                raise PBasexArtifactFormatError(
-                    f"{rel}: CSR indices are not in canonical (sorted) format"
-                )
-
-            # Freeze CSR internals
-            arr.data.setflags(write=False)
-            arr.indices.setflags(write=False)
-            arr.indptr.setflags(write=False)
+            self._validate_order_array(order, arr)
 
             self._projected_loaded[order] = arr
             return arr

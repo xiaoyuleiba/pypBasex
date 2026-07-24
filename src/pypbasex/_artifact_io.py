@@ -344,6 +344,25 @@ def validate_artifact_metadata(
             raise PBasexArtifactFormatError(f"metadata missing required key: {key}")
 
 
+def validate_canonical_legendre_orders(value: object) -> np.ndarray:
+    """Return artifact Legendre orders after requiring canonical list form."""
+    from pypbasex.basis import canonicalize_legendre_orders
+
+    if not isinstance(value, list):
+        raise PBasexArtifactFormatError("legendre_orders metadata must be a JSON array")
+    try:
+        orders = canonicalize_legendre_orders(value)
+    except (TypeError, ValueError) as exc:
+        raise PBasexArtifactFormatError(
+            f"invalid legendre_orders metadata: {exc}"
+        ) from exc
+    if orders.tolist() != value:
+        raise PBasexArtifactFormatError(
+            "legendre_orders metadata must be unique and strictly increasing"
+        )
+    return orders
+
+
 # ---------------------------------------------------------------------------
 # Atomic directory publication
 # ---------------------------------------------------------------------------
@@ -436,6 +455,34 @@ def cross_validate_cartesian_coordinates(
             )
 
 
+def freeze_grid_arrays(grid: object) -> None:
+    """Make every array owned by a supported sampling grid read-only."""
+    from pypbasex.geometry import PolarSamplingGrid
+    from pypbasex.sampling import CartesianSamplingGrid
+
+    if isinstance(grid, PolarSamplingGrid):
+        names = (
+            "radii",
+            "theta",
+            "rows",
+            "columns_positive",
+            "columns_negative",
+        )
+    elif isinstance(grid, CartesianSamplingGrid):
+        names = (
+            "rows",
+            "columns",
+            "reflected_columns",
+            "radii",
+            "detector_cosine",
+            "valid",
+        )
+    else:
+        return
+    for name in names:
+        getattr(grid, name).setflags(write=False)
+
+
 def write_polar_grid_files(
     grid_dir: Path,
     grid: object,  # PolarSamplingGrid
@@ -477,27 +524,6 @@ def write_cartesian_grid_files(
         digests[rel] = sha256_hex(fpath)
 
 
-def read_polar_grid_from_dir(
-    grid_dir: Path,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
-) -> object:
-    """Load a ``PolarSamplingGrid`` from *grid_dir*."""
-    from pypbasex.geometry import PolarSamplingGrid
-
-    radii = np.load(str(grid_dir / "radii.npy"), allow_pickle=False)
-    theta = np.load(str(grid_dir / "theta.npy"), allow_pickle=False)
-    rows = np.load(str(grid_dir / "rows.npy"), allow_pickle=False)
-    cp = np.load(str(grid_dir / "columns_positive.npy"), allow_pickle=False)
-    cn = np.load(str(grid_dir / "columns_negative.npy"), allow_pickle=False)
-    return PolarSamplingGrid(
-        radii=radii.astype(dtype, copy=False),
-        theta=theta.astype(dtype, copy=False),
-        rows=rows.astype(dtype, copy=False),
-        columns_positive=cp.astype(dtype, copy=False),
-        columns_negative=cn.astype(dtype, copy=False),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Strict .npy / .npz loading
 # ---------------------------------------------------------------------------
@@ -524,10 +550,6 @@ def _check_array_metadata(
     expected: dict[str, object],
 ) -> None:
     """Raise ``PBasexArtifactFormatError`` if *actual* doesn't match *expected*."""
-    # Handle NpzFile wrappers — extract the first array.
-    if hasattr(actual, "files"):
-        actual = actual[actual.files[0]]  # type: ignore[index]
-
     # Always validate field types in expected
     _validate_arrays_entry_structure(expected)
 
@@ -641,11 +663,23 @@ def strict_load_npy(
         loaded = np.load(str(fpath), allow_pickle=allow_pickle, mmap_mode=mmap_mode)
     except (ValueError, OSError) as exc:
         raise PBasexArtifactFormatError(f"cannot load {rel_name}: {exc}") from exc
-    # Extract from .npz wrapper if needed
-    if hasattr(loaded, "files"):
-        arr = loaded[loaded.files[0]]  # type: ignore[index]
+    if isinstance(loaded, np.lib.npyio.NpzFile):
+        try:
+            if loaded.files != ["data"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel_name}: compressed array must contain exactly "
+                    "the 'data' member"
+                )
+            try:
+                arr = loaded["data"]
+            except (KeyError, OSError, ValueError) as exc:
+                raise PBasexArtifactFormatError(
+                    f"cannot load {rel_name} data member: {exc}"
+                ) from exc
+        finally:
+            loaded.close()
     else:
-        arr = loaded  # type: ignore[assignment]
+        arr = loaded
     expected = arrays_meta[rel_name]
     _check_array_metadata(arr, rel_name, expected)
     arr.setflags(write=False)

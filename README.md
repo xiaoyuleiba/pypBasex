@@ -24,7 +24,8 @@ thresholds.
 
 * **Parallel basis generation**: `pip install "pypbasex[parallel]"` installs
   joblib.  Pass `n_jobs > 1` to `PBasexBasis` for parallel dispatch over
-  disjoint center-column tasks with deterministic memmap output.
+  disjoint center-column tasks within one Legendre order at a time, with
+  deterministic memmap output.
   `n_jobs=1` (or `None`) uses the serial path and never imports joblib.
   Negative values are valid per joblib.
 

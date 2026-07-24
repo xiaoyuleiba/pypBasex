@@ -10,12 +10,14 @@ from numpy.typing import ArrayLike, NDArray
 
 from pypbasex._artifact_io import (
     atomic_publish,
+    freeze_grid_arrays,
     load_metadata_json,
     sha256_hex,
     strict_load_cartesian_grid,
     strict_load_npy,
     strict_load_polar_grid,
     validate_artifact_metadata,
+    validate_canonical_legendre_orders,
     verify_digests,
     write_cartesian_grid_files,
     write_metadata_json,
@@ -291,8 +293,7 @@ class PBasex:
             origin=origin,
             rmax=metadata["rmax"],
         )
-        orders = np.array(metadata["legendre_orders"], dtype=np.int64)
-        orders.setflags(write=False)
+        orders = validate_canonical_legendre_orders(metadata["legendre_orders"])
 
         # Load radial_centers.npy with strict validation
         centers = strict_load_npy(
@@ -364,7 +365,7 @@ class PBasex:
                 origin_column=geometry.origin[1],
                 dtype=resolved_dtype,
             )
-        _freeze_grid_arrays(grid)
+        freeze_grid_arrays(grid)
         # Cross-validate coordinates against canonical grid
         from pypbasex._artifact_io import (
             cross_validate_cartesian_coordinates,
@@ -591,7 +592,7 @@ class PBasex:
             )
 
         # Freeze grid arrays inside _create_validated
-        _freeze_grid_arrays(grid)
+        freeze_grid_arrays(grid)
 
         # Freeze all owned arrays
         legendre_orders.setflags(write=False)
@@ -618,32 +619,6 @@ class PBasex:
         object.__setattr__(instance, "_row_mask", row_mask)
         object.__setattr__(instance, "_initialized", True)
         return instance
-
-
-def _freeze_grid_arrays(grid: object) -> None:
-    """Set ``write=False`` on every array attribute of a grid dataclass."""
-    if isinstance(grid, PolarSamplingGrid):
-        names: tuple[str, ...] = (
-            "radii",
-            "theta",
-            "rows",
-            "columns_positive",
-            "columns_negative",
-        )
-    elif isinstance(grid, CartesianSamplingGrid):
-        names = (
-            "rows",
-            "columns",
-            "reflected_columns",
-            "radii",
-            "detector_cosine",
-            "valid",
-        )
-    else:
-        return
-    for name in names:
-        arr = getattr(grid, name)
-        arr.setflags(write=False)
 
 
 def _write_model_artifact(
