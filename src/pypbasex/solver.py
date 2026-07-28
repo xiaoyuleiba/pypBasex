@@ -67,10 +67,6 @@ def factorize_weighted(
     n_samples, n_basis = design.shape
     if n_samples == 0 or n_basis == 0:
         raise ValueError("design_matrix dimensions must be nonempty")
-    if n_samples < n_basis:
-        raise ValueError(
-            "design_matrix must have at least as many samples as basis columns"
-        )
     if not np.all(np.isfinite(design)):
         raise ValueError("design_matrix must contain only finite values")
 

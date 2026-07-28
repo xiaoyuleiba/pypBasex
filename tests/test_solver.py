@@ -121,7 +121,6 @@ def test_solver_preserves_float32() -> None:
         (np.ones((1, 1, 1)), "two-dimensional"),
         (np.empty((0, 1)), "nonempty"),
         (np.empty((1, 0)), "nonempty"),
-        (np.ones((1, 2)), "at least as many"),
         (np.array([[1.0], [np.nan]]), "finite"),
     ],
 )
@@ -200,3 +199,27 @@ def test_invalid_polar_projection_array_is_rejected(
 def test_invalid_solver_dtype_is_rejected(dtype: object) -> None:
     with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):
         factorize_weighted(np.ones((2, 1)), dtype=dtype)
+
+
+def test_underdetermined_1x2_min_norm() -> None:
+    """Underdetermined 1x2 system must return min-norm solution."""
+    design = np.array([[3.0, 4.0]])
+    data = np.array([5.0])
+    factors = factorize_weighted(design)
+    coeffs = solve_weighted(factors, data)
+    assert factors.s.shape == (1,)
+    assert factors.vh.shape == (1, 2)
+    np.testing.assert_allclose(coeffs, [0.6, 0.8], rtol=1e-13, atol=1e-13)
+
+
+def test_underdetermined_recovers_known_min_norm_coefficients() -> None:
+    """Underdetermined system with known min-norm solution."""
+    design = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    # Known solution: min-norm of Ax=b where b = [14, 32]
+    b = design @ np.array([1.0, 2.0, 3.0])  # b = [14, 32]
+    factors = factorize_weighted(design)
+    coeffs = solve_weighted(factors, b)
+    # Must recover exact data fit
+    np.testing.assert_allclose(design @ coeffs, b, rtol=1e-12, atol=1e-12)
+    # Min-norm means coeffs are the exact initialization
+    np.testing.assert_allclose(coeffs, [1.0, 2.0, 3.0], rtol=1e-12, atol=1e-12)

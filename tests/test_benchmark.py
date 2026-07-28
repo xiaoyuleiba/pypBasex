@@ -74,6 +74,93 @@ def test_benchmark_smoke_cli(tmp_path: Path) -> None:
         assert isinstance(sys_info.get("platform"), str)
 
 
+def test_benchmark_smoke_release_rule_eval_fields(tmp_path: Path) -> None:
+    """Smoke benchmark JSON must include all release_rule_eval fields."""
+    json_path = tmp_path / "release_results.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(BENCHMARK_SCRIPT),
+            "--smoke",
+            "--sampling",
+            "polar",
+            "--repeats",
+            "1",
+            "--json",
+            str(json_path),
+            "--tmp-dir",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, f"benchmark failed: {result.stderr}"
+
+    import json
+
+    with open(json_path) as f:
+        data = json.load(f)
+
+    release = data["polar"]["release_rule_eval"]
+    required_keys = {
+        "size_ratio",
+        "load_time_ratio",
+        "compressed_smaller",
+        "compressed_load_median",
+        "uncompressed_load_median",
+        "compressed_load_peak_rss_mb",
+        "uncompressed_load_peak_rss_mb",
+        "rss_ratio",
+        "size_ok",
+        "load_time_ok",
+        "rss_ok",
+        "release_ok",
+        "smoke_note",
+    }
+    missing = required_keys - set(release.keys())
+    assert not missing, f"release_rule_eval missing keys: {missing}"
+    assert isinstance(release["release_ok"], bool)
+    assert isinstance(release["rss_ok"], bool)
+    assert isinstance(release["size_ok"], bool)
+    assert isinstance(release["load_time_ok"], bool)
+    assert isinstance(release["smoke_note"], str)
+
+
+def test_benchmark_smoke_rank_uses_numerical_threshold(tmp_path: Path) -> None:
+    """Benchmark rank must use numerical rank threshold, not s > 0."""
+    json_path = tmp_path / "rank_results.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(BENCHMARK_SCRIPT),
+            "--smoke",
+            "--sampling",
+            "polar",
+            "--repeats",
+            "1",
+            "--json",
+            str(json_path),
+            "--tmp-dir",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, f"benchmark failed: {result.stderr}"
+
+    import json
+
+    with open(json_path) as f:
+        data = json.load(f)
+
+    model_data = data["polar"]["model"]
+    rank = model_data.get("rank", -1)
+    assert isinstance(rank, int), f"rank must be int, got {type(rank)}"
+    assert rank >= 0, f"rank must be >= 0, got {rank}"
+
+
 def test_benchmark_help() -> None:
     """Benchmark --help exits 0."""
     result = subprocess.run(

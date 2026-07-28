@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -288,15 +289,39 @@ def write_metadata_json(metadata_path: Path, metadata: dict[str, object]) -> Non
         fh.write("\n")
 
 
+def _reject_non_finite_json_constants(obj: object) -> object:
+    """Recursively raise ``PBasexArtifactFormatError`` on any non-finite float."""
+
+    def _check(value: object) -> None:
+        if isinstance(value, float) and not np.isfinite(value):
+            raise PBasexArtifactFormatError(
+                f"metadata contains non-finite JSON constant: {value!r}"
+            )
+        if isinstance(value, dict):
+            for v in value.values():
+                _check(v)
+        elif isinstance(value, (list, tuple)) and not isinstance(value, (str, bytes)):
+            for item in value:
+                _check(item)
+
+    _check(obj)
+    return obj
+
+
 def load_metadata_json(metadata_path: Path) -> dict[str, object]:
     """Load and return *metadata_path* as a ``dict``.
 
-    Raises ``PBasexArtifactFormatError`` if the file cannot be parsed as JSON.
+    Non-finite JSON constants (NaN, Infinity, -Infinity) are rejected
+    with ``PBasexArtifactFormatError``.
+
+    File-system errors such as ``FileNotFoundError`` propagate as
+    ``OSError`` and are not wrapped.
     """
     try:
         with open(metadata_path, "r", encoding="utf-8") as fh:
-            obj = json.load(fh)
-    except json.JSONDecodeError as exc:
+            raw_text = fh.read()
+        obj = json.loads(raw_text)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise PBasexArtifactFormatError(
             f"malformed metadata JSON in {metadata_path}: {exc}"
         ) from exc
@@ -304,6 +329,7 @@ def load_metadata_json(metadata_path: Path) -> dict[str, object]:
         raise PBasexArtifactFormatError(
             f"metadata must be a JSON object, got {type(obj).__name__}"
         )
+    _reject_non_finite_json_constants(obj)
     return obj
 
 
@@ -368,36 +394,123 @@ def validate_canonical_legendre_orders(value: object) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+def _rename_noreplace(src: str, dst: str) -> None:
+    """Atomically rename *src* to *dst*; raise ``FileExistsError`` if *dst*
+    exists.
+
+    Uses platform-specific no-clobber rename syscalls so that a
+    fully-populated directory becomes visible in a single atomic step
+    (no intermediate empty-directory window):
+
+    * macOS: ``renamex_np(2)`` with ``RENAME_EXCL``
+    * Linux: ``renameat2(2)`` with ``RENAME_NOREPLACE``
+    * Windows: ``MoveFileW`` whose destination must not already exist
+
+    This function is a narrow public seam for monkeypatching in
+    concurrency tests.
+    """
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    encoded_src = os.fsencode(src)
+    encoded_dst = os.fsencode(dst)
+
+    if sys.platform == "darwin":
+        RENAME_EXCL = 0x00000004
+        rename = libc.renamex_np
+        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        ret = rename(
+            encoded_src,
+            encoded_dst,
+            RENAME_EXCL,
+        )
+        if ret != 0:
+            err = ctypes.get_errno()
+            if err in (errno.EEXIST, errno.ENOTEMPTY):
+                raise FileExistsError(err, "target already exists", dst)
+            raise OSError(err, os.strerror(err), dst)
+    elif sys.platform == "linux":
+        AT_FDCWD = -100
+        RENAME_NOREPLACE = 1  # RENAME_NOREPLACE = (1 << 0)
+        try:
+            rename = libc.renameat2
+        except AttributeError as exc:
+            raise OSError(
+                errno.ENOSYS,
+                "renameat2 is unavailable on this Linux runtime",
+            ) from exc
+        rename.argtypes = (
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        )
+        rename.restype = ctypes.c_int
+        ret = rename(
+            AT_FDCWD,
+            encoded_src,
+            AT_FDCWD,
+            encoded_dst,
+            RENAME_NOREPLACE,
+        )
+        if ret != 0:
+            err = ctypes.get_errno()
+            if err in (errno.EEXIST, errno.ENOTEMPTY):
+                raise FileExistsError(err, "target already exists", dst)
+            raise OSError(err, os.strerror(err), dst)
+    elif sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        move = kernel32.MoveFileW
+        move.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+        move.restype = ctypes.c_int
+        if not move(src, dst):
+            err = ctypes.get_last_error()
+            if err in (80, 183):  # ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
+                raise FileExistsError(errno.EEXIST, "target already exists", dst)
+            raise ctypes.WinError(err)
+    else:
+        raise OSError(
+            errno.ENOSYS,
+            "atomic rename no-clobber not supported on this platform",
+        )
+
+
 def atomic_publish(
     build_fn: object,
     target: Path,
     *,
     build_args: tuple[object, ...] = (),
 ) -> None:
-    """Build into a private temp sibling, then atomically rename to *target*.
+    """Build into a private temp sibling, then atomically publish to *target*.
 
     *build_fn* is called as ``build_fn(temp_dir, *build_args)`` and must
     populate *temp_dir* with all artifact files.  If *target* already exists
-    ``FileExistsError`` is raised.  On failure the temp directory is removed.
+    as a file, directory (empty or not), or symlink, ``FileExistsError`` is
+    raised.  On failure the temp directory is removed.
+
+    The publication is a single atomic rename operation, so observers never
+    see an incomplete or empty target.
     """
     parent = target.parent
     if not parent.is_dir():
         raise FileNotFoundError(f"parent directory does not exist: {parent}")
+
+    # Fast early check avoids wasted build work when target exists.
+    # The real atomic guard is _rename_noreplace below.
     if os.path.lexists(str(target)):
         raise FileExistsError(f"target already exists: {target}")
 
     tmp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent)))
     try:
         build_fn(tmp_dir, *build_args)  # type: ignore[call-arg]
-        os.rename(str(tmp_dir), str(target))
-    except OSError as e:
-        if e.errno in (errno.EEXIST, errno.ENOTEMPTY):
-            if tmp_dir.exists():
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            raise FileExistsError(f"target already exists: {target}")
-        if tmp_dir.exists():
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise
+
+        # --- Atomic no-clobber rename ---
+        # Uses platform-specific syscalls so the fully-populated temp
+        # directory atomically replaces the (nonexistent) target.  If
+        # target already exists the call fails with FileExistsError.
+        _rename_noreplace(str(tmp_dir), str(target))
     except BaseException:
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -233,6 +233,14 @@ class PBasex:
                 f"invalid compression {_compression!r}, expected 'compressed' or 'uncompressed'"
             )
 
+        # --- Validate fwhm before constructing object ---
+        from pypbasex._validation import positive_real as _positive_real
+
+        try:
+            _fwhm = _positive_real(metadata.get("fwhm"), name="fwhm")
+        except (TypeError, ValueError) as exc:
+            raise PBasexArtifactFormatError(f"invalid fwhm in metadata: {exc}") from exc
+
         # --- Validate digest manifest ---
         stored_digests_raw = metadata.get("digests", {})
         if not isinstance(stored_digests_raw, dict) or len(stored_digests_raw) == 0:
@@ -425,7 +433,7 @@ class PBasex:
             geometry=geometry,
             legendre_orders=orders,
             radial_centers=centers,
-            fwhm=metadata["fwhm"],
+            fwhm=_fwhm,
             sampling=sampling,
             dtype=resolved_dtype,
             grid=grid,

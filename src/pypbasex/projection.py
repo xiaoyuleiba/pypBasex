@@ -20,6 +20,10 @@ from pypbasex._validation import (
 
 _GAUSSIAN_EXPONENT = 4.0 * np.log(2.0)
 
+# Bounded chunk size for the multi-center kernel limits peak temporary-array
+# memory regardless of the total number of centers.
+_CENTER_CHUNK_SIZE = 64
+
 
 def project_basis_point(
     detector_radius: Real,
@@ -51,12 +55,37 @@ def project_basis_point(
     step = _positive_real(projection_step, name="projection_step")
     cutoff = _positive_real(projection_cutoff, name="projection_cutoff")
 
+    return _project_basis_point_kernel(
+        radius_prime=radius_prime,
+        cosine_prime=cosine_prime,
+        center=center,
+        legendre_order=legendre_order,
+        width=width,
+        step=step,
+        cutoff=cutoff,
+        resolved_dtype=resolved_dtype,
+    )
+
+
+def _project_basis_point_kernel(
+    *,
+    radius_prime: float,
+    cosine_prime: float,
+    center: float,
+    legendre_order: int,
+    width: float,
+    step: float,
+    cutoff: float,
+    resolved_dtype: np.dtype[np.float32] | np.dtype[np.float64],
+) -> float:
+    """Internal kernel with pre-validated scalar inputs."""
     cutoff_radius = center + width * np.sqrt(cutoff / _GAUSSIAN_EXPONENT)
     if radius_prime >= cutoff_radius:
         return 0.0
     maximum_u = np.sqrt(cutoff_radius**2 - radius_prime**2)
     if maximum_u == 0.0:
         return 0.0
+
     line_of_sight = np.arange(
         0.0,
         maximum_u,
@@ -67,6 +96,7 @@ def project_basis_point(
         line_of_sight,
         resolved_dtype.type(maximum_u),
     )
+
     radius = np.hypot(resolved_dtype.type(radius_prime), line_of_sight)
     cosine = np.zeros_like(radius)
     np.divide(
@@ -79,12 +109,134 @@ def project_basis_point(
         -resolved_dtype.type(_GAUSSIAN_EXPONENT)
         * ((radius - resolved_dtype.type(center)) / resolved_dtype.type(width)) ** 2
     )
+    angular = eval_legendre(legendre_order, cosine).astype(resolved_dtype, copy=False)
+    return float(
+        resolved_dtype.type(2.0) * np.trapezoid(gaussian * angular, x=line_of_sight)
+    )
+
+
+def _project_point_centers_kernel(
+    *,
+    radius_prime: float,
+    cosine_prime: float,
+    centers: NDArray[np.floating],
+    legendre_order: int,
+    width: float,
+    step: float,
+    cutoff: float,
+    resolved_dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    out: NDArray[np.floating],
+    out_offset: int,
+) -> None:
+    """Compute projections for one detector point × multiple centers.
+
+    Populates ``out[out_offset : out_offset + len(centers)]`` in-place.
+
+    The caller is responsible for bounding *centers* to at most
+    ``_CENTER_CHUNK_SIZE`` elements.  All inputs are pre-validated
+    scalars or arrays of matching *resolved_dtype*.
+    """
+    n = len(centers)
+    if n == 0:
+        return
+
+    out_slice = out[out_offset : out_offset + n]
+    out_slice.fill(0.0)
+
+    # Blocks historically cast coordinates to the output dtype before each
+    # scalar projection, then performed the cutoff calculation in float64.
+    center_float64 = centers.astype(np.float64, copy=False)
+    cutoff_radii = center_float64 + width * np.sqrt(cutoff / _GAUSSIAN_EXPONENT)
+    active = radius_prime < cutoff_radii
+    if not np.any(active):
+        return
+
+    active_indices = np.flatnonzero(active)
+    active_centers = centers[active_indices]
+    endpoints = np.sqrt(cutoff_radii[active] ** 2 - radius_prime**2)
+
+    # Every fixed-step grid is a prefix of the grid with the largest endpoint.
+    # Evaluate its radius and Legendre factor once, then vectorize the Gaussian
+    # across all centers in this bounded chunk.
+    maximum_endpoint = float(np.max(endpoints))
+    line_of_sight = np.arange(
+        0.0,
+        maximum_endpoint,
+        step,
+        dtype=resolved_dtype,
+    )
+    counts = np.ceil(endpoints / step).astype(np.intp)
+    if line_of_sight.size == 0:
+        return
+    counts = np.minimum(counts, line_of_sight.size)
+
+    radius = np.hypot(resolved_dtype.type(radius_prime), line_of_sight)
+    cosine = np.zeros_like(radius)
+    np.divide(
+        resolved_dtype.type(radius_prime * cosine_prime),
+        radius,
+        out=cosine,
+        where=radius > 0.0,
+    )
     angular = eval_legendre(legendre_order, cosine).astype(
         resolved_dtype,
         copy=False,
     )
-    return float(
-        resolved_dtype.type(2.0) * np.trapezoid(gaussian * angular, x=line_of_sight)
+    gaussian = np.exp(
+        -resolved_dtype.type(_GAUSSIAN_EXPONENT)
+        * (
+            (radius[np.newaxis, :] - active_centers[:, np.newaxis])
+            / resolved_dtype.type(width)
+        )
+        ** 2
+    )
+    integrand = gaussian * angular[np.newaxis, :]
+
+    # Integrate each regular-grid prefix without a Python loop.
+    regular_integral = np.zeros(active_indices.size, dtype=resolved_dtype)
+    if line_of_sight.size > 1:
+        intervals = (
+            resolved_dtype.type(0.5)
+            * (integrand[:, :-1] + integrand[:, 1:])
+            * np.diff(line_of_sight)[np.newaxis, :]
+        )
+        interval_indices = np.arange(line_of_sight.size - 1)
+        interval_mask = interval_indices[np.newaxis, :] < (counts[:, np.newaxis] - 1)
+        regular_integral = np.sum(
+            intervals,
+            axis=1,
+            where=interval_mask,
+            initial=resolved_dtype.type(0.0),
+        )
+
+    # Append each center's exact endpoint and add its final partial interval.
+    endpoint_x = endpoints.astype(resolved_dtype, copy=False)
+    endpoint_radius = np.hypot(resolved_dtype.type(radius_prime), endpoint_x)
+    endpoint_cosine = np.zeros_like(endpoint_radius)
+    np.divide(
+        resolved_dtype.type(radius_prime * cosine_prime),
+        endpoint_radius,
+        out=endpoint_cosine,
+        where=endpoint_radius > 0.0,
+    )
+    endpoint_angular = eval_legendre(legendre_order, endpoint_cosine).astype(
+        resolved_dtype,
+        copy=False,
+    )
+    endpoint_gaussian = np.exp(
+        -resolved_dtype.type(_GAUSSIAN_EXPONENT)
+        * ((endpoint_radius - active_centers) / resolved_dtype.type(width)) ** 2
+    )
+    last_indices = counts - 1
+    last_x = line_of_sight[last_indices]
+    last_integrand = integrand[np.arange(active_indices.size), last_indices]
+    final_integral = (
+        resolved_dtype.type(0.5)
+        * (last_integrand + endpoint_gaussian * endpoint_angular)
+        * (endpoint_x - last_x)
+    )
+    out_slice[active_indices] = resolved_dtype.type(2.0) * (
+        regular_integral + final_integral
     )
 
 
@@ -100,7 +252,16 @@ def project_polar_block(
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
     """Return a projection block shaped `(n_theta, n_radius, n_centers)`."""
+    # --- Validate fixed parameters once ---
     resolved_dtype = _floating_dtype(dtype)
+    if type(legendre_order) is not int:
+        raise TypeError("legendre_order must be a built-in integer")
+    if legendre_order < 0:
+        raise ValueError("legendre_order must be nonnegative")
+    width = _positive_real(fwhm, name="fwhm")
+    step = _positive_real(projection_step, name="projection_step")
+    cutoff = _positive_real(projection_cutoff, name="projection_cutoff")
+
     radius_values = np.asarray(radii, dtype=resolved_dtype)
     cosine_values = np.asarray(detector_cosine, dtype=resolved_dtype)
     center_values = np.asarray(centers, dtype=resolved_dtype)
@@ -118,22 +279,30 @@ def project_polar_block(
     if np.any(np.abs(cosine_values) > 1.0):
         raise ValueError("detector_cosine values must lie from -1 through 1")
 
-    block = np.empty(
-        (cosine_values.size, radius_values.size, center_values.size),
-        dtype=resolved_dtype,
-    )
-    for angular_index, cosine in enumerate(cosine_values):
-        for radial_index, radius in enumerate(radius_values):
-            for center_index, center in enumerate(center_values):
-                block[angular_index, radial_index, center_index] = project_basis_point(
-                    float(radius),
-                    float(cosine),
-                    float(center),
-                    legendre_order,
-                    fwhm=fwhm,
-                    projection_step=projection_step,
-                    projection_cutoff=projection_cutoff,
-                    dtype=resolved_dtype,
+    n_angular = cosine_values.size
+    n_radial = radius_values.size
+    n_centers = center_values.size
+    block = np.empty((n_angular, n_radial, n_centers), dtype=resolved_dtype)
+
+    for angular_index in range(n_angular):
+        cosine = cosine_values[angular_index]
+        for radial_index in range(n_radial):
+            radius = radius_values[radial_index]
+            # Process centers in bounded chunks
+            for chunk_start in range(0, n_centers, _CENTER_CHUNK_SIZE):
+                chunk_end = min(chunk_start + _CENTER_CHUNK_SIZE, n_centers)
+                chunk_slice = center_values[chunk_start:chunk_end]
+                _project_point_centers_kernel(
+                    radius_prime=float(radius),
+                    cosine_prime=float(cosine),
+                    centers=chunk_slice,
+                    legendre_order=legendre_order,
+                    width=width,
+                    step=step,
+                    cutoff=cutoff,
+                    resolved_dtype=resolved_dtype,
+                    out=block[angular_index, radial_index],
+                    out_offset=chunk_start,
                 )
     return block
 
@@ -150,7 +319,16 @@ def project_cartesian_block(
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
     """Return a projection block shaped `(n_points, n_centers)`."""
+    # --- Validate fixed parameters once ---
     resolved_dtype = _floating_dtype(dtype)
+    if type(legendre_order) is not int:
+        raise TypeError("legendre_order must be a built-in integer")
+    if legendre_order < 0:
+        raise ValueError("legendre_order must be nonnegative")
+    width = _positive_real(fwhm, name="fwhm")
+    step = _positive_real(projection_step, name="projection_step")
+    cutoff = _positive_real(projection_cutoff, name="projection_cutoff")
+
     radius_values = np.asarray(radii, dtype=resolved_dtype)
     cosine_values = np.asarray(detector_cosine, dtype=resolved_dtype)
     center_values = np.asarray(centers, dtype=resolved_dtype)
@@ -170,22 +348,27 @@ def project_cartesian_block(
     if np.any(np.abs(cosine_values) > 1.0):
         raise ValueError("detector_cosine values must lie from -1 through 1")
 
-    block = np.empty(
-        (radius_values.size, center_values.size),
-        dtype=resolved_dtype,
-    )
-    for point_index, (radius, cosine) in enumerate(
-        zip(radius_values, cosine_values, strict=True)
-    ):
-        for center_index, center in enumerate(center_values):
-            block[point_index, center_index] = project_basis_point(
-                float(radius),
-                float(cosine),
-                float(center),
-                legendre_order,
-                fwhm=fwhm,
-                projection_step=projection_step,
-                projection_cutoff=projection_cutoff,
-                dtype=resolved_dtype,
+    n_points = radius_values.size
+    n_centers = center_values.size
+    block = np.empty((n_points, n_centers), dtype=resolved_dtype)
+
+    for point_index in range(n_points):
+        radius = radius_values[point_index]
+        cosine = cosine_values[point_index]
+        # Process centers in bounded chunks
+        for chunk_start in range(0, n_centers, _CENTER_CHUNK_SIZE):
+            chunk_end = min(chunk_start + _CENTER_CHUNK_SIZE, n_centers)
+            chunk_slice = center_values[chunk_start:chunk_end]
+            _project_point_centers_kernel(
+                radius_prime=float(radius),
+                cosine_prime=float(cosine),
+                centers=chunk_slice,
+                legendre_order=legendre_order,
+                width=width,
+                step=step,
+                cutoff=cutoff,
+                resolved_dtype=resolved_dtype,
+                out=block[point_index],
+                out_offset=chunk_start,
             )
     return block

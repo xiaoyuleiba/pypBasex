@@ -335,6 +335,28 @@ class TestPBasexBasisFactorize:
         model = basis.factorize(radial_center_range=(2.0, 4.0))
         np.testing.assert_array_equal(model.radial_centers, [2.0, 4.0])
 
+    def test_factorize_interval_accepts_numpy_real_types(self) -> None:
+        """Closed intervals must accept np.float32, np.float64, np.int64 etc."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=4,
+            n_theta=6,
+            radial_step=2,
+        )
+        basis.prepare()
+        # radial_center_range with numpy scalars
+        model = basis.factorize(
+            radial_center_range=(np.float32(2.0), np.float64(4.0)),
+        )
+        np.testing.assert_array_equal(model.radial_centers, [2.0, 4.0])
+        # fit_radius with numpy scalar
+        model2 = basis.factorize(
+            fit_radius=(np.int64(1), np.float32(3.0)),
+        )
+        n_theta = 6
+        assert model2.factors.u.shape[0] == n_theta * 3
+
     def test_factorize_fit_radius(self) -> None:
         """Fit radius interval selects correct solver rows."""
         basis = PBasexBasis(
@@ -470,6 +492,22 @@ class TestPBasexBasisFactorize:
         with pytest.raises(error, match=match):
             basis.factorize(fit_radius=interval)  # type: ignore[arg-type]
 
+    def test_underdetermined_narrow_fit_radius_via_factorize(self) -> None:
+        """Narrow fit_radius producing underdetermined system must work."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 1],
+            rmax=4,
+            n_theta=4,
+            radial_step=2,
+        )
+        basis.prepare()
+        # fit_radius (1.0, 1.0) selects radius=1 only → 4 theta rows
+        # centers: [0, 2, 4] × 2 orders = 6 columns > 4 rows → underdetermined
+        model = basis.factorize(fit_radius=(1.0, 1.0))
+        result = model.transform(np.ones((10, 10)))
+        assert result.coefficients.shape[0] == 2
+
     def test_cartesian_fit_radius_model_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Model with fit_radius must work after save/load."""
         basis = PBasexBasis(
@@ -552,6 +590,80 @@ class TestPBasexBasisPersistence:
         )
 
         with pytest.raises(PBasexArtifactFormatError, match="legendre_orders"):
+            PBasexBasis.load(artifact)
+
+    def test_load_rejects_invalid_sampling_before_manifest(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Basis load must validate sampling before deriving file manifests."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        artifact = tmp_path / "basis"
+        basis.save(artifact)
+
+        metadata_path = artifact / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["sampling"] = "spherical"
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(PBasexArtifactFormatError, match="sampling"):
+            PBasexBasis.load(artifact)
+
+    def test_load_rejects_nan_fwhm(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Basis load must reject NaN fwhm via the non-finite JSON constant check."""
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        artifact = tmp_path / "basis"
+        basis.save(artifact)
+
+        metadata_path = artifact / "metadata.json"
+        # Write the raw non-standard JSON token so the JSON layer accepts it
+        # but the non-finite-constant check rejects it.
+        metadata_path.write_text(
+            '{\n  "fwhm": NaN\n}\n',
+            encoding="utf-8",
+        )
+
+        with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+            PBasexBasis.load(artifact)
+
+    def test_load_rejects_nonpositive_fwhm(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Basis load must reject finite-but-nonpositive fwhm (field-level check)."""
+        import json
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        artifact = tmp_path / "basis"
+        basis.save(artifact)
+
+        metadata_path = artifact / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["fwhm"] = -1.0
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(PBasexArtifactFormatError, match="fwhm"):
             PBasexBasis.load(artifact)
 
     def test_save_and_load_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -1062,6 +1174,30 @@ class TestPBasexBasisPersistence:
         with pytest.raises(FileExistsError, match="already exists"):
             basis.save(str(target))
 
+    def test_atomic_publish_rejects_empty_directory_target(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """An empty directory at target must trigger FileExistsError, no clobber."""
+        target = tmp_path / "empty_dir_target"
+        os.mkdir(str(target))
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(FileExistsError, match="already exists"):
+            basis.save(str(target))
+
+    def test_atomic_publish_rejects_existing_file_target(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """An existing regular file at target must trigger FileExistsError."""
+        target = tmp_path / "file_target"
+        target.write_text("existing file")
+
+        basis = PBasexBasis(
+            (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
+        )
+        basis.prepare()
+        with pytest.raises(FileExistsError, match="already exists"):
+            basis.save(str(target))
+
     def test_basis_load_rejects_dotdot_normalized_path(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Paths like a/../b must be rejected even though they normalize to 'b'."""
         import json
@@ -1215,6 +1351,37 @@ class TestPBasexBasisPersistence:
             loaded._load_order(0)
 
     # ── Item F: loaded basis save preserves lazy state ──────────────────────
+
+    def test_disk_loaded_save_rewrites_from_memory_not_source(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Save from disk-loaded basis writes from in-memory arrays, not source files."""
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        source = tmp_path / "source"
+        basis.save(source)
+
+        loaded = PBasexBasis.load(source)
+        # Corrupt the source radial_centers.npy on disk
+        centers_path = source / "radial_centers.npy"
+        corrupted = np.array([999.0, 888.0], dtype=np.float64)
+        np.save(str(centers_path), corrupted, allow_pickle=False)
+        # Also corrupt a grid file
+        radii_path = source / "sampling_grid" / "radii.npy"
+        orig_radii = np.load(str(radii_path), allow_pickle=False)
+        np.save(str(radii_path), np.zeros_like(orig_radii), allow_pickle=False)
+
+        # Save should work by writing from in-memory validated data
+        target2 = tmp_path / "republished"
+        loaded.save(target2)
+
+        # The republished artifact must be loadable
+        reloaded = PBasexBasis.load(target2)
+        assert reloaded._state is _BasisState.READY
+        np.testing.assert_array_equal(reloaded.radial_centers, basis.radial_centers)
 
     def test_loaded_basis_save_preserves_lazy_state(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Re-saving a disk-loaded basis must not eagerly populate _projected."""
@@ -1828,3 +1995,65 @@ class TestJoblibParallel:
         assert basis._state is _BasisState.READY
         # Verify both orders were generated
         assert set(basis._projected.keys()) == {0, 2}
+
+    def test_effective_n_jobs_positive(self) -> None:
+        """n_jobs=3 gives 3 workers (delegates to joblib)."""
+        from pypbasex.basis_model import _effective_n_jobs
+
+        assert _effective_n_jobs(3) == 3
+
+    def test_effective_n_jobs_one_no_import(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """n_jobs=1 returns 1 without importing joblib."""
+        # Prevent any accidental joblib import
+        import builtins
+
+        original_import = builtins.__import__
+        blocked = False
+
+        def _guard(name, *args, **kwargs):  # type: ignore[no-untyped-def]
+            nonlocal blocked
+            if name == "joblib":
+                blocked = True
+                raise ImportError("joblib must not be imported for n_jobs=1")
+            return original_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", _guard)
+        from pypbasex.basis_model import _effective_n_jobs
+
+        result = _effective_n_jobs(1)
+        assert result == 1
+        assert not blocked, "joblib was imported for n_jobs=1"
+
+    def test_negative_n_jobs_chunking(self, monkeypatch) -> None:
+        """When effective_n_jobs returns 8 workers, chunking produces 8 tasks."""
+        from pypbasex.basis_model import _build_parallel_tasks
+
+        # Monkeypatch joblib.effective_n_jobs to return a fixed value
+        monkeypatch.setattr("joblib.effective_n_jobs", lambda n: 8 if n == -1 else n)
+        tasks = _build_parallel_tasks([0], n_centers=100, n_jobs=-1)
+        # With 8 effective workers, we get 8 tasks for one order
+        assert len(tasks) == 8, (
+            f"expected 8 tasks for 8 effective workers, got {len(tasks)}"
+        )
+        # All centers still covered exactly once
+        seen: set[int] = set()
+        for _, start, stop in tasks:
+            for i in range(start, stop):
+                assert i not in seen, f"center {i} covered more than once"
+                seen.add(i)
+        assert seen == set(range(100)), (
+            f"not all centers covered: {sorted(set(range(100)) - seen)}"
+        )
+
+    def test_chunking_depends_on_effective_workers(self, monkeypatch) -> None:
+        """More effective workers → more (smaller) chunks."""
+        from pypbasex.basis_model import _build_parallel_tasks
+
+        monkeypatch.setattr("joblib.effective_n_jobs", lambda n: 2 if n else 1)
+        tasks_2 = _build_parallel_tasks([0], n_centers=100, n_jobs=-1)
+        monkeypatch.setattr("joblib.effective_n_jobs", lambda n: 8 if n else 1)
+        tasks_8 = _build_parallel_tasks([0], n_centers=100, n_jobs=-1)
+        assert len(tasks_8) > len(tasks_2), (
+            f"8 workers ({len(tasks_8)} tasks) should produce more tasks "
+            f"than 2 workers ({len(tasks_2)} tasks)"
+        )

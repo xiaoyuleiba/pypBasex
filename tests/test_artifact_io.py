@@ -3,8 +3,49 @@
 import numpy as np
 import pytest
 
-from pypbasex._artifact_io import strict_load_npy
+from pypbasex._artifact_io import load_metadata_json, strict_load_npy
 from pypbasex.errors import PBasexArtifactFormatError
+
+
+def test_load_metadata_json_rejects_nan(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """JSON with NaN must raise PBasexArtifactFormatError."""
+    meta_path = tmp_path / "metadata.json"
+    meta_path.write_text('{"fwhm": NaN}\n', encoding="utf-8")
+    with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+        load_metadata_json(meta_path)
+
+
+def test_load_metadata_json_rejects_infinity(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """JSON with Infinity must raise PBasexArtifactFormatError."""
+    meta_path = tmp_path / "metadata.json"
+    meta_path.write_text('{"fwhm": Infinity}\n', encoding="utf-8")
+    with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+        load_metadata_json(meta_path)
+
+
+def test_load_metadata_json_rejects_negative_infinity(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """JSON with -Infinity must raise PBasexArtifactFormatError."""
+    meta_path = tmp_path / "metadata.json"
+    meta_path.write_text('{"fwhm": -Infinity}\n', encoding="utf-8")
+    with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+        load_metadata_json(meta_path)
+
+
+def test_load_metadata_json_accepts_valid_numbers(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Valid finite JSON numbers must parse correctly."""
+    meta_path = tmp_path / "metadata.json"
+    meta_path.write_text('{"fwhm": 2.0, "count": 3}\n', encoding="utf-8")
+    result = load_metadata_json(meta_path)
+    assert result["fwhm"] == 2.0
+    assert result["count"] == 3
+
+
+def test_load_metadata_json_wraps_invalid_utf8(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Invalid UTF-8 is an artifact format error, not a decoder leak."""
+    meta_path = tmp_path / "metadata.json"
+    meta_path.write_bytes(b'{"fwhm": "\xff"}\n')
+    with pytest.raises(PBasexArtifactFormatError, match="malformed metadata JSON"):
+        load_metadata_json(meta_path)
 
 
 def test_strict_load_npz_rejects_hidden_object_member(tmp_path) -> None:  # type: ignore[no-untyped-def]

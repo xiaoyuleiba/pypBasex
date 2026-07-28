@@ -344,6 +344,44 @@ class TestPBasexPersistence:
         with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
             PBasex.load(target)
 
+    def test_model_load_rejects_nan_fwhm(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model load must reject NaN fwhm via the non-finite JSON constant check."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "nan_fwhm_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["fwhm"] = float("nan")
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_nonpositive_fwhm(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model load must reject finite-but-nonpositive fwhm (field-level check)."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_fwhm_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["fwhm"] = -1.0
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="fwhm"):
+            PBasex.load(target)
+
     def test_model_load_rejects_invalid_sampling_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Metadata with invalid sampling value must be rejected."""
         import json

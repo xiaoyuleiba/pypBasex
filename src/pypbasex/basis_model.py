@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 import os
+import shutil
 import threading
 from concurrent.futures import Future
 from numbers import Real
@@ -28,6 +29,9 @@ from pypbasex._artifact_io import (
     write_cartesian_grid_files,
     write_metadata_json,
     write_polar_grid_files,
+)
+from pypbasex._validation import (
+    finite_real as _finite_real,
 )
 from pypbasex._validation import (
     floating_dtype as _floating_dtype,
@@ -157,8 +161,6 @@ def _write_basis_artifact_from_disk(
     Copies each required projected order file from the source artifact,
     validates shape/dtype/finiteness after load, then writes metadata.
     """
-    import shutil
-
     from pypbasex import __version__
     from pypbasex._artifact_io import (
         _build_arrays_entry,
@@ -173,26 +175,17 @@ def _write_basis_artifact_from_disk(
     digests: dict[str, str] = {}
     arrays: dict[str, object] = {}
 
-    # Copy radial_centers.npy
-    shutil.copy2(
-        os.path.join(loaded_from, "radial_centers.npy"),
-        str(target_dir / "radial_centers.npy"),
-    )
-    digests["radial_centers.npy"] = sha256_hex(target_dir / "radial_centers.npy")
+    # Write radial_centers.npy from in-memory validated array
+    centers_path = target_dir / "radial_centers.npy"
+    np.save(str(centers_path), basis.radial_centers, allow_pickle=False)
+    digests["radial_centers.npy"] = sha256_hex(centers_path)
     arrays["radial_centers.npy"] = _build_arrays_entry("vector", basis.radial_centers)
 
-    # Copy sampling_grid/
+    # Write sampling_grid/ from in-memory validated arrays
     grid_dir = target_dir / "sampling_grid"
     grid_dir.mkdir()
-    src_grid_dir = Path(loaded_from) / "sampling_grid"
-    for fname in os.listdir(str(src_grid_dir)):
-        fpath = src_grid_dir / fname
-        if fpath.is_file():
-            shutil.copy2(str(fpath), str(grid_dir / fname))
-            rel = f"sampling_grid/{fname}"
-            digests[rel] = sha256_hex(grid_dir / fname)
-    # Build arrays entries for grid files
     if isinstance(grid, PolarSamplingGrid):
+        write_polar_grid_files(grid_dir, grid, digests)
         for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
             rel = f"sampling_grid/{name}.npy"
             arrays[rel] = _build_arrays_entry(
@@ -200,6 +193,7 @@ def _write_basis_artifact_from_disk(
                 getattr(grid, name),
             )
     else:
+        write_cartesian_grid_files(grid_dir, grid, digests)
         for name in (
             "rows",
             "columns",
@@ -266,6 +260,19 @@ def _write_basis_artifact_from_disk(
     write_metadata_json(target_dir / "metadata.json", metadata)
 
 
+def _effective_n_jobs(n_jobs: int) -> int:
+    """Return the effective number of workers using ``joblib.effective_n_jobs``.
+
+    The serial path returns directly without importing joblib. Negative values
+    follow joblib semantics.
+    """
+    if n_jobs == 1:
+        return 1
+    from joblib import effective_n_jobs
+
+    return effective_n_jobs(n_jobs)
+
+
 def _build_parallel_tasks(
     legendre_orders: NDArray[np.integer],
     n_centers: int,
@@ -276,7 +283,7 @@ def _build_parallel_tasks(
     All center indices [0, n_centers) are covered exactly once per order.
     Tasks are sorted canonically.
     """
-    n_workers = abs(n_jobs)
+    n_workers = _effective_n_jobs(n_jobs)
     tasks: list[tuple[int, int, int]] = []
     for order in legendre_orders:
         order_int = int(order)
@@ -779,12 +786,8 @@ class PBasexBasis:
             if not isinstance(value, tuple) or len(value) != 2:
                 raise TypeError(f"{name} must be a 2-tuple of real numbers")
             a, b = value
-            for v in (a, b):
-                if isinstance(v, bool) or not isinstance(v, (int, float)):
-                    raise TypeError(f"{name} values must be real numbers")
-                if not np.isfinite(v):
-                    raise ValueError(f"{name} values must be finite")
-            a_f, b_f = float(a), float(b)
+            a_f = _finite_real(a, name=f"{name}[0]")
+            b_f = _finite_real(b, name=f"{name}[1]")
             if a_f < 0 or b_f < 0:
                 raise ValueError(f"{name} values must be nonnegative")
             if a_f > b_f:
@@ -1001,6 +1004,19 @@ class PBasexBasis:
             schema_version=cls._SCHEMA_VERSION,
         )
 
+        # --- Validate sampling before deriving file manifests ---
+        _sampling = metadata.get("sampling")
+        if _sampling not in ("polar", "cartesian"):
+            raise PBasexArtifactFormatError(
+                f"invalid sampling {_sampling!r}, expected 'polar' or 'cartesian'"
+            )
+
+        # --- Validate fwhm before constructing object ---
+        try:
+            _fwhm = _positive_real(metadata.get("fwhm"), name="fwhm")
+        except (TypeError, ValueError) as exc:
+            raise PBasexArtifactFormatError(f"invalid fwhm in metadata: {exc}") from exc
+
         # --- Validate digest manifest ---
         stored_digests_raw = metadata.get("digests", {})
         if not isinstance(stored_digests_raw, dict) or len(stored_digests_raw) == 0:
@@ -1015,7 +1031,7 @@ class PBasexBasis:
 
         validate_digest_manifest(
             stored_digests_raw,
-            basis_required_files(metadata["sampling"], metadata["legendre_orders"]),
+            basis_required_files(_sampling, metadata["legendre_orders"]),
         )
         # Now verify content
         verify_digests(source, stored_digests_raw)
@@ -1025,9 +1041,7 @@ class PBasexBasis:
         if not isinstance(arrays_meta, dict):
             raise PBasexArtifactFormatError("metadata must contain an 'arrays' object")
         # Require exact match with required file set
-        required_files = basis_required_files(
-            metadata["sampling"], metadata["legendre_orders"]
-        )
+        required_files = basis_required_files(_sampling, metadata["legendre_orders"])
         actual_array_keys = set(arrays_meta.keys())
         if actual_array_keys != required_files:
             missing = required_files - actual_array_keys
@@ -1093,9 +1107,9 @@ class PBasexBasis:
         object.__setattr__(instance, "geometry", geometry)
         object.__setattr__(instance, "legendre_orders", orders)
         object.__setattr__(instance, "radial_centers", centers)
-        object.__setattr__(instance, "sampling", metadata["sampling"])
+        object.__setattr__(instance, "sampling", _sampling)
         object.__setattr__(instance, "dtype", resolved_dtype)
-        object.__setattr__(instance, "fwhm", metadata["fwhm"])
+        object.__setattr__(instance, "fwhm", _fwhm)
         object.__setattr__(instance, "radial_step", metadata["radial_step"])
         object.__setattr__(instance, "n_theta", metadata.get("n_theta", 180))
         object.__setattr__(instance, "projection_step", metadata["projection_step"])
@@ -1103,7 +1117,7 @@ class PBasexBasis:
         object.__setattr__(instance, "n_jobs", metadata.get("n_jobs", 1))
         object.__setattr__(instance, "_state", _BasisState.READY)
         # --- Load grid from disk using strict loaders ---
-        sampling = metadata["sampling"]
+        sampling = _sampling
         grid_dir = source / "sampling_grid"
         rmax = instance.geometry.rmax
         if sampling == "polar":

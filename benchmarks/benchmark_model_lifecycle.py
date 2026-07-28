@@ -18,6 +18,7 @@ import multiprocessing
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -82,6 +83,38 @@ def _rss_mb() -> float:
     if sys.platform == "darwin":
         return raw / (1024.0 * 1024.0)
     return raw / 1024.0
+
+
+def _measure_load_rss_subprocess(load_target: str) -> float:
+    """Measure peak RSS (MiB) of ``PBasex.load`` in a clean subprocess.
+
+    Uses a separate Python process so *ru_maxrss* is not contaminated by
+    previous load runs.  ``run_case`` executes inside a ``multiprocessing``
+    worker (daemon), so we must use ``subprocess`` rather than another
+    ``multiprocessing.Pool``.
+    """
+    code = (
+        "import resource, sys; "
+        "from pypbasex import PBasex; "
+        "PBasex.load(sys.argv[1]); "
+        "rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; "
+        f"divisor = {1024.0 * 1024.0!r} if sys.platform == 'darwin' else 1024.0; "
+        "print(rss / divisor)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, load_target],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"subprocess load failed: {result.stderr.strip()}")
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        raise RuntimeError(
+            f"could not parse RSS from subprocess output: {result.stdout!r}"
+        )
 
 
 def _blas_info() -> dict[str, str]:
@@ -277,8 +310,12 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         # --- 5. Model details ---
         model = basis.factorize()
+        # Numerical rank threshold consistent with solver.py
+        eps = np.finfo(model.factors.s.dtype).eps
+        numerical_rcond = eps * max(model.factors.u.shape[0], model.factors.vh.shape[1])
+        num_rank = int(np.sum(model.factors.s > numerical_rcond * model.factors.s[0]))
         results["model"] = {
-            "rank": int((model.factors.s > 0).sum()),
+            "rank": num_rank,
             "singular_value_range": (
                 float(model.factors.s[0]),
                 float(model.factors.s[-1]),
@@ -315,7 +352,7 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
             model.save(size_target, compression=comp)
             results[f"model_{comp}_total_size_bytes"] = _dir_size(size_target)
 
-            # Warm-load timing
+            # Load timing + peak RSS
             load_target = _unique_target(f"model_{comp}_load")
             model.save(load_target, compression=comp)
 
@@ -324,6 +361,12 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
             results[f"model_load_{comp}"] = _timed(
                 _do_model_load, warmup=2, repeats=repeats
+            )
+
+            # Measure peak RSS in an isolated subprocess so each
+            # compression's measurement is independent.
+            results[f"model_load_{comp}_peak_rss_mb"] = _measure_load_rss_subprocess(
+                load_target
             )
 
         # --- 7. Transform ---
@@ -376,11 +419,38 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         mc = float(
             t_c.get("median_s", float("inf")) if isinstance(t_c, dict) else float("inf")
         )
+        rss_u = float(results.get("model_load_uncompressed_peak_rss_mb", 0))
+        rss_c = float(results.get("model_load_compressed_peak_rss_mb", 0))
+
+        # Release conditions
+        # 1. size: compressed <= 75% of uncompressed
+        size_ok = sz_c <= 0.75 * sz_u if sz_u > 0 else False
+        # 2. load time: compressed <= min(1.25×uncompressed, uncompressed+5s)
+        max_allowed = (
+            min(1.25 * mu, mu + 5.0) if mu > 0 and mu != float("inf") else None
+        )
+        load_time_ok = mc <= max_allowed if max_allowed is not None else None
+        # 3. peak RSS: compressed <= 1.25×uncompressed
+        rss_ok = rss_c <= 1.25 * rss_u if rss_u > 0 else False
+
+        release_ok = size_ok and load_time_ok is True and rss_ok
+
         release_eval = {
             "size_ratio": sz_c / sz_u if sz_u > 0 else None,
             "load_time_ratio": mc / mu if mu > 0 else None,
-            "compressed_smaller": sz_c <= 0.75 * sz_u if sz_u > 0 else False,
-            "smoke_note": "smoke results are non-authoritative; canonical benchmark required",
+            "compressed_smaller": size_ok,
+            "compressed_load_median": mc if mc != float("inf") else None,
+            "uncompressed_load_median": mu if mu != float("inf") else None,
+            "compressed_load_peak_rss_mb": rss_c,
+            "uncompressed_load_peak_rss_mb": rss_u,
+            "rss_ratio": rss_c / rss_u if rss_u > 0 else None,
+            "size_ok": size_ok,
+            "load_time_ok": load_time_ok,
+            "rss_ok": rss_ok,
+            "release_ok": release_ok,
+            "smoke_note": (
+                "smoke results are non-authoritative; canonical benchmark required"
+            ),
         }
         results["release_rule_eval"] = release_eval
 

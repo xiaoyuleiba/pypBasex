@@ -249,10 +249,13 @@ def test_save_atomic_observer_never_sees_empty_target(
 ) -> None:
     """Observers never see an empty or partial target during save.
 
-    Monkeypatches os.rename to verify that when the rename fires, the temp
-    source directory is fully populated and the destination does not exist.
+    Monkeypatches ``_rename_noreplace`` to verify that when the atomic
+    rename fires, the temp source directory is fully populated and the
+    destination does not exist.
     """
     import os as os_module
+
+    from pypbasex._artifact_io import _rename_noreplace as _original_rename
 
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
     basis.prepare()
@@ -260,7 +263,6 @@ def test_save_atomic_observer_never_sees_empty_target(
     # ----- Basis atomic save check -----
     target = str(tmp_path / "basis_atomic")
     rename_called = False
-    original_rename = os_module.rename
 
     def assert_rename(src: str, dst: str) -> None:
         nonlocal rename_called
@@ -277,9 +279,9 @@ def test_save_atomic_observer_never_sees_empty_target(
         assert os_module.path.isdir(os_module.path.join(src, "projected")), (
             "source missing projected"
         )
-        original_rename(src, dst)
+        _original_rename(src, dst)
 
-    monkeypatch.setattr(os_module, "rename", assert_rename)
+    monkeypatch.setattr("pypbasex._artifact_io._rename_noreplace", assert_rename)
     assert not os_module.path.exists(target)
     basis.save(target)
     assert rename_called
@@ -306,9 +308,9 @@ def test_save_atomic_observer_never_sees_empty_target(
             assert os_module.path.isfile(os_module.path.join(src, fname)), (
                 f"source missing {fname}"
             )
-        original_rename(src, dst)
+        _original_rename(src, dst)
 
-    monkeypatch.setattr(os_module, "rename", assert_model_rename)
+    monkeypatch.setattr("pypbasex._artifact_io._rename_noreplace", assert_model_rename)
     assert not os_module.path.exists(model_target)
     model.save(model_target)
     assert rename_called
@@ -324,6 +326,8 @@ def test_two_basis_instances_save_to_same_target_one_wins(
     both rename calls until both temp directories are fully written."""
     import os as os_module
 
+    from pypbasex._artifact_io import _rename_noreplace as _original_rename
+
     target = str(tmp_path / "shared_basis")
     basis_a = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
     basis_b = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
@@ -331,14 +335,13 @@ def test_two_basis_instances_save_to_same_target_one_wins(
     basis_b.prepare()
 
     rename_barrier = threading.Barrier(2)
-    original_rename = os_module.rename
 
     def coordinated_rename(src: str, dst: str) -> None:
         # Both threads rendezvous before any rename executes.
         rename_barrier.wait()
-        original_rename(src, dst)
+        _original_rename(src, dst)
 
-    monkeypatch.setattr(os_module, "rename", coordinated_rename)
+    monkeypatch.setattr("pypbasex._artifact_io._rename_noreplace", coordinated_rename)
 
     successes = 0
     file_errors = 0
@@ -374,6 +377,8 @@ def test_two_model_instances_save_to_same_target_one_wins(
     succeeds, the other receives FileExistsError."""
     import os as os_module
 
+    from pypbasex._artifact_io import _rename_noreplace as _original_rename
+
     target = str(tmp_path / "shared_model")
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
     basis.prepare()
@@ -381,13 +386,12 @@ def test_two_model_instances_save_to_same_target_one_wins(
     model_b = basis.factorize()
 
     rename_barrier = threading.Barrier(2)
-    original_rename = os_module.rename
 
     def coordinated_rename(src: str, dst: str) -> None:
         rename_barrier.wait()
-        original_rename(src, dst)
+        _original_rename(src, dst)
 
-    monkeypatch.setattr(os_module, "rename", coordinated_rename)
+    monkeypatch.setattr("pypbasex._artifact_io._rename_noreplace", coordinated_rename)
 
     successes = 0
     file_errors = 0
