@@ -4,7 +4,11 @@ import builtins
 
 import pytest
 
-from pypbasex._progress import _progress_enabled, _validate_progress
+from pypbasex._progress import (
+    _progress_enabled,
+    _ProgressReporter,
+    _validate_progress,
+)
 
 
 @pytest.mark.parametrize("value", ["auto", True, False])
@@ -56,3 +60,171 @@ def test_auto_progress_detects_jupyter_kernel(
 def test_boolean_progress_overrides_interactivity() -> None:
     assert _progress_enabled(True, stream=_Stream(False))
     assert not _progress_enabled(False, stream=_Stream(True))
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Renderer:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.closed = False
+
+    def render(self, text: str) -> None:
+        self.lines.append(text)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_prepare_reporter_formats_counts_percentage_and_average_eta() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "prepare",
+        total=12,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        clock.now = 10.0
+        reporter.advance(3)
+        reporter._refresh()
+
+    assert "prepare: 3/12 25%" in renderer.lines[-2]
+    assert "elapsed 00:10" in renderer.lines[-2]
+    assert "remaining 00:30" in renderer.lines[-2]
+    assert renderer.lines[-1] == (
+        "prepare: 12/12 100% [elapsed 00:10, remaining 00:00]"
+    )
+    assert renderer.closed
+
+
+def test_prepare_reporter_uses_unknown_eta_before_completion() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "prepare",
+        total=4,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        clock.now = 2.0
+        reporter._refresh()
+
+    assert "remaining unknown" in renderer.lines[-2]
+
+
+def test_prepare_reporter_rounds_percentage_to_an_integer() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "prepare",
+        total=3,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        reporter.advance(2)
+        reporter._refresh()
+
+    assert "prepare: 2/3 67%" in renderer.lines[-2]
+
+
+def test_factorize_reporter_formats_running_and_completed_text() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "factorize",
+        total=None,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        clock.now = 42.0
+        reporter._refresh()
+
+    assert renderer.lines[-2] == (
+        "factorize: elapsed 00:42; remaining time cannot be estimated"
+    )
+    assert renderer.lines[-1] == "factorize: completed in 00:42"
+
+
+def test_reporter_closes_without_completion_text_on_failure() -> None:
+    renderer = _Renderer()
+    with pytest.raises(RuntimeError, match="failure"):
+        with _ProgressReporter(
+            "factorize",
+            total=None,
+            renderer=renderer,
+            interval=3600.0,
+        ):
+            raise RuntimeError("failure")
+    assert renderer.closed
+    assert not any("completed in" in line for line in renderer.lines)
+
+
+def test_reporter_closes_on_keyboard_interrupt() -> None:
+    renderer = _Renderer()
+    with pytest.raises(KeyboardInterrupt):
+        with _ProgressReporter(
+            "prepare",
+            total=1,
+            renderer=renderer,
+            interval=3600.0,
+        ):
+            raise KeyboardInterrupt
+    assert renderer.closed
+
+
+def test_rendering_failure_does_not_escape_reporter() -> None:
+    class _FailingRenderer:
+        def render(self, text: str) -> None:
+            raise RuntimeError("render failed")
+
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    with _ProgressReporter(
+        "factorize",
+        total=None,
+        renderer=_FailingRenderer(),
+        interval=3600.0,
+    ):
+        pass
+
+
+def test_reporter_monitor_waits_one_second() -> None:
+    class _StopAfterOneWait:
+        def __init__(self) -> None:
+            self.intervals: list[float] = []
+
+        def wait(self, timeout: float) -> bool:
+            self.intervals.append(timeout)
+            return True
+
+    reporter = _ProgressReporter(
+        "factorize",
+        total=None,
+        renderer=_Renderer(),
+    )
+    stop = _StopAfterOneWait()
+    reporter._stop = stop
+
+    reporter._monitor()
+
+    assert stop.intervals == [1.0]

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import builtins
 import sys
-from typing import Literal, TypeAlias
+import threading
+import time
+from types import TracebackType
+from typing import Callable, Literal, Protocol, TypeAlias
 
 ProgressSetting: TypeAlias = Literal["auto"] | bool
 
@@ -43,3 +46,187 @@ def _progress_enabled(
     except AttributeError, OSError:
         interactive = False
     return _in_jupyter_kernel() or interactive
+
+
+# ── Renderer abstraction ───────────────────────────────────────────────────
+
+
+class _Renderer(Protocol):
+    def render(self, text: str) -> None: ...
+
+    def close(self) -> None: ...
+
+
+def _format_duration(duration: float) -> str:
+    whole_seconds = max(0, int(duration))
+    minutes, seconds = divmod(whole_seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+class _TqdmRenderer:
+    def __init__(self) -> None:
+        from tqdm.auto import tqdm
+
+        self._bar = tqdm(
+            total=1,
+            bar_format="{desc}",
+            dynamic_ncols=True,
+            leave=True,
+            disable=False,
+        )
+
+    def render(self, text: str) -> None:
+        self._bar.set_description_str(text, refresh=False)
+        self._bar.refresh()
+
+    def close(self) -> None:
+        self._bar.close()
+
+
+# ── Reporter lifecycle ─────────────────────────────────────────────────────
+
+
+class _ProgressReporter:
+    def __init__(
+        self,
+        operation: Literal["prepare", "factorize"],
+        *,
+        total: int | None,
+        renderer: _Renderer,
+        clock: Callable[[], float] = time.monotonic,
+        interval: float = 1.0,
+    ) -> None:
+        self._operation = operation
+        self._total = total
+        self._renderer = renderer
+        self._clock = clock
+        self._interval = interval
+        self._completed = 0
+        self._started_at: float | None = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._rendering_enabled = True
+
+    def __enter__(self) -> _ProgressReporter:
+        self._started_at = self._clock()
+        self._safe_render(self._running_text(self._started_at))
+        self._thread = threading.Thread(
+            target=self._monitor,
+            name=f"pypbasex-{self._operation}-progress",
+            daemon=True,
+        )
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+        if exc_type is None:
+            if self._total is not None:
+                with self._lock:
+                    self._completed = self._total
+            self._safe_render(self._completed_text(self._clock()))
+        try:
+            self._renderer.close()
+        except Exception:
+            pass
+        return False
+
+    def advance(self, completed: int) -> None:
+        if type(completed) is not int or completed <= 0:
+            raise ValueError("completed progress increment must be a positive integer")
+        with self._lock:
+            updated = self._completed + completed
+            if self._total is not None and updated > self._total:
+                raise ValueError("completed progress exceeds total")
+            self._completed = updated
+
+    def _monitor(self) -> None:
+        while not self._stop.wait(self._interval):
+            self._refresh()
+
+    def _refresh(self) -> None:
+        self._safe_render(self._running_text(self._clock()))
+
+    def _elapsed(self, now: float) -> float:
+        if self._started_at is None:
+            raise RuntimeError("progress reporter has not started")
+        return max(0.0, now - self._started_at)
+
+    def _running_text(self, now: float) -> str:
+        elapsed = self._elapsed(now)
+        if self._total is None:
+            return (
+                f"{self._operation}: elapsed {_format_duration(elapsed)}; "
+                "remaining time cannot be estimated"
+            )
+        with self._lock:
+            completed = self._completed
+        percentage = round(100.0 * completed / self._total)
+        if completed:
+            remaining = elapsed / completed * (self._total - completed)
+            remaining_text = _format_duration(remaining)
+        else:
+            remaining_text = "unknown"
+        return (
+            f"{self._operation}: {completed}/{self._total} {percentage}% "
+            f"[elapsed {_format_duration(elapsed)}, remaining {remaining_text}]"
+        )
+
+    def _completed_text(self, now: float) -> str:
+        elapsed = self._elapsed(now)
+        if self._total is None:
+            return f"{self._operation}: completed in {_format_duration(elapsed)}"
+        return (
+            f"{self._operation}: {self._total}/{self._total} 100% "
+            f"[elapsed {_format_duration(elapsed)}, remaining 00:00]"
+        )
+
+    def _safe_render(self, text: str) -> None:
+        if not self._rendering_enabled:
+            return
+        try:
+            self._renderer.render(text)
+        except Exception:
+            self._rendering_enabled = False
+
+
+class _NullProgressReporter:
+    def __enter__(self) -> _NullProgressReporter:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool:
+        return False
+
+    def advance(self, completed: int) -> None:
+        return None
+
+
+def _make_progress_reporter(
+    operation: Literal["prepare", "factorize"],
+    setting: ProgressSetting,
+    *,
+    total: int | None,
+) -> _ProgressReporter | _NullProgressReporter:
+    if not _progress_enabled(setting):
+        return _NullProgressReporter()
+    try:
+        renderer = _TqdmRenderer()
+    except Exception:
+        return _NullProgressReporter()
+    return _ProgressReporter(operation, total=total, renderer=renderer)
