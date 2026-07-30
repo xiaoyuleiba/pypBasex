@@ -11,6 +11,7 @@ from pypbasex.errors import (
     PBasexArtifactIntegrityError,
     PBasexArtifactVersionError,
 )
+from pypbasex.forward import build_calc_projection
 from pypbasex.model import PBasex
 from pypbasex.result import PBasexResult
 from pypbasex.sampling import CartesianSamplingGrid
@@ -443,6 +444,63 @@ class TestPBasexTransform:
         ).reshape(4, 4)
 
         np.testing.assert_allclose(result.fitted_input, expected)
+
+
+    def test_project_reflects_canonical_cartesian_fitted_input(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pypbasex.model as model_module
+
+        model = _prepare_basis(sampling="cartesian").factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+
+        def fail_direct(**keywords: object) -> np.ndarray:
+            raise AssertionError(f"direct projection called: {sorted(keywords)}")
+
+        monkeypatch.setattr(model_module, "build_calc_projection", fail_direct)
+        actual = model.project(result, progress=False)
+
+        grid = model._grid
+        from pypbasex.sampling import CartesianSamplingGrid
+
+        assert isinstance(grid, CartesianSamplingGrid)
+        expected = np.zeros(model.geometry.image_shape)
+        valid = grid.valid
+        rows = grid.rows[valid].astype(np.intp)
+        columns = grid.columns[valid].astype(np.intp)
+        reflected = np.rint(grid.reflected_columns[valid]).astype(np.intp)
+        expected[rows, columns] = result.fitted_input[valid]
+        expected[rows, reflected] = result.fitted_input[valid]
+        np.testing.assert_array_equal(actual, expected)
+        assert not actual.flags.writeable
+
+    def test_project_polar_matches_direct_projection(self) -> None:
+        model = _prepare_basis(sampling="polar").factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+
+        actual = model.project(result, progress=False)
+        expected = build_calc_projection(
+            geometry=model.geometry,
+            radial_centers=model.radial_centers,
+            legendre_orders=model.legendre_orders,
+            coefficients=result.coefficients,
+            fwhm=model.fwhm,
+            projection_step=model.projection_step,
+            projection_cutoff=model.projection_cutoff,
+            dtype=model.dtype,
+        )
+
+        np.testing.assert_allclose(actual, expected)
+
+    def test_project_rejects_wrong_type_and_incompatible_result(self) -> None:
+        model = _prepare_basis().factorize()
+        with pytest.raises(TypeError, match="PBasexResult"):
+            model.project(np.ones((10, 10)), progress=False)  # type: ignore[arg-type]
+
+        other = _prepare_basis(image_shape=(12, 12), rmax=4).factorize()
+        other_result = other.transform(np.ones((12, 12)), progress=False)
+        with pytest.raises(ValueError, match="incompatible"):
+            model.project(other_result, progress=False)
 
 
 class TestPBasexValidation:

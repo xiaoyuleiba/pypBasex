@@ -319,6 +319,95 @@ class PBasex:
             f"projected order {order} is unavailable"
         )
 
+    def _validate_project_result(self, result: object) -> PBasexResult:
+        if not isinstance(result, PBasexResult):
+            raise TypeError("result must be a PBasexResult")
+        expected_fitted_shape = (
+            self._grid.valid.shape
+            if isinstance(self._grid, CartesianSamplingGrid)
+            else (self._grid.theta.size, self._grid.radii.size)
+        )
+        compatible = (
+            result.image_shape == self.geometry.image_shape
+            and result.origin == self.geometry.origin
+            and result.rmax == self.geometry.rmax
+            and result.sampling == self.sampling
+            and np.array_equal(result.legendre_orders, self.legendre_orders)
+            and np.array_equal(result.radial_centers, self.radial_centers)
+            and result.coefficients.shape
+            == (self.legendre_orders.size, self.radial_centers.size)
+            and result.coefficients.dtype == self.dtype
+            and result.fitted_input.dtype == self.dtype
+            and result.fitted_input.shape == expected_fitted_shape
+        )
+        if not compatible:
+            raise ValueError("result is incompatible with this PBasex model")
+        return result
+
+    def project(
+        self,
+        result: PBasexResult,
+        *,
+        progress: ProgressSetting = "auto",
+    ) -> NDArray[np.floating]:
+        """Evaluate the fitted forward projection on the full detector grid."""
+        resolved_progress = _validate_progress(progress)
+        resolved_result = self._validate_project_result(result)
+        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+        radius = np.hypot(
+            columns - self.geometry.origin[1],
+            self.geometry.origin[0] - rows,
+        )
+        inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
+
+        if isinstance(self._grid, CartesianSamplingGrid):
+            reflected = self._grid.reflected_columns[self._grid.valid]
+            rounded = np.rint(reflected)
+            in_bounds = (
+                np.all(reflected == rounded)
+                and np.all(rounded >= 0)
+                and np.all(rounded < self.geometry.image_shape[1])
+            )
+            if in_bounds:
+                reporter = _make_progress_reporter(
+                    "project", resolved_progress, total=inside_count
+                )
+                with reporter:
+                    projected = np.zeros(
+                        self.geometry.image_shape,
+                        dtype=self.dtype,
+                    )
+                    valid = self._grid.valid
+                    image_rows = self._grid.rows[valid].astype(np.intp)
+                    image_columns = self._grid.columns[valid].astype(np.intp)
+                    reflected_columns = rounded.astype(np.intp)
+                    values = resolved_result.fitted_input[valid]
+                    projected[image_rows, image_columns] = values
+                    projected[image_rows, reflected_columns] = values
+                    reporter.advance(inside_count)
+                projected.setflags(write=False)
+                return projected
+
+        total = self.legendre_orders.size * inside_count
+        reporter = _make_progress_reporter(
+            "project", resolved_progress, total=total
+        )
+        with reporter:
+            projected = build_calc_projection(
+                geometry=self.geometry,
+                radial_centers=self.radial_centers,
+                legendre_orders=self.legendre_orders,
+                coefficients=resolved_result.coefficients,
+                fwhm=self.fwhm,
+                projection_step=self.projection_step,
+                projection_cutoff=self.projection_cutoff,
+                dtype=self.dtype,
+                advance=reporter.advance,
+            )
+        projected = np.array(projected, dtype=self.dtype, copy=True)
+        projected.setflags(write=False)
+        return projected
+
     _SCHEMA_VERSION = 3
 
     def save(self, path: str, *, compression: str = "uncompressed") -> None:
