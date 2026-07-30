@@ -179,6 +179,7 @@ def model_required_files(
     sampling: str,
     compression: str,
     has_row_mask: bool,
+    legendre_orders: list[int],
 ) -> set[str]:
     """Return the exact set of digest keys required for a model artifact."""
     files = {"radial_centers.npy", "weights.npy"}
@@ -192,6 +193,8 @@ def model_required_files(
         files.update(_CARTESIAN_GRID_FILES)
     if has_row_mask:
         files.add("row_mask.npy")
+    for order in legendre_orders:
+        files.add(f"projected/order_{order}.npz")
     return files
 
 

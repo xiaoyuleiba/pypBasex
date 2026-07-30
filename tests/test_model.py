@@ -1167,6 +1167,73 @@ class TestPBasexPersistence:
         np.testing.assert_allclose(orig_result.fitted_input, loaded_result.fitted_input)
         np.testing.assert_allclose(orig_result.sliced, loaded_result.sliced)
 
+    def test_model_artifact_contains_projected_orders(self, tmp_path) -> None:
+        import json
+
+        model = _prepare_basis(legendre_orders=[0, 2]).factorize()
+        target = tmp_path / "model"
+        model.save(target)
+
+        assert (target / "projected" / "order_0.npz").is_file()
+        assert (target / "projected" / "order_2.npz").is_file()
+        metadata = json.loads((target / "metadata.json").read_text())
+        assert metadata["schema_version"] == 4
+        assert "projected/order_0.npz" in metadata["digests"]
+        assert "projected/order_2.npz" in metadata["arrays"]
+
+    def test_loaded_model_defers_projected_npz_until_transform(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import scipy.sparse
+
+        model = _prepare_basis().factorize()
+        target = tmp_path / "model"
+        model.save(target)
+        loaded = PBasex.load(target)
+        assert loaded._projected == {}
+
+        calls: list[str] = []
+        original = scipy.sparse.load_npz
+
+        def recording(path: str) -> object:
+            calls.append(path)
+            return original(path)
+
+        monkeypatch.setattr(scipy.sparse, "load_npz", recording)
+        loaded.transform(np.ones((10, 10)), progress=False)
+        loaded.transform(np.ones((10, 10)), progress=False)
+
+        assert len(calls) == loaded.legendre_orders.size
+
+    def test_model_load_rejects_schema_v3(self, tmp_path) -> None:
+        import json
+
+        model = _prepare_basis().factorize()
+        target = tmp_path / "model"
+        model.save(target)
+        mpath = target / "metadata.json"
+        meta = json.loads(mpath.read_text())
+        meta["schema_version"] = 3
+        mpath.write_text(json.dumps(meta))
+        with pytest.raises(PBasexArtifactVersionError):
+            PBasex.load(target)
+
+    def test_loaded_projected_blocks_match_in_memory(self, tmp_path) -> None:
+        """Lazily loaded projected CSR blocks match the in-memory originals."""
+        model = _prepare_basis().factorize()
+        target = tmp_path / "model"
+        model.save(target)
+        loaded = PBasex.load(target)
+
+        # Trigger lazy loading
+        loaded.transform(np.ones((10, 10)), progress=False)
+
+        for order in loaded.legendre_orders:
+            order_int = int(order)
+            orig = model._projected[order_int].toarray()
+            loaded_arr = loaded._projected[order_int].toarray()
+            np.testing.assert_allclose(orig, loaded_arr, rtol=1e-13, atol=1e-13)
+
     def test_odd_only_fitted_and_sliced_antisymmetric(self) -> None:
         """Odd-order only model: fitted_input and sliced are antisymmetric."""
         basis = _prepare_basis(

@@ -227,61 +227,10 @@ class PBasex:
             )
 
             # --- Evaluate fitted input using model-owned CSR operators ---
-            from scipy.sparse import csr_array
-
-            if self._projected:
-                projected = {
-                    int(order): self._get_projected_order(int(order))
-                    for order in self.legendre_orders
-                }
-            else:
-                # Temporary bridge: compute CSR on-the-fly for loaded models
-                # without stored projected files (removed in Task 5)
-                from pypbasex.projection import (
-                    project_cartesian_block,
-                    project_polar_block,
-                )
-                resolved_dtype = self.dtype
-                projected = {}
-                if isinstance(self._grid, PolarSamplingGrid):
-                    detector_cosine = np.cos(self._grid.theta).astype(
-                        resolved_dtype, copy=False
-                    )
-                    for order in self.legendre_orders:
-                        order_int = int(order)
-                        block = project_polar_block(
-                            self._grid.radii,
-                            detector_cosine,
-                            self.radial_centers,
-                            order_int,
-                            fwhm=self.fwhm,
-                            projection_step=self.projection_step,
-                            projection_cutoff=self.projection_cutoff,
-                            dtype=resolved_dtype,
-                        )
-                        n_rows = block.shape[0] * block.shape[1]
-                        projected[order_int] = csr_array(
-                            block.reshape(n_rows, self.radial_centers.size)
-                        )
-                else:
-                    assert isinstance(self._grid, CartesianSamplingGrid)
-                    valid = self._grid.valid
-                    flat_radii = self._grid.radii[valid]
-                    flat_cosine = self._grid.detector_cosine[valid]
-                    for order in self.legendre_orders:
-                        order_int = int(order)
-                        block = project_cartesian_block(
-                            flat_radii,
-                            flat_cosine,
-                            self.radial_centers,
-                            order_int,
-                            fwhm=self.fwhm,
-                            projection_step=self.projection_step,
-                            projection_cutoff=self.projection_cutoff,
-                            dtype=resolved_dtype,
-                        )
-                        projected[order_int] = csr_array(block)
-
+            projected = {
+                int(order): self._get_projected_order(int(order))
+                for order in self.legendre_orders
+            }
             fitted_input = build_fitted_input(
                 grid=self._grid,
                 projected=projected,
@@ -308,16 +257,44 @@ class PBasex:
         """Return a read-only CSR block for *order*, loading it if necessary."""
         if order in self._projected:
             return self._projected[order]
-        if self._loaded_from is not None:
-            # Disk-loaded model without projected files; compute on-the-fly
-            # (Task 5 will replace this with lazy CSR loading)
+        if self._loaded_from is None:
             raise RuntimeError(
-                f"projected order {order} not yet loaded "
-                f"(schema 3 model; regenerate with schema 4)"
+                f"projected order {order} is unavailable"
             )
-        raise RuntimeError(
-            f"projected order {order} is unavailable"
-        )
+        import threading
+        from scipy.sparse import load_npz
+
+        lock = self._order_locks.setdefault(order, threading.Lock())
+        with lock:
+            if order in self._projected:
+                return self._projected[order]
+            rel = f"projected/order_{order}.npz"
+            path = Path(self._loaded_from) / rel
+            expected = self._digests_at_load[rel]
+            actual = sha256_hex(path)
+            if actual != expected:
+                from pypbasex.errors import PBasexArtifactIntegrityError
+
+                raise PBasexArtifactIntegrityError(
+                    f"digest mismatch for {rel} at lazy load: "
+                    f"expected {expected}, got {actual}"
+                )
+            block = load_npz(str(path))
+            entry = self._arrays_meta_at_load[rel]
+            if list(block.shape) != entry["shape"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel}: shape {block.shape} does not match arrays metadata"
+                )
+            if block.dtype.str != entry["dtype"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel}: dtype {block.dtype.str} does not match arrays metadata"
+                )
+            if int(block.nnz) != entry["nnz"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel}: nnz {block.nnz} does not match arrays metadata"
+                )
+            self._projected[order] = block
+            return block
 
     def _validate_project_result(self, result: object) -> PBasexResult:
         if not isinstance(result, PBasexResult):
@@ -408,7 +385,7 @@ class PBasex:
         projected.setflags(write=False)
         return projected
 
-    _SCHEMA_VERSION = 3
+    _SCHEMA_VERSION = 4
 
     def save(self, path: str, *, compression: str = "uncompressed") -> None:
         """Persist the model to *path* as a directory artifact.
@@ -506,12 +483,16 @@ class PBasex:
         )
 
         has_row_mask = metadata.get("row_mask") is not None
+        expected_orders = validate_canonical_legendre_orders(
+            metadata["legendre_orders"]
+        ).tolist()
         validate_digest_manifest(
             stored_digests_raw,
             model_required_files(
                 metadata["sampling"],
                 metadata["compression"],
                 has_row_mask,
+                expected_orders,
             ),
         )
         verify_digests(source, stored_digests_raw)
@@ -525,6 +506,7 @@ class PBasex:
             metadata["sampling"],
             metadata["compression"],
             has_row_mask,
+            expected_orders,
         )
         actual_array_keys = set(arrays_meta.keys())
         if actual_array_keys != required_files:
@@ -697,6 +679,8 @@ class PBasex:
             row_mask=row_mask,
             projected={},
             loaded_from=str(source),
+            arrays_meta_at_load=arrays_meta,
+            digests_at_load=dict(stored_digests_raw),
         )
 
     @classmethod
@@ -991,6 +975,19 @@ def _write_model_artifact(
     if model._row_mask is not None:
         _write_and_digest("row_mask.npy", model._row_mask)
 
+    # projected/
+    projected_dir = target_dir / "projected"
+    projected_dir.mkdir()
+    for order in model.legendre_orders:
+        order_int = int(order)
+        block = model._get_projected_order(order_int)
+        rel = f"projected/order_{order_int}.npz"
+        from scipy.sparse import save_npz
+
+        fpath = target_dir / rel
+        save_npz(str(fpath), block, compressed=True)
+        digests[rel] = sha256_hex(fpath)
+
     from pypbasex._artifact_io import _build_arrays_entry
 
     arrays: dict[str, object] = {}
@@ -1034,6 +1031,17 @@ def _write_model_artifact(
             model._row_mask,
             finite=True,
         )
+    for order in model.legendre_orders:
+        order_int = int(order)
+        block = model._get_projected_order(order_int)
+        rel = f"projected/order_{order_int}.npz"
+        arrays[rel] = {
+            "layout": "csr",
+            "shape": list(block.shape),
+            "dtype": block.dtype.str,
+            "finite": True,
+            "nnz": int(block.nnz),
+        }
 
     metadata: dict[str, object] = {
         "schema_version": schema_version,
