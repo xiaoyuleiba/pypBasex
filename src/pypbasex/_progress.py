@@ -116,6 +116,7 @@ class _ProgressReporter:
         self._interval = interval
         self._completed = 0
         self._started_at: float | None = None
+        self._estimated_finished_at: float | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -160,6 +161,12 @@ class _ProgressReporter:
             if self._total is not None and updated > self._total:
                 raise ValueError("completed progress exceeds total")
             self._completed = updated
+            if self._total is not None and self._started_at is not None:
+                now = self._clock()
+                elapsed = max(0.0, now - self._started_at)
+                self._estimated_finished_at = (
+                    now + elapsed / updated * (self._total - updated)
+                )
 
     def _monitor(self) -> None:
         while not self._stop.wait(self._interval):
@@ -182,12 +189,13 @@ class _ProgressReporter:
             )
         with self._lock:
             completed = self._completed
+            estimated_finished_at = self._estimated_finished_at
         percentage = round(100.0 * completed / self._total)
-        if completed:
-            remaining = elapsed / completed * (self._total - completed)
-            remaining_text = _format_duration(remaining)
-        else:
+        if estimated_finished_at is None:
             remaining_text = "unknown"
+        else:
+            remaining = max(0.0, estimated_finished_at - now)
+            remaining_text = _format_duration(remaining)
         return (
             f"{self._operation}: {completed}/{self._total} {percentage}% "
             f"[elapsed {_format_duration(elapsed)}, remaining {remaining_text}]"

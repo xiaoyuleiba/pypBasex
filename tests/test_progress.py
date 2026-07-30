@@ -297,3 +297,67 @@ def test_reporter_monitor_waits_one_second() -> None:
     reporter._monitor()
 
     assert stop.intervals == [1.0]
+
+
+def test_prepare_eta_counts_down_between_completion_events() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "prepare",
+        total=10,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        clock.now = 10.0
+        reporter.advance(2)
+        reporter._refresh()
+        clock.now = 15.0
+        reporter._refresh()
+
+    assert "remaining 00:40" in renderer.lines[-3]
+    assert "remaining 00:35" in renderer.lines[-2]
+
+
+def test_prepare_eta_recalibrates_only_on_completion_event() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "prepare",
+        total=10,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        clock.now = 10.0
+        reporter.advance(2)
+        clock.now = 30.0
+        reporter.advance(2)
+        reporter._refresh()
+
+    assert "prepare: 4/10 40%" in renderer.lines[-2]
+    assert "remaining 00:45" in renderer.lines[-2]
+
+
+def test_prepare_eta_clamps_expired_estimate_to_zero() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "prepare",
+        total=10,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+
+    with reporter:
+        clock.now = 10.0
+        reporter.advance(5)
+        clock.now = 25.0
+        reporter._refresh()
+
+    assert "remaining 00:00" in renderer.lines[-2]
