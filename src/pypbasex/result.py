@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from numbers import Real
 from typing import Sequence
@@ -45,10 +46,15 @@ def _canonical_orders(
 class PBasexResult:
     """Immutable pBasex output with order-first radial arrays.
 
-    `coefficients` has shape `(n_orders, n_centers)` and `harmonics` has shape
-    `(n_orders, rmax + 1)`. Radii and radial centers are in detector pixels.
-    `origin` is `(row, column)`, and theta is measured from detector `+y`, where
-    `x = column - cx` and `y = cy - row`.
+    ``coefficients`` has shape ``(n_orders, n_centers)`` and ``harmonics`` has shape
+    ``(n_orders, rmax + 1)``.  Radii and radial centers are in detector pixels.
+    ``origin`` is ``(row, column)``, and theta is measured from detector ``+y``, where
+    ``x = column - cx`` and ``y = cy - row``.
+
+    ``fitted_input`` is the fitted model evaluated on the solver's native sampling
+    grid.  ``calc_projection`` is the fitted forward projection on the full detector
+    grid.  ``sliced`` is the inverse-reconstructed Cartesian distribution.
+    ``sampling`` is ``"polar"`` or ``"cartesian"``.
     """
 
     radii: NDArray[np.floating]
@@ -59,7 +65,10 @@ class PBasexResult:
     intensity: NDArray[np.floating] | None
     beta_orders: NDArray[np.int64] | None
     beta: NDArray[np.floating] | None
-    reconstructed: NDArray[np.floating] | None
+    fitted_input: NDArray[np.floating]
+    calc_projection: NDArray[np.floating]
+    sliced: NDArray[np.floating] | None
+    sampling: str
     image_shape: tuple[int, int]
     origin: tuple[float, float]
     rmax: int
@@ -73,14 +82,20 @@ def build_result(
     legendre_orders: Sequence[int] | NDArray[np.integer],
     coefficients: ArrayLike,
     fwhm: Real,
-    reconstruct: bool = False,
+    fitted_input: ArrayLike,
+    calc_projection: ArrayLike,
+    sampling: str,
+    reconstruct: bool = True,
     dtype: object = np.float64,
+    advance: Callable[[int], None] | None = None,
 ) -> PBasexResult:
     """Build radial quantities and an optional Cartesian slice from coefficients."""
     if not isinstance(geometry, DetectorGeometry):
         raise TypeError("geometry must be a DetectorGeometry")
     if type(reconstruct) is not bool:
         raise TypeError("reconstruct must be a Boolean")
+    if sampling not in ("polar", "cartesian"):
+        raise ValueError("sampling must be 'polar' or 'cartesian'")
     resolved_dtype = _floating_dtype(dtype)
     centers = np.asarray(radial_centers, dtype=resolved_dtype)
     if centers.ndim != 1:
@@ -98,6 +113,24 @@ def build_result(
         raise ValueError(f"coefficients must have shape {expected_shape}")
     if not np.all(np.isfinite(coefficient_values)):
         raise ValueError("coefficients must contain only finite values")
+
+    # --- Validate fitted_input ---
+    resolved_fitted = np.asarray(fitted_input, dtype=resolved_dtype)
+    if resolved_fitted.ndim != 2:
+        raise ValueError("fitted_input must be two-dimensional")
+    if not np.all(np.isfinite(resolved_fitted)):
+        raise ValueError("fitted_input must contain only finite values")
+
+    # --- Validate calc_projection ---
+    resolved_calc = np.asarray(calc_projection, dtype=resolved_dtype)
+    if resolved_calc.shape != geometry.image_shape:
+        raise ValueError(
+            f"calc_projection must have image_shape {geometry.image_shape}"
+        )
+    if not np.all(np.isfinite(resolved_calc)):
+        raise ValueError("calc_projection must contain only finite values")
+
+    update = advance if advance is not None else lambda completed: None
 
     radii = np.arange(geometry.rmax + 1, dtype=resolved_dtype)
     radial_basis = gaussian_radial_basis(
@@ -132,7 +165,7 @@ def build_result(
             where=isotropic[np.newaxis, :] != 0.0,
         )
 
-    reconstructed = None
+    sliced = None
     if reconstruct:
         rows, columns = np.indices(geometry.image_shape, dtype=resolved_dtype)
         origin_row = resolved_dtype.type(geometry.origin[0])
@@ -144,32 +177,33 @@ def build_result(
         np.divide(y, cartesian_radii, out=cosine, where=cartesian_radii > 0.0)
         flat_radii = cartesian_radii.ravel()
         flat_cosine = cosine.ravel()
+        inside = np.flatnonzero(flat_radii <= geometry.rmax)
         block_size = max(
             1,
             _RECONSTRUCTION_BASIS_ELEMENTS // max(centers.size, orders.size),
         )
-        reconstructed_flat = np.empty(flat_radii.size, dtype=resolved_dtype)
-        for start in range(0, flat_radii.size, block_size):
-            stop = min(start + block_size, flat_radii.size)
+        sliced_flat = np.zeros(flat_radii.size, dtype=resolved_dtype)
+        for start in range(0, inside.size, block_size):
+            selected = inside[start : start + block_size]
             radial_values = gaussian_radial_basis(
-                flat_radii[start:stop],
+                flat_radii[selected],
                 centers,
                 fwhm=fwhm,
                 dtype=resolved_dtype,
             )
             angular_values = legendre_angular_basis(
-                flat_cosine[start:stop],
+                flat_cosine[selected],
                 orders.tolist(),
                 dtype=resolved_dtype,
             )
             radial_components = coefficient_values @ radial_values
-            reconstructed_flat[start:stop] = np.sum(
+            sliced_flat[selected] = np.sum(
                 radial_components * angular_values,
                 axis=0,
                 dtype=resolved_dtype,
             )
-        reconstructed = reconstructed_flat.reshape(geometry.image_shape)
-        reconstructed[cartesian_radii > geometry.rmax] = 0.0
+            update(int(selected.size))
+        sliced = sliced_flat.reshape(geometry.image_shape)
 
     return PBasexResult(
         radii=_readonly(radii),
@@ -180,7 +214,10 @@ def build_result(
         intensity=None if intensity is None else _readonly(intensity),
         beta_orders=None if beta_orders is None else _readonly(beta_orders),
         beta=None if beta is None else _readonly(beta),
-        reconstructed=(None if reconstructed is None else _readonly(reconstructed)),
+        fitted_input=_readonly(resolved_fitted),
+        calc_projection=_readonly(resolved_calc),
+        sliced=(None if sliced is None else _readonly(sliced)),
+        sampling=sampling,
         image_shape=geometry.image_shape,
         origin=geometry.origin,
         rmax=geometry.rmax,

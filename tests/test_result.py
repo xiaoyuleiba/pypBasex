@@ -1,3 +1,5 @@
+"""Tests for PBasexResult construction."""
+
 import numpy as np
 import pytest
 
@@ -6,9 +8,20 @@ from pypbasex.geometry import DetectorGeometry
 from pypbasex.result import build_result
 
 
+def _fitted_arrays(
+    geometry: DetectorGeometry,
+    dtype: object = np.float64,
+) -> tuple[np.ndarray, np.ndarray]:
+    return (
+        np.ones((2, geometry.rmax + 1), dtype=dtype),
+        np.ones(geometry.image_shape, dtype=dtype),
+    )
+
+
 def test_result_builds_harmonics_intensity_and_beta() -> None:
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     coefficients = np.array([[2.0], [1.0]])
+    fitted_input, calc_projection = _fitted_arrays(geometry)
 
     result = build_result(
         geometry=geometry,
@@ -16,6 +29,9 @@ def test_result_builds_harmonics_intensity_and_beta() -> None:
         legendre_orders=np.array([0, 1]),
         coefficients=coefficients,
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
     )
 
     radial = np.exp(-4.0 * np.log(2.0) * (result.radii / 2.0) ** 2)
@@ -33,12 +49,17 @@ def test_result_builds_harmonics_intensity_and_beta() -> None:
 
 
 def test_zero_order_denominator_produces_zero_beta() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     result = build_result(
-        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        geometry=geometry,
         radial_centers=np.array([0.0]),
         legendre_orders=np.array([0, 1]),
         coefficients=np.array([[0.0], [1.0]]),
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
     )
 
     np.testing.assert_array_equal(result.intensity, [0.0, 0.0])
@@ -46,12 +67,17 @@ def test_zero_order_denominator_produces_zero_beta() -> None:
 
 
 def test_pure_odd_result_has_no_intensity_or_beta() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     result = build_result(
-        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        geometry=geometry,
         radial_centers=np.array([0.0]),
         legendre_orders=np.array([1]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
     )
 
     assert result.intensity is None
@@ -60,12 +86,17 @@ def test_pure_odd_result_has_no_intensity_or_beta() -> None:
 
 
 def test_zero_order_only_result_has_empty_beta_rows() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     result = build_result(
-        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        geometry=geometry,
         radial_centers=np.array([0.0]),
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
     )
 
     assert result.beta_orders is not None
@@ -75,25 +106,30 @@ def test_zero_order_only_result_has_empty_beta_rows() -> None:
 
 
 def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     result = build_result(
-        geometry=DetectorGeometry.create((5, 5), rmax=2),
+        geometry=geometry,
         radial_centers=np.array([1.0]),
         legendre_orders=np.array([1]),
         coefficients=np.array([[2.0]]),
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
         reconstruct=True,
     )
 
-    assert result.reconstructed is not None
+    assert result.sliced is not None
     np.testing.assert_allclose(
-        result.reconstructed[0, 2],
-        -result.reconstructed[4, 2],
+        result.sliced[0, 2],
+        -result.sliced[4, 2],
     )
     np.testing.assert_allclose(
-        result.reconstructed[:, 0],
-        result.reconstructed[:, 4],
+        result.sliced[:, 0],
+        result.sliced[:, 4],
     )
-    assert result.reconstructed[0, 0] == 0.0
+    assert result.sliced[0, 0] == 0.0
 
 
 def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
@@ -122,30 +158,41 @@ def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
         recording_radial_basis,
     )
 
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     result = build_result(
-        geometry=DetectorGeometry.create((5, 5), rmax=2),
+        geometry=geometry,
         radial_centers=np.array([0.0, 1.0, 2.0]),
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0, 0.5, 0.25]]),
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
         reconstruct=True,
     )
 
-    assert result.reconstructed is not None
+    assert result.sliced is not None
     assert radial_sizes[0] == 3
     assert max(radial_sizes[1:]) <= 2
+    assert sum(radial_sizes[1:]) == 13
 
 
 def test_result_arrays_are_owned_and_read_only() -> None:
     centers = np.array([0.0])
     coefficients = np.array([[1.0]])
 
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     result = build_result(
-        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        geometry=geometry,
         radial_centers=centers,
         legendre_orders=np.array([0]),
         coefficients=coefficients,
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
         reconstruct=True,
     )
     centers[:] = 2.0
@@ -162,7 +209,9 @@ def test_result_arrays_are_owned_and_read_only() -> None:
         result.intensity,
         result.beta_orders,
         result.beta,
-        result.reconstructed,
+        result.sliced,
+        result.fitted_input,
+        result.calc_projection,
     )
     for values in arrays:
         assert values is not None
@@ -170,12 +219,17 @@ def test_result_arrays_are_owned_and_read_only() -> None:
 
 
 def test_result_preserves_float32() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry, dtype=np.float32)
     result = build_result(
-        geometry=DetectorGeometry.create((3, 3), rmax=1),
+        geometry=geometry,
         radial_centers=np.array([0.0], dtype=np.float32),
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]], dtype=np.float32),
         fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
         reconstruct=True,
         dtype=np.float32,
     )
@@ -187,21 +241,106 @@ def test_result_preserves_float32() -> None:
         result.harmonics,
         result.intensity,
         result.beta,
-        result.reconstructed,
+        result.sliced,
+        result.fitted_input,
+        result.calc_projection,
     ):
         assert values is not None
         assert values.dtype == np.float32
 
 
 def test_result_requires_at_least_one_radial_center() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     with pytest.raises(ValueError, match="nonempty"):
         build_result(
-            geometry=DetectorGeometry.create((3, 3), rmax=1),
+            geometry=geometry,
             radial_centers=np.array([]),
             legendre_orders=np.array([0]),
             coefficients=np.empty((1, 0)),
             fwhm=2.0,
+            fitted_input=fitted_input,
+            calc_projection=calc_projection,
+            sampling="polar",
         )
+
+
+def test_result_uses_new_fitted_and_slice_field_names() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
+    result = build_result(
+        geometry=geometry,
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0]]),
+        fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
+    )
+
+    assert result.fitted_input.shape == (2, 2)
+    assert result.calc_projection.shape == (3, 3)
+    assert result.sliced is not None
+    assert result.sampling == "polar"
+    assert not hasattr(result, "reconstructed")
+
+
+def test_slice_progress_counts_only_pixels_inside_rmax() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
+    increments: list[int] = []
+    build_result(
+        geometry=geometry,
+        radial_centers=np.array([1.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0]]),
+        fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
+        advance=increments.append,
+    )
+    assert sum(increments) == 13
+
+
+def test_result_protects_fitted_arrays_from_mutation() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fi = np.ones((2, 2), dtype=np.float64)
+    cp = np.ones((3, 3), dtype=np.float64)
+    result = build_result(
+        geometry=geometry,
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0]]),
+        fwhm=2.0,
+        fitted_input=fi,
+        calc_projection=cp,
+        sampling="polar",
+    )
+    fi[:] = 2.0
+    cp[:] = 2.0
+    np.testing.assert_array_equal(result.fitted_input, np.ones((2, 2)))
+    np.testing.assert_array_equal(result.calc_projection, np.ones((3, 3)))
+
+
+def test_result_can_skip_slice() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
+    result = build_result(
+        geometry=geometry,
+        radial_centers=np.array([0.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[1.0]]),
+        fwhm=2.0,
+        fitted_input=fitted_input,
+        calc_projection=calc_projection,
+        sampling="polar",
+        reconstruct=False,
+    )
+    assert result.sliced is None
+    assert result.fitted_input is not None
+    assert result.calc_projection is not None
 
 
 @pytest.mark.parametrize(
@@ -218,6 +357,8 @@ def test_result_requires_at_least_one_radial_center() -> None:
         ("fwhm", 0.0, ValueError, "fwhm"),
         ("reconstruct", 1, TypeError, "reconstruct"),
         ("dtype", np.float16, TypeError, r"numpy\.float32 or numpy\.float64"),
+        ("sampling", "spherical", ValueError, "sampling"),
+        ("sampling", 1, ValueError, "sampling"),
     ],
 )
 def test_invalid_result_input_is_rejected(
@@ -226,12 +367,50 @@ def test_invalid_result_input_is_rejected(
     error: type[Exception],
     message: str,
 ) -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
     arguments: dict[str, object] = {
-        "geometry": DetectorGeometry.create((3, 3), rmax=1),
+        "geometry": geometry,
         "radial_centers": np.array([0.0]),
         "legendre_orders": np.array([0]),
         "coefficients": np.array([[1.0]]),
         "fwhm": 2.0,
+        "fitted_input": fitted_input,
+        "calc_projection": calc_projection,
+        "sampling": "polar",
+    }
+    arguments[keyword] = value
+
+    with pytest.raises(error, match=message):
+        build_result(**arguments)
+
+
+@pytest.mark.parametrize(
+    ("keyword", "value", "error", "message"),
+    [
+        ("fitted_input", np.ones((1, 1, 1)), ValueError, "two-dimensional"),
+        ("fitted_input", np.full((2, 2), np.nan), ValueError, "finite"),
+        ("calc_projection", np.ones((4, 4)), ValueError, "image_shape"),
+        ("calc_projection", np.full((3, 3), np.inf), ValueError, "finite"),
+    ],
+)
+def test_invalid_fitted_arrays_rejected(
+    keyword: str,
+    value: object,
+    error: type[Exception],
+    message: str,
+) -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=1)
+    fitted_input, calc_projection = _fitted_arrays(geometry)
+    arguments: dict[str, object] = {
+        "geometry": geometry,
+        "radial_centers": np.array([0.0]),
+        "legendre_orders": np.array([0]),
+        "coefficients": np.array([[1.0]]),
+        "fwhm": 2.0,
+        "fitted_input": fitted_input,
+        "calc_projection": calc_projection,
+        "sampling": "polar",
     }
     arguments[keyword] = value
 

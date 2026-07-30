@@ -12,13 +12,13 @@ right-half Cartesian sampling, weighted economy-SVD inversion, radial result
 construction, and subset factorization. Process-wide caches and one-shot convenience
 functions have been superseded by the explicit basis-model lifecycle.
 
-Artifact persistence uses schema version 2 with atomic publication,
-canonical JSON (no NaN/Inf), SHA-256 content digests, safe relative
-paths, and exact expected-file-set validation.  All published arrays
-are frozen read-only.  The default model compression is `"uncompressed"`
-(memory-mappable `.npy`); `"compressed"` (`.npz`) is available but not
-yet the default pending a benchmark report satisfying the documented
-thresholds.
+Basis artifacts use schema version 2; model artifacts use schema version 3.
+Persistence uses atomic publication, canonical JSON (no NaN/Inf), SHA-256
+content digests, safe relative paths, and exact expected-file-set
+validation.  All published arrays are frozen read-only.  The default model
+compression is `"uncompressed"` (memory-mappable `.npy`); `"compressed"`
+(`.npz`) is available but not yet the default pending a benchmark report
+satisfying the documented thresholds.
 
 ## Optional Dependencies
 
@@ -31,22 +31,22 @@ thresholds.
 
 ## Progress Reporting
 
-`prepare()` and `factorize()` default to `progress="auto"`. They update one
-plain-text status line in Jupyter and interactive terminals and remain silent
-when output is redirected. Pass `progress=True` to force output or
+`prepare()`, `factorize()`, and `transform()` default to `progress="auto"`. They
+update one plain-text status line in Jupyter and interactive terminals and remain
+silent when output is redirected. Pass `progress=True` to force output or
 `progress=False` to disable it. Progress reporting uses the Python standard
 library and does not require a notebook widget package.
 
 ```python
 basis.prepare(progress="auto")
 model = basis.factorize(progress="auto")
+result = model.transform(image, reconstruct=True, progress="auto")
 ```
 
-Preparation reports completed projected columns, total columns, an integer
-percentage, elapsed time, and an estimate based on the mean duration of completed
-columns. Factorization reports elapsed time and
-`remaining time cannot be estimated` because SciPy exposes SVD as one blocking
-operation. `PBasex.transform()` remains silent.
+Preparation reports completed projected columns; factorization reports elapsed
+time with `remaining time cannot be estimated` because SciPy exposes the SVD as
+one blocking operation; transform reports determinate progress through forward
+projection evaluation and optional inverse-slice reconstruction.
 
 ## Known Bounded Deferrals
 
@@ -95,7 +95,15 @@ model.save("artifacts/vmi_1000_model")
 
 # Transform an image
 image: np.ndarray  # your (1000, 1000) detector image
-result = model.transform(image)
+result = model.transform(
+    image,
+    reconstruct=True,
+    progress="auto",
+)
+
+fitted_input = result.fitted_input
+calc_projection = result.calc_projection
+sliced = result.sliced
 
 # Load saved artifacts
 basis = pypbasex.PBasexBasis.load("artifacts/vmi_1000_polar_basis")

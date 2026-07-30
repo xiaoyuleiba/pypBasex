@@ -21,6 +21,10 @@ This feature covers:
 `PBasex.transform()` remains silent, including when Cartesian reconstruction is
 requested.
 
+Superseded on 2026-07-30 by
+`2026-07-30-transform-fitted-outputs-design.md`: transform now reports
+determinate progress while producing direct fitted outputs.
+
 ## Public API
 
 Both long-running methods gain a keyword-only `progress` parameter:
@@ -232,7 +236,7 @@ Factorization integration tests cover:
 * exact model-factor equivalence with reporting enabled and disabled.
 
 README documentation will include terminal and Jupyter examples and state that
-`transform()` remains silent.
+`transform()` also reports determinate progress.
 
 Final verification runs:
 

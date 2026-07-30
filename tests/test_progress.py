@@ -343,6 +343,26 @@ def test_prepare_eta_recalibrates_only_on_completion_event() -> None:
     assert "remaining 00:45" in renderer.lines[-2]
 
 
+def test_transform_reporter_formats_determinate_progress() -> None:
+    clock = _Clock()
+    renderer = _Renderer()
+    reporter = _ProgressReporter(
+        "transform",
+        total=10,
+        renderer=renderer,
+        clock=clock,
+        interval=3600.0,
+    )
+    with reporter:
+        clock.now = 2.0
+        reporter.advance(4)
+        reporter._refresh()
+    assert "transform: 4/10 40%" in renderer.lines[-2]
+    assert renderer.lines[-1] == (
+        "transform: 10/10 100% [elapsed 00:02, remaining 00:00]"
+    )
+
+
 def test_prepare_eta_clamps_expired_estimate_to_zero() -> None:
     clock = _Clock()
     renderer = _Renderer()

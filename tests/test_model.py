@@ -13,6 +13,7 @@ from pypbasex.errors import (
 )
 from pypbasex.model import PBasex
 from pypbasex.result import PBasexResult
+from pypbasex.sampling import CartesianSamplingGrid
 
 
 def _prepare_basis(**kwargs: object) -> PBasexBasis:
@@ -57,58 +58,368 @@ class TestPBasexConstruction:
         ):
             assert not arr.flags.writeable
 
+    def test_model_owns_projection_integration_settings(self) -> None:
+        basis = _prepare_basis(
+            projection_step=0.05,
+            projection_cutoff=8.0,
+        )
+        model = basis.factorize()
+        assert model.projection_step == 0.05
+        assert model.projection_cutoff == 8.0
+
 
 class TestPBasexTransform:
     def test_transform_returns_pbasexresult(self) -> None:
         basis = _prepare_basis()
         model = basis.factorize()
-        result = model.transform(np.ones((10, 10)))
+        result = model.transform(np.ones((10, 10)), progress=False)
         assert isinstance(result, PBasexResult)
 
     def test_transform_with_rcond(self) -> None:
         basis = _prepare_basis()
         model = basis.factorize()
-        result_default = model.transform(np.ones((10, 10)))
-        result_trunc = model.transform(np.ones((10, 10)), rcond=0.5)
+        result_default = model.transform(np.ones((10, 10)), progress=False)
+        result_trunc = model.transform(np.ones((10, 10)), rcond=0.5, progress=False)
         assert result_default.coefficients.shape == result_trunc.coefficients.shape
 
-    def test_transform_with_reconstruct(self) -> None:
+    def test_transform_defaults_to_fitted_outputs_and_slice(self) -> None:
+        model = _prepare_basis().factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+        assert result.fitted_input.ndim == 2
+        assert result.calc_projection.shape == (10, 10)
+        assert result.sliced is not None
+        assert not hasattr(result, "reconstructed")
+
+    def test_transform_can_skip_slice_only(self) -> None:
+        model = _prepare_basis().factorize()
+        result = model.transform(
+            np.ones((10, 10)),
+            reconstruct=False,
+            progress=False,
+        )
+        assert result.fitted_input.ndim == 2
+        assert result.calc_projection.shape == (10, 10)
+        assert result.sliced is None
+
+    def test_transform_sliced_by_default(self) -> None:
         basis = _prepare_basis()
         model = basis.factorize()
-        result = model.transform(np.ones((10, 10)), reconstruct=True)
-        assert result.reconstructed is not None
-        assert result.reconstructed.shape == (10, 10)
+        result = model.transform(np.ones((10, 10)), progress=False)
+        assert result.sliced is not None
+        assert result.sliced.shape == (10, 10)
 
     def test_transform_rejects_wrong_shape_image(self) -> None:
         basis = _prepare_basis(image_shape=(10, 10))
         model = basis.factorize()
         with pytest.raises(ValueError, match="shape"):
-            model.transform(np.ones((8, 8)))
+            model.transform(np.ones((8, 8)), progress=False)
 
     def test_transform_polar_and_cartesian(self) -> None:
         for sampling in ("polar", "cartesian"):
             basis = _prepare_basis(sampling=sampling)
             model = basis.factorize()
-            result = model.transform(np.ones((10, 10)))
+            result = model.transform(np.ones((10, 10)), progress=False)
             assert result.coefficients.shape[0] == 2
 
     def test_transform_float32_end_to_end(self) -> None:
         basis = _prepare_basis(dtype=np.float32)
         model = basis.factorize()
-        result = model.transform(np.ones((10, 10), dtype=np.float32))
+        result = model.transform(np.ones((10, 10), dtype=np.float32), progress=False)
         assert result.coefficients.dtype == np.float32
 
     def test_transform_preserves_weight_immutability(self) -> None:
         basis = _prepare_basis()
         model = basis.factorize()
-        result1 = model.transform(np.ones((10, 10)))
-        result2 = model.transform(np.ones((10, 10)))
+        result1 = model.transform(np.ones((10, 10)), progress=False)
+        result2 = model.transform(np.ones((10, 10)), progress=False)
         np.testing.assert_array_equal(result1.coefficients, result2.coefficients)
 
     def test_model_does_not_retain_projected_basis(self) -> None:
         basis = _prepare_basis()
         model = basis.factorize()
         assert not hasattr(model, "_projected")
+
+    def test_transform_native_shapes_match_sampling(self) -> None:
+        # Polar: fitted_input shape == (n_theta, rmax + 1)
+        polar_basis = _prepare_basis(sampling="polar")
+        polar_model = polar_basis.factorize()
+        polar_result = polar_model.transform(np.ones((10, 10)), progress=False)
+        assert polar_result.fitted_input.shape == (4, 4)
+
+        # Cartesian: fitted_input is the right-half rectangle
+        cart_basis = _prepare_basis(sampling="cartesian")
+        cart_model = cart_basis.factorize()
+        cart_result = cart_model.transform(np.ones((10, 10)), progress=False)
+        assert cart_result.fitted_input.ndim == 2
+
+    def test_transform_progress_total_polar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Progress total matches design formula for polar backend."""
+        import pypbasex.model as model_module
+
+        class _Recorder:
+            def __init__(self, total: int | None) -> None:
+                self.total = total
+                self.increments: list[int] = []
+
+            def __enter__(self) -> _Recorder:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+            def advance(self, completed: int) -> None:
+                self.increments.append(completed)
+
+        basis = _prepare_basis(sampling="polar", n_theta=4)
+        model = basis.factorize()
+
+        recorder = _Recorder(total=None)
+
+        def recording_factory(
+            operation: str,
+            setting: object,
+            *,
+            total: int | None,
+        ) -> _Recorder:
+            recorder.total = total
+            return recorder
+
+        monkeypatch.setattr(model_module, "_make_progress_reporter", recording_factory)
+
+        model.transform(np.ones((10, 10)), progress=True)
+
+        # Compute expected total dynamically
+        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
+        radius = np.hypot(
+            columns - model.geometry.origin[1],
+            model.geometry.origin[0] - rows,
+        )
+        inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
+        native_count = 4 * 4  # n_theta * (rmax+1)
+        expected_total = 2 * (inside_count + native_count) + inside_count
+        assert recorder.total == expected_total
+        assert sum(recorder.increments) == expected_total
+
+    def test_transform_progress_total_cartesian(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Progress total has zero native_extra for cartesian backend."""
+        import pypbasex.model as model_module
+
+        class _Recorder:
+            def __init__(self, total: int | None) -> None:
+                self.total = total
+                self.increments: list[int] = []
+
+            def __enter__(self) -> _Recorder:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+            def advance(self, completed: int) -> None:
+                self.increments.append(completed)
+
+        basis = _prepare_basis(sampling="cartesian")
+        model = basis.factorize()
+
+        recorder = _Recorder(total=None)
+
+        def recording_factory(
+            operation: str,
+            setting: object,
+            *,
+            total: int | None,
+        ) -> _Recorder:
+            recorder.total = total
+            return recorder
+
+        monkeypatch.setattr(model_module, "_make_progress_reporter", recording_factory)
+
+        model.transform(np.ones((10, 10)), progress=True)
+
+        # Compute expected total dynamically
+        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
+        radius = np.hypot(
+            columns - model.geometry.origin[1],
+            model.geometry.origin[0] - rows,
+        )
+        inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
+        expected_total = 2 * inside_count + inside_count
+        assert recorder.total == expected_total
+        assert sum(recorder.increments) == expected_total
+
+    def test_transform_progress_total_no_reconstruct(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Progress total excludes slice term when reconstruct=False."""
+        import pypbasex.model as model_module
+
+        class _Recorder:
+            def __init__(self, total: int | None) -> None:
+                self.total = total
+                self.increments: list[int] = []
+
+            def __enter__(self) -> _Recorder:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+            def advance(self, completed: int) -> None:
+                self.increments.append(completed)
+
+        basis = _prepare_basis(sampling="polar", n_theta=4)
+        model = basis.factorize()
+
+        recorder = _Recorder(total=None)
+
+        def recording_factory(
+            operation: str,
+            setting: object,
+            *,
+            total: int | None,
+        ) -> _Recorder:
+            recorder.total = total
+            return recorder
+
+        monkeypatch.setattr(model_module, "_make_progress_reporter", recording_factory)
+
+        model.transform(np.ones((10, 10)), progress=True, reconstruct=False)
+
+        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
+        radius = np.hypot(
+            columns - model.geometry.origin[1],
+            model.geometry.origin[0] - rows,
+        )
+        inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
+        native_count = 4 * 4
+        expected_total = 2 * (inside_count + native_count)
+        assert recorder.total == expected_total
+
+    def test_transform_forward_failure_cleans_up_reporter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Reporter exits without completed result on forward projection failure."""
+        import pypbasex.model as model_module
+
+        class _Recorder:
+            def __init__(self, total: int | None) -> None:
+                self.total = total
+                self.exited = False
+
+            def __enter__(self) -> _Recorder:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                self.exited = True
+                return False
+
+            def advance(self, completed: int) -> None:
+                raise RuntimeError("projection failure")
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+
+        recorder = _Recorder(total=None)
+        monkeypatch.setattr(
+            model_module, "_make_progress_reporter", lambda *a, **kw: recorder
+        )
+
+        with pytest.raises(RuntimeError, match="projection failure"):
+            model.transform(np.ones((10, 10)), progress=True)
+
+        assert recorder.exited
+
+    def test_transform_sampling_failure_cleans_up_reporter(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Reporter covers sampling and closes when sampling fails."""
+        import pypbasex.model as model_module
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.entered = False
+                self.exited = False
+
+            def __enter__(self) -> _Recorder:
+                self.entered = True
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                self.exited = True
+                return False
+
+            def advance(self, completed: int) -> None:
+                return None
+
+        model = _prepare_basis(sampling="polar").factorize()
+        recorder = _Recorder()
+        monkeypatch.setattr(
+            model_module,
+            "_make_progress_reporter",
+            lambda *args, **kwargs: recorder,
+        )
+
+        def fail_sampling(*args: object, **kwargs: object) -> np.ndarray:
+            raise RuntimeError("sampling failure")
+
+        monkeypatch.setattr(model_module, "sample_polar_image", fail_sampling)
+
+        with pytest.raises(RuntimeError, match="sampling failure"):
+            model.transform(np.ones((10, 10)), progress=True)
+
+        assert recorder.entered
+        assert recorder.exited
+
+    def test_transform_keyboard_interrupt_cleans_up_reporter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Reporter exits on KeyboardInterrupt without partial result."""
+        import pypbasex.model as model_module
+
+        class _Recorder:
+            def __init__(self, total: int | None) -> None:
+                self.total = total
+                self.exited = False
+
+            def __enter__(self) -> _Recorder:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                self.exited = True
+                return False
+
+            def advance(self, completed: int) -> None:
+                raise KeyboardInterrupt
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+
+        recorder = _Recorder(total=None)
+        monkeypatch.setattr(
+            model_module, "_make_progress_reporter", lambda *a, **kw: recorder
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            model.transform(np.ones((10, 10)), progress=True)
+
+        assert recorder.exited
+
+    def test_transform_numerical_equivalence_progress_on_vs_off(self) -> None:
+        """Numerical results identical with progress enabled and disabled."""
+        basis = _prepare_basis(sampling="cartesian")
+        model = basis.factorize()
+        image = np.ones((10, 10))
+        result_on = model.transform(image, progress=True)
+        result_off = model.transform(image, progress=False)
+        for field in ("coefficients", "fitted_input", "calc_projection", "sliced"):
+            np.testing.assert_allclose(
+                getattr(result_on, field), getattr(result_off, field)
+            )
 
 
 class TestPBasexValidation:
@@ -118,6 +429,9 @@ class TestPBasexValidation:
             (np.ones((8, 8)), {}, ValueError, "shape"),
             (np.ones((10, 10)), {"rcond": -1.0}, ValueError, "rcond"),
             (np.ones((10, 10)), {"reconstruct": 1}, TypeError, "reconstruct"),
+            (np.ones((10, 10)), {"progress": "always"}, ValueError, "progress"),
+            (np.ones((10, 10)), {"progress": None}, TypeError, "progress"),
+            (np.ones((10, 10)), {"progress": 1}, TypeError, "progress"),
         ],
     )
     def test_invalid_transform_rejected(
@@ -161,7 +475,7 @@ class TestPBasexPersistence:
         target = str(tmp_path / "test_model")
         model.save(target, compression="compressed")
         loaded = PBasex.load(target)
-        result = loaded.transform(np.ones((10, 10)))
+        result = loaded.transform(np.ones((10, 10)), progress=False)
         assert result.coefficients.shape[0] == 2
 
     def test_model_save_load_round_trip_uncompressed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -170,8 +484,22 @@ class TestPBasexPersistence:
         target = str(tmp_path / "test_model")
         model.save(target, compression="uncompressed")
         loaded = PBasex.load(target)
-        result = loaded.transform(np.ones((10, 10)))
+        result = loaded.transform(np.ones((10, 10)), progress=False)
         assert result.coefficients.shape[0] == 2
+
+    def test_model_round_trip_preserves_projection_integration_settings(
+        self,
+        tmp_path,  # type: ignore[no-untyped-def]
+    ) -> None:
+        model = _prepare_basis(
+            projection_step=0.05,
+            projection_cutoff=8.0,
+        ).factorize()
+        target = tmp_path / "model"
+        model.save(target)
+        loaded = PBasex.load(target)
+        assert loaded.projection_step == 0.05
+        assert loaded.projection_cutoff == 8.0
 
     def test_model_load_ignores_unrelated_directory_entries(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Model loading must inspect only required artifact files."""
@@ -205,7 +533,7 @@ class TestPBasexPersistence:
         del basis
         del model
         loaded = PBasex.load(target)
-        result = loaded.transform(np.ones((10, 10)))
+        result = loaded.transform(np.ones((10, 10)), progress=False)
         assert result.coefficients.shape[0] == 2
 
     def test_model_save_rejects_existing(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -226,8 +554,8 @@ class TestPBasexPersistence:
         target = str(tmp_path / "test_model")
         model.save(target)
         loaded = PBasex.load(target)
-        orig = model.transform(np.ones((10, 10)))
-        reloaded = loaded.transform(np.ones((10, 10)))
+        orig = model.transform(np.ones((10, 10)), progress=False)
+        reloaded = loaded.transform(np.ones((10, 10)), progress=False)
         np.testing.assert_allclose(orig.coefficients, reloaded.coefficients)
 
     def test_model_load_rejects_digest_mismatch(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -269,6 +597,25 @@ class TestPBasexPersistence:
         with open(meta_path) as f:
             meta = json.load(f)
         meta["schema_version"] = 1
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactVersionError, match="schema version"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_schema_v2(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model artifacts with schema_version 2 must be explicitly rejected."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "v2_model")
+        model.save(target)
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta["schema_version"] = 2
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=2, sort_keys=True)
 
@@ -503,8 +850,6 @@ class TestPBasexPersistence:
         """
         from numpy.linalg import matrix_rank
 
-        from pypbasex.sampling import CartesianSamplingGrid
-
         cfg = {
             "image_shape": (9, 9),
             "legendre_orders": [0, 1, 2, 3],
@@ -548,7 +893,7 @@ class TestPBasexPersistence:
             image[r, cn] = val
 
         model = basis.factorize()
-        result = model.transform(image)
+        result = model.transform(image, progress=False)
         np.testing.assert_allclose(result.coefficients, known, rtol=1e-12, atol=1e-12)
         # Odd l=1,3 sign preservation at specific entries
         assert np.sign(result.coefficients[1, 0]) == np.sign(0.3), "l=1 c0 sign"
@@ -564,13 +909,9 @@ class TestPBasexPersistence:
         )
 
         # Top-bottom odd order: odd-only G columns produce antisymmetric rows
-        # Coordinate-indexed: find two valid grid positions having the same
-        # columns value and rows origin_row-d, origin_row+d, then compare
-        # their odd-order sampled values as negatives.
         odd_blocks = [basis._projected[int(o)].toarray() for o in [1, 3]]
         G_odd = np.concatenate(odd_blocks, axis=1)
         origin_row = basis.geometry.origin[0]
-        # Map (image_row, image_col) → valid-row index in G
         valid_rows_img = cart_grid.rows[cart_grid.valid]
         valid_cols_img = cart_grid.columns[cart_grid.valid]
         pos_to_idx: dict[tuple[int, int], int] = {}
@@ -594,10 +935,19 @@ class TestPBasexPersistence:
                 break
         assert found, "no symmetric grid pair found for odd-order antisymmetry check"
 
+        # Verify fitted_input matches independently assembled basis
+        cart_grid_full = cart_grid
+        expected_rectangle = np.zeros(cart_grid_full.valid.shape)
+        expected_rectangle[cart_grid_full.valid] = G @ result.coefficients.ravel()
+        np.testing.assert_allclose(
+            result.fitted_input,
+            expected_rectangle,
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
     def test_weighted_recovery_with_zero_weight_region(self) -> None:
         """Recover coefficients when some rows have zero weight."""
-        from pypbasex.sampling import CartesianSamplingGrid
-
         cfg = {
             "image_shape": (7, 7),
             "legendre_orders": [0, 2],
@@ -635,8 +985,18 @@ class TestPBasexPersistence:
             image[r, cn] = val
 
         model = basis.factorize(weights=weights)
-        result = model.transform(image)
+        result = model.transform(image, progress=False)
         np.testing.assert_allclose(result.coefficients, known, rtol=1e-2, atol=5e-4)
+
+        # Verify fitted_input is not masked by zero-weight selection
+        expected_rectangle = np.zeros(cart_grid.valid.shape)
+        expected_rectangle[cart_grid.valid] = G @ result.coefficients.ravel()
+        np.testing.assert_allclose(
+            result.fitted_input,
+            expected_rectangle,
+            rtol=1e-12,
+            atol=1e-12,
+        )
 
     def test_canonical_polar_zero_fraction(self) -> None:
         """Polar structural zero fraction rmax=499: 49.2048%."""
@@ -710,6 +1070,110 @@ class TestPBasexPersistence:
         np.testing.assert_array_equal(dense == 0, expected_zero)
         # CSR must contain no explicit zeros
         assert np.all(np.abs(csr.data) > 0.0)
+
+    def test_transform_fitted_outputs_after_load(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Fitted outputs preserved after model save and load."""
+        basis = _prepare_basis(sampling="cartesian")
+        model = basis.factorize()
+        target = str(tmp_path / "output_model")
+        model.save(target)
+        loaded = PBasex.load(target)
+
+        image = np.ones((10, 10))
+        orig_result = model.transform(image, progress=False)
+        loaded_result = loaded.transform(image, progress=False)
+
+        np.testing.assert_allclose(orig_result.fitted_input, loaded_result.fitted_input)
+        np.testing.assert_allclose(
+            orig_result.calc_projection, loaded_result.calc_projection
+        )
+        np.testing.assert_allclose(orig_result.sliced, loaded_result.sliced)
+
+    def test_odd_only_calc_projection_and_sliced_antisymmetric(self) -> None:
+        """Odd-order only model: calc_projection and sliced are antisymmetric."""
+        basis = _prepare_basis(
+            image_shape=(5, 5),
+            legendre_orders=[1],
+            rmax=2,
+            n_theta=4,
+            radial_step=2,
+            sampling="polar",
+        )
+        model = basis.factorize()
+        result = model.transform(np.ones((5, 5)), progress=False)
+        geometry = basis.geometry
+        cx = int(geometry.origin[1])
+        cy = int(geometry.origin[0])
+
+        np.testing.assert_allclose(
+            result.calc_projection[cy - 1, cx],
+            -result.calc_projection[cy + 1, cx],
+        )
+        np.testing.assert_allclose(
+            result.sliced[cy - 1, cx],
+            -result.sliced[cy + 1, cx],
+        )
+
+    def test_model_load_rejects_missing_projection_step(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Load must reject metadata missing projection_step."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        del meta["projection_step"]
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match="required"):
+            PBasex.load(target)
+
+    @pytest.mark.parametrize(
+        ("field", "value", "match"),
+        [
+            ("projection_step", 0.0, "projection_step"),
+            ("projection_step", -1.0, "projection_step"),
+            ("projection_step", np.inf, "non-finite"),
+            ("projection_step", True, "projection_step"),
+            ("projection_step", "0.1", "projection_step"),
+            ("projection_step", None, "projection_step"),
+            ("projection_cutoff", 0.0, "projection_cutoff"),
+            ("projection_cutoff", -1.0, "projection_cutoff"),
+            ("projection_cutoff", np.inf, "non-finite"),
+            ("projection_cutoff", True, "projection_cutoff"),
+            ("projection_cutoff", "10.0", "projection_cutoff"),
+            ("projection_cutoff", None, "projection_cutoff"),
+        ],
+    )
+    def test_model_load_rejects_invalid_projection_setting(
+        self,
+        tmp_path,  # type: ignore[no-untyped-def]
+        field: str,
+        value: object,
+        match: str,
+    ) -> None:
+        """Load must reject invalid forward-projection integration settings."""
+        import json
+
+        basis = _prepare_basis()
+        model = basis.factorize()
+        target = str(tmp_path / "bad_model")
+        model.save(target, compression="uncompressed")
+
+        meta_path = os.path.join(target, "metadata.json")
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta[field] = value
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=True)
+
+        with pytest.raises(PBasexArtifactFormatError, match=match):
+            PBasex.load(target)
 
     # ── Item A: exact model manifest ───────────────────────────────────────
 
@@ -809,6 +1273,8 @@ class TestPBasexPersistence:
                 grid=object(),
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
             )
 
     # ── Item 1: strict grid loading (no astype bypass) ────────────────────────
@@ -911,7 +1377,6 @@ class TestPBasexPersistence:
         with open(meta_path) as f:
             meta = json.load(f)
         meta["digests"]["projected/order_0.npz"] = dg
-        # DO NOT update arrays_meta shape — file shape differs from declared
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=2, sort_keys=True)
 
@@ -953,7 +1418,6 @@ class TestPBasexPersistence:
         target = str(tmp_path / "xcheck_model")
         model.save(target, compression="uncompressed")
 
-        # Write 2 centers instead of expected 2 (same for rmax=3, step=2 gives [0,2,3]→3)
         centers_path = os.path.join(target, "radial_centers.npy")
         np.save(
             centers_path, np.array([0.0, 5.0], dtype=np.float64), allow_pickle=False
@@ -1048,7 +1512,6 @@ class TestPBasexPersistence:
         with open(meta_path) as f:
             meta = json.load(f)
         meta["digests"]["radial_centers.npy"] = dg
-        # metadata list is unchanged → mismatch with file values
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=2, sort_keys=True)
 
@@ -1112,6 +1575,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
             )
 
     def test_create_validated_rejects_non_bool_row_mask(self) -> None:
@@ -1160,6 +1625,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
                 row_mask=bad_mask,
             )
 
@@ -1188,6 +1655,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
             )
 
     def test_create_validated_rejects_mismatched_factors_weights(self) -> None:
@@ -1216,6 +1685,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w2),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
             )
 
     def test_create_validated_rejects_wrong_row_mask_size(self) -> None:
@@ -1231,7 +1702,7 @@ class TestPBasexPersistence:
         s = np.ones(3, dtype=np.float64)
         vh = np.eye(3, 3, dtype=np.float64)
         w = np.ones(16, dtype=np.float64)
-        # full rows = 4*4 = 16, mask has 12 entries != 16
+        # full rows = 4*4 = 16, mask has 8 entries != 16
         bad_mask = np.ones(8, dtype=bool)  # length 8 != full rows 16
 
         with pytest.raises(PBasexArtifactFormatError, match="row_mask size"):
@@ -1245,6 +1716,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
                 row_mask=bad_mask,
             )
 
@@ -1272,6 +1745,8 @@ class TestPBasexPersistence:
             grid=grid,
             factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
             weights=w,
+            projection_step=0.1,
+            projection_cutoff=10.0,
         )
         for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
             assert not getattr(grid, name).flags.writeable, f"grid.{name} writable"
@@ -1301,6 +1776,8 @@ class TestPBasexPersistence:
             grid=grid,
             factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
             weights=w,
+            projection_step=0.1,
+            projection_cutoff=10.0,
             row_mask=mask,
         )
         assert not result.legendre_orders.flags.writeable
@@ -1338,6 +1815,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w_factors),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
             )
 
     def test_create_validated_rejects_row_mask_wrong_true_count(self) -> None:
@@ -1368,6 +1847,8 @@ class TestPBasexPersistence:
                 grid=grid,
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
                 row_mask=bad_mask,
             )
 

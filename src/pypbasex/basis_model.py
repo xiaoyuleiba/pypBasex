@@ -970,6 +970,8 @@ class PBasexBasis:
                 grid=grid,
                 factors=factors,
                 weights=solver_weights,
+                projection_step=self.projection_step,
+                projection_cutoff=self.projection_cutoff,
                 row_mask=flat_row_mask_final,
             )
 

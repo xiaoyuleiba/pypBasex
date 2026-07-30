@@ -459,7 +459,14 @@ as a separate, documented operation.
 * `legendre_orders`, with shape `(n_orders,)`
 * `coefficients`, with shape `(n_orders, n_centers)`
 * `harmonics`, with shape `(n_orders, n_radius)`
-* the reconstructed Cartesian slice when requested
+* `fitted_input`: the fitted forward model on the solver's native sampling
+  grid — shape `(n_theta, rmax + 1)` for polar, right-half rectangle for
+  Cartesian
+* `calc_projection`: the fitted forward projection evaluated directly on the
+  full detector grid, shape equal to the input image shape
+* `sliced`: the inverse-reconstructed Cartesian distribution (``None`` when
+  ``reconstruct=False``)
+* `sampling`: ``"polar"`` or ``"cartesian"``
 * geometry and numerical metadata needed to interpret odd-order signs
 
 The continuous radial Legendre components are

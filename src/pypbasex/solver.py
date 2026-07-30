@@ -99,6 +99,16 @@ def factorize_weighted(
     )
 
 
+def validate_rcond(rcond: Real) -> float:
+    """Validate and normalize *rcond* to a finite nonnegative float."""
+    if isinstance(rcond, bool) or not isinstance(rcond, Real):
+        raise TypeError("rcond must be a real number")
+    resolved = float(rcond)
+    if not np.isfinite(resolved) or resolved < 0.0:
+        raise ValueError("rcond must be finite and nonnegative")
+    return resolved
+
+
 def solve_weighted(
     factors: SVDFactors,
     data: ArrayLike,
@@ -116,11 +126,7 @@ def solve_weighted(
         raise ValueError("data must have one entry per factor row")
     if not np.all(np.isfinite(values)):
         raise ValueError("data must contain only finite values")
-    if isinstance(rcond, bool) or not isinstance(rcond, Real):
-        raise TypeError("rcond must be a real number")
-    resolved_rcond = float(rcond)
-    if not np.isfinite(resolved_rcond) or resolved_rcond < 0.0:
-        raise ValueError("rcond must be finite and nonnegative")
+    resolved_rcond = validate_rcond(rcond)
 
     numerical_rcond = np.finfo(dtype).eps * max(
         factors.u.shape[0],

@@ -1710,6 +1710,8 @@ class TestPBasexBasisPersistence:
                 grid=object(),  # dummy
                 factors=SVDFactors(u=u, s=s, vh=vh, weights=w),
                 weights=w,
+                projection_step=0.1,
+                projection_cutoff=10.0,
             )
 
     # ── Item 4 (basis side): CSR lazy-load validation ─────────────────────────

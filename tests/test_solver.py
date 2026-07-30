@@ -5,6 +5,7 @@ from pypbasex.solver import (
     assemble_polar_design,
     factorize_weighted,
     solve_weighted,
+    validate_rcond,
 )
 
 
@@ -223,3 +224,38 @@ def test_underdetermined_recovers_known_min_norm_coefficients() -> None:
     np.testing.assert_allclose(design @ coeffs, b, rtol=1e-12, atol=1e-12)
     # Min-norm means coeffs are the exact initialization
     np.testing.assert_allclose(coeffs, [1.0, 2.0, 3.0], rtol=1e-12, atol=1e-12)
+
+
+# ── validate_rcond ──────────────────────────────────────────────────────────
+
+
+def test_validate_rcond_accepts_zero_and_positive() -> None:
+    assert validate_rcond(0.0) == 0.0
+    assert validate_rcond(1.0) == 1.0
+    assert validate_rcond(0.5) == 0.5
+
+
+def test_validate_rcond_accepts_numpy_real() -> None:
+    assert validate_rcond(np.float64(0.5)) == 0.5
+    assert validate_rcond(np.float32(1.0)) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("rcond", "error", "match"),
+    [
+        (True, TypeError, "rcond"),
+        (False, TypeError, "rcond"),
+        ("string", TypeError, "rcond"),
+        (None, TypeError, "rcond"),
+        (-1.0, ValueError, "rcond"),
+        (np.nan, ValueError, "rcond"),
+        (np.inf, ValueError, "rcond"),
+    ],
+)
+def test_validate_rcond_rejects_invalid(
+    rcond: object,
+    error: type[Exception],
+    match: str,
+) -> None:
+    with pytest.raises(error, match=match):
+        validate_rcond(rcond)

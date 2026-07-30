@@ -23,8 +23,14 @@ from pypbasex._artifact_io import (
     write_metadata_json,
     write_polar_grid_files,
 )
+from pypbasex._progress import (
+    ProgressSetting,
+    _make_progress_reporter,
+    _validate_progress,
+)
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.errors import PBasexArtifactFormatError
+from pypbasex.forward import build_fitted_outputs
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
 from pypbasex.result import PBasexResult, build_result
 from pypbasex.sampling import (
@@ -32,7 +38,7 @@ from pypbasex.sampling import (
     sample_cartesian_image,
     sample_polar_image,
 )
-from pypbasex.solver import SVDFactors, solve_weighted
+from pypbasex.solver import SVDFactors, solve_weighted, validate_rcond
 
 
 class _ConstructionToken:
@@ -63,6 +69,8 @@ class PBasex:
         "fwhm",
         "geometry",
         "legendre_orders",
+        "projection_cutoff",
+        "projection_step",
         "radial_centers",
         "sampling",
         "weights",
@@ -81,6 +89,8 @@ class PBasex:
         grid: PolarSamplingGrid | CartesianSamplingGrid,
         factors: SVDFactors,
         weights: NDArray[np.floating],
+        projection_step: float,
+        projection_cutoff: float,
         row_mask: NDArray[np.bool_] | None = None,
     ) -> None:
         if _token is not _CONSTRUCTION_TOKEN:
@@ -94,6 +104,8 @@ class PBasex:
         self.fwhm = fwhm
         self.sampling = sampling
         self.dtype = dtype
+        self.projection_step = projection_step
+        self.projection_cutoff = projection_cutoff
         self._grid = grid
         self.factors = factors
         self.weights = weights
@@ -118,7 +130,8 @@ class PBasex:
         image: ArrayLike,
         *,
         rcond: Real = 0.0,
-        reconstruct: bool = False,
+        reconstruct: bool = True,
+        progress: ProgressSetting = "auto",
     ) -> PBasexResult:
         """Invert one image shaped like the configured detector.
 
@@ -126,56 +139,103 @@ class PBasex:
         numerical-rank floor.  Returned coefficients have shape
         ``(n_orders, n_centers)`` and harmonics have shape
         ``(n_orders, rmax + 1)``.
+
+        ``reconstruct`` controls whether the inverse Cartesian ``sliced`` is
+        built.  ``fitted_input`` and ``calc_projection`` are always produced.
         """
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
+        resolved_progress = _validate_progress(progress)
+        resolved_rcond = validate_rcond(rcond)
         source = np.asarray(image)
         if source.ndim != 2:
             raise ValueError("image must be two-dimensional")
         if source.shape != self.geometry.image_shape:
             raise ValueError(f"image must have shape {self.geometry.image_shape}")
 
-        if self.sampling == "polar":
-            if not isinstance(self._grid, PolarSamplingGrid):
-                raise RuntimeError("polar transform has an inconsistent grid")
-            sampled = sample_polar_image(
-                source,
-                self._grid,
-                dtype=self.dtype,
-            ).ravel()
-        else:
-            if not isinstance(self._grid, CartesianSamplingGrid):
-                raise RuntimeError("Cartesian transform has an inconsistent grid")
-            sampled_rectangle = sample_cartesian_image(
-                source,
-                self._grid,
-                dtype=self.dtype,
+        # --- Compute determinate progress total ---
+        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+        radius = np.hypot(
+            columns - self.geometry.origin[1],
+            self.geometry.origin[0] - rows,
+        )
+        inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
+        native_extra = (
+            self._grid.theta.size * self._grid.radii.size
+            if isinstance(self._grid, PolarSamplingGrid)
+            else 0
+        )
+        total = self.legendre_orders.size * (inside_count + native_extra) + (
+            inside_count if reconstruct else 0
+        )
+
+        reporter = _make_progress_reporter(
+            "transform",
+            resolved_progress,
+            total=total,
+        )
+
+        with reporter:
+            # --- Sample and solve ---
+            if self.sampling == "polar":
+                if not isinstance(self._grid, PolarSamplingGrid):
+                    raise RuntimeError("polar transform has an inconsistent grid")
+                sampled = sample_polar_image(
+                    source,
+                    self._grid,
+                    dtype=self.dtype,
+                ).ravel()
+            else:
+                if not isinstance(self._grid, CartesianSamplingGrid):
+                    raise RuntimeError("Cartesian transform has an inconsistent grid")
+                sampled_rectangle = sample_cartesian_image(
+                    source,
+                    self._grid,
+                    dtype=self.dtype,
+                )
+                sampled = sampled_rectangle[self._grid.valid]
+
+            if self._row_mask is not None:
+                sampled = sampled[self._row_mask]
+
+            coefficient_vector = solve_weighted(
+                self.factors,
+                sampled,
+                rcond=resolved_rcond,
             )
-            sampled = sampled_rectangle[self._grid.valid]
+            coefficients = coefficient_vector.reshape(
+                self.legendre_orders.size,
+                self.radial_centers.size,
+            )
 
-        if self._row_mask is not None:
-            sampled = sampled[self._row_mask]
+            fitted_input, calc_projection = build_fitted_outputs(
+                geometry=self.geometry,
+                grid=self._grid,
+                radial_centers=self.radial_centers,
+                legendre_orders=self.legendre_orders,
+                coefficients=coefficients,
+                fwhm=self.fwhm,
+                projection_step=self.projection_step,
+                projection_cutoff=self.projection_cutoff,
+                dtype=self.dtype,
+                advance=reporter.advance,
+            )
 
-        coefficient_vector = solve_weighted(
-            self.factors,
-            sampled,
-            rcond=rcond,
-        )
-        coefficients = coefficient_vector.reshape(
-            self.legendre_orders.size,
-            self.radial_centers.size,
-        )
-        return build_result(
-            geometry=self.geometry,
-            radial_centers=self.radial_centers,
-            legendre_orders=self.legendre_orders,
-            coefficients=coefficients,
-            fwhm=self.fwhm,
-            reconstruct=reconstruct,
-            dtype=self.dtype,
-        )
+            return build_result(
+                geometry=self.geometry,
+                radial_centers=self.radial_centers,
+                legendre_orders=self.legendre_orders,
+                coefficients=coefficients,
+                fwhm=self.fwhm,
+                fitted_input=fitted_input,
+                calc_projection=calc_projection,
+                sampling=self.sampling,
+                reconstruct=reconstruct,
+                dtype=self.dtype,
+                advance=reporter.advance,
+            )
 
-    _SCHEMA_VERSION = 2
+    _SCHEMA_VERSION = 3
 
     def save(self, path: str, *, compression: str = "uncompressed") -> None:
         """Persist the model to *path* as a directory artifact.
@@ -215,6 +275,8 @@ class PBasex:
                 "sampling",
                 "rmax",
                 "fwhm",
+                "projection_step",
+                "projection_cutoff",
                 "compression",
                 "digests",
             ),
@@ -240,6 +302,24 @@ class PBasex:
             _fwhm = _positive_real(metadata.get("fwhm"), name="fwhm")
         except (TypeError, ValueError) as exc:
             raise PBasexArtifactFormatError(f"invalid fwhm in metadata: {exc}") from exc
+
+        # --- Validate projection_step and projection_cutoff ---
+        try:
+            _projection_step = _positive_real(
+                metadata.get("projection_step"), name="projection_step"
+            )
+        except (TypeError, ValueError) as exc:
+            raise PBasexArtifactFormatError(
+                f"invalid projection_step in metadata: {exc}"
+            ) from exc
+        try:
+            _projection_cutoff = _positive_real(
+                metadata.get("projection_cutoff"), name="projection_cutoff"
+            )
+        except (TypeError, ValueError) as exc:
+            raise PBasexArtifactFormatError(
+                f"invalid projection_cutoff in metadata: {exc}"
+            ) from exc
 
         # --- Validate digest manifest ---
         stored_digests_raw = metadata.get("digests", {})
@@ -439,6 +519,8 @@ class PBasex:
             grid=grid,
             factors=factors,
             weights=w,
+            projection_step=_projection_step,
+            projection_cutoff=_projection_cutoff,
             row_mask=row_mask,
         )
 
@@ -455,14 +537,20 @@ class PBasex:
         grid: PolarSamplingGrid | CartesianSamplingGrid,
         factors: SVDFactors,
         weights: NDArray[np.floating],
+        projection_step: float,
+        projection_cutoff: float,
         row_mask: NDArray[np.bool_] | None = None,
     ) -> PBasex:
         """Single validated internal construction path."""
-        from pypbasex._validation import floating_dtype
+        from pypbasex._validation import floating_dtype, positive_real
 
         resolved_dtype = floating_dtype(dtype)
         if sampling not in ("polar", "cartesian"):
             raise ValueError(f"invalid sampling: {sampling!r}")
+
+        # Validate projection_step and projection_cutoff
+        positive_real(projection_step, name="projection_step")
+        positive_real(projection_cutoff, name="projection_cutoff")
 
         # Validate all dense arrays have correct dtype
         for arr_name, arr in [
@@ -621,6 +709,8 @@ class PBasex:
         object.__setattr__(instance, "fwhm", fwhm)
         object.__setattr__(instance, "sampling", sampling)
         object.__setattr__(instance, "dtype", resolved_dtype)
+        object.__setattr__(instance, "projection_step", projection_step)
+        object.__setattr__(instance, "projection_cutoff", projection_cutoff)
         object.__setattr__(instance, "_grid", grid)
         object.__setattr__(instance, "factors", factors)
         object.__setattr__(instance, "weights", weights)
@@ -731,6 +821,8 @@ def _write_model_artifact(
         "legendre_orders": [int(o) for o in model.legendre_orders],
         "radial_centers": model.radial_centers.tolist(),
         "fwhm": model.fwhm,
+        "projection_step": model.projection_step,
+        "projection_cutoff": model.projection_cutoff,
         "dtype": str(model.dtype),
         "compression": compression,
         "digests": digests,
