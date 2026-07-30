@@ -164,8 +164,8 @@ class _ProgressReporter:
             if self._total is not None and self._started_at is not None:
                 now = self._clock()
                 elapsed = max(0.0, now - self._started_at)
-                self._estimated_finished_at = (
-                    now + elapsed / updated * (self._total - updated)
+                self._estimated_finished_at = now + elapsed / updated * (
+                    self._total - updated
                 )
 
     def _monitor(self) -> None:
