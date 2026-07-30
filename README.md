@@ -29,6 +29,24 @@ thresholds.
   `n_jobs=1` (or `None`) uses the serial path and never imports joblib.
   Negative values are valid per joblib.
 
+## Progress Reporting
+
+`prepare()` and `factorize()` default to `progress="auto"`. They display through
+`tqdm.auto` in Jupyter and interactive terminals and remain silent when output
+is redirected. Pass `progress=True` to force output or `progress=False` to
+disable it.
+
+```python
+basis.prepare(progress="auto")
+model = basis.factorize(progress="auto")
+```
+
+Preparation reports completed projected columns, total columns, an integer
+percentage, elapsed time, and an estimate based on the mean duration of completed
+columns. Factorization reports elapsed time and
+`remaining time cannot be estimated` because SciPy exposes SVD as one blocking
+operation. `PBasex.transform()` remains silent.
+
 ## Known Bounded Deferrals
 
 * **PyAbel adapter (`src/pypbasex/pyabel.py`)**: The core design
@@ -58,7 +76,7 @@ basis = pypbasex.PBasexBasis(
     image_shape=(1000, 1000),
     legendre_orders=[0, 1, 2, 3, 4, 5, 6],
     sampling="polar",
-).prepare()
+).prepare(progress="auto")
 
 # Save the basis for later reuse
 basis.save("artifacts/vmi_1000_polar_basis")
@@ -68,6 +86,7 @@ model = basis.factorize(
     legendre_orders=[0, 2, 4, 6],
     radial_center_range=(0.0, 300.0),
     fit_radius=(20.0, 300.0),
+    progress="auto",
 )
 
 # Save the model
