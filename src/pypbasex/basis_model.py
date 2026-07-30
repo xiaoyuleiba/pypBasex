@@ -780,6 +780,8 @@ class PBasexBasis:
         radial_center_range: tuple[float, float] | None = None,
         fit_radius: tuple[float, float] | None = None,
         weights: NDArray[np.floating] | None = None,
+        *,
+        progress: ProgressSetting = "auto",
     ) -> PBasex:
         """Factorize the prepared basis into an independent ``PBasex`` model.
 
@@ -796,7 +798,10 @@ class PBasexBasis:
         weights:
             Full-grid residual weights validated before masking, or
             ``None`` for uniform ones.
+        progress:
+            Controls display: ``"auto"`` (default), ``True``, or ``False``.
         """
+        resolved_progress = _validate_progress(progress)
         if self._state is not _BasisState.READY:
             raise PBasexBasisNotPreparedError("call prepare() before factorize()")
         # Resolve projected source: in-memory or disk-lazy
@@ -875,7 +880,8 @@ class PBasexBasis:
                 )
             selected_centers = self.radial_centers[center_mask]
 
-        # --- resolve solver row mask ---
+        # --- resolve solver row mask and row selector ---
+        flat_row_mask_final: NDArray[np.bool_] | None
         if isinstance(grid, PolarSamplingGrid):
             full_shape = (self.n_theta, self.geometry.rmax + 1)
             radii_2d = np.broadcast_to(
@@ -894,18 +900,8 @@ class PBasexBasis:
                 raise ValueError(
                     "selection must retain at least one positive-weight solver row"
                 )
-            # Build design matrix: slice each CSR block by rows and columns
-            design_blocks = []
-            for order in selected_orders:
-                if self._loaded_from is not None and order not in (
-                    self._projected or {}
-                ):
-                    csr = self._load_order(order)
-                else:
-                    csr = projected_source[order]
-                sub = csr[row_mask_2d.ravel(), :][:, center_mask]
-                design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
-            design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
+            row_selector = row_mask_2d.ravel()
+            flat_row_mask_final = None if fit_radius is None else row_selector
         else:
             # Cartesian
             cart_grid = grid
@@ -930,6 +926,17 @@ class PBasexBasis:
                 raise ValueError(
                     "selection must retain at least one positive-weight solver row"
                 )
+            valid_flat = cart_grid.valid.ravel()
+            row_selector = row_mask.ravel()[valid_flat]
+            flat_row_mask_final = None if fit_radius is None else row_selector
+
+        # --- expensive: load CSR orders, assemble design, SVD ---
+        reporter = _make_progress_reporter(
+            "factorize",
+            resolved_progress,
+            total=None,
+        )
+        with reporter:
             design_blocks = []
             for order in selected_orders:
                 if self._loaded_from is not None and order not in (
@@ -938,50 +945,33 @@ class PBasexBasis:
                     csr = self._load_order(order)
                 else:
                     csr = projected_source[order]
-                row_selector = row_mask.ravel()[cart_grid.valid.ravel()]
                 sub = csr[row_selector, :][:, center_mask]
                 design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
             design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
 
-        if design.shape[0] == 0 or design.shape[1] == 0:
-            raise ValueError(
-                "selection must retain at least one solver row and one basis column"
+            if design.shape[0] == 0 or design.shape[1] == 0:
+                raise ValueError(
+                    "selection must retain at least one solver row and one basis column"
+                )
+
+            factors = factorize_weighted(design, solver_weights, dtype=resolved_dtype)
+
+            selected_order_array = np.array(selected_orders, dtype=np.int64)
+            selected_order_array.setflags(write=False)
+            selected_centers.setflags(write=False)
+
+            return PBasex._create_validated(
+                geometry=self.geometry,
+                legendre_orders=selected_order_array,
+                radial_centers=selected_centers,
+                fwhm=self.fwhm,
+                sampling=self.sampling,
+                dtype=resolved_dtype,
+                grid=grid,
+                factors=factors,
+                weights=solver_weights,
+                row_mask=flat_row_mask_final,
             )
-
-        factors = factorize_weighted(design, solver_weights, dtype=resolved_dtype)
-
-        # Build row mask for transform-time data selection
-        if isinstance(grid, PolarSamplingGrid):
-            flat_row_mask: NDArray[np.bool_] | None = (
-                None if fit_radius is None else row_mask_2d.ravel()
-            )
-        else:
-            # Cartesian: row_selector selects fit_radius rows from valid data
-            cart_grid = grid
-            assert isinstance(cart_grid, CartesianSamplingGrid)
-            if fit_radius is None:
-                flat_row_mask = None
-            else:
-                # Select fit_radius rows from the valid grid points.
-                valid_flat = cart_grid.valid.ravel()
-                flat_row_mask = row_mask.ravel()[valid_flat]
-
-        selected_order_array = np.array(selected_orders, dtype=np.int64)
-        selected_order_array.setflags(write=False)
-        selected_centers.setflags(write=False)
-
-        return PBasex._create_validated(
-            geometry=self.geometry,
-            legendre_orders=selected_order_array,
-            radial_centers=selected_centers,
-            fwhm=self.fwhm,
-            sampling=self.sampling,
-            dtype=resolved_dtype,
-            grid=grid,
-            factors=factors,
-            weights=solver_weights,
-            row_mask=flat_row_mask,
-        )
 
     _SCHEMA_VERSION = 2
 

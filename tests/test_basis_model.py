@@ -689,6 +689,121 @@ class TestPBasexBasisFactorize:
         assert result.coefficients.shape[0] == 1
 
 
+def test_factorize_owns_elapsed_reporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    basis = PBasexBasis(
+        (10, 10),
+        legendre_orders=[0],
+        rmax=3,
+        n_theta=4,
+    ).prepare(progress=False)
+    created: list[_RecordingReporter] = []
+
+    def recording_factory(
+        operation: str,
+        setting: object,
+        *,
+        total: int | None,
+    ) -> _RecordingReporter:
+        assert operation == "factorize"
+        assert setting is True
+        assert total is None
+        reporter = _RecordingReporter(total)
+        created.append(reporter)
+        return reporter
+
+    monkeypatch.setattr(
+        basis_module,
+        "_make_progress_reporter",
+        recording_factory,
+    )
+
+    basis.factorize(progress=True)
+
+    assert len(created) == 1
+    assert created[0].entered
+    assert created[0].exited
+    assert created[0].increments == []
+
+
+@pytest.mark.parametrize(
+    ("progress", "error"),
+    [
+        ("always", ValueError),
+        (None, TypeError),
+        (1, TypeError),
+    ],
+)
+def test_factorize_rejects_invalid_progress(
+    progress: object,
+    error: type[Exception],
+) -> None:
+    basis = PBasexBasis((10, 10), rmax=3, n_theta=4).prepare(progress=False)
+    with pytest.raises(error, match="progress"):
+        basis.factorize(progress=progress)
+
+
+def test_factorize_progress_preserves_model_factors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    basis = PBasexBasis(
+        (10, 10),
+        legendre_orders=[0],
+        rmax=3,
+        n_theta=4,
+    ).prepare(progress=False)
+    disabled = basis.factorize(progress=False)
+    with monkeypatch.context() as context:
+        context.setattr(
+            basis_module,
+            "_make_progress_reporter",
+            lambda operation, setting, *, total: _RecordingReporter(total),
+        )
+        enabled = basis.factorize(progress=True)
+
+    np.testing.assert_array_equal(disabled.factors.u, enabled.factors.u)
+    np.testing.assert_array_equal(disabled.factors.s, enabled.factors.s)
+    np.testing.assert_array_equal(disabled.factors.vh, enabled.factors.vh)
+
+
+def test_factorize_failure_closes_reporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    basis = PBasexBasis(
+        (10, 10),
+        legendre_orders=[0],
+        rmax=3,
+        n_theta=4,
+    ).prepare(progress=False)
+    reporter = _RecordingReporter(None)
+    monkeypatch.setattr(
+        basis_module,
+        "_make_progress_reporter",
+        lambda operation, setting, *, total: reporter,
+    )
+
+    def failing_factorization(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("SVD failure")
+
+    monkeypatch.setattr(
+        basis_module,
+        "factorize_weighted",
+        failing_factorization,
+    )
+
+    with pytest.raises(RuntimeError, match="SVD failure"):
+        basis.factorize(progress=True)
+
+    assert reporter.exited
+
+
 class TestPBasexBasisPersistence:
     """Tests for basis save() and load()."""
 

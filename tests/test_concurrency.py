@@ -548,3 +548,41 @@ def test_preserve_loaded_orders_when_another_order_fails(tmp_path, monkeypatch) 
     assert 0 in loaded._projected_loaded, (
         "order 0 should remain loaded after order 2 failure"
     )
+
+
+def test_concurrent_prepare_creates_only_leader_reporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=1)
+    created: list[object] = []
+    created_lock = threading.Lock()
+
+    class Reporter:
+        def __enter__(self) -> Reporter:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def advance(self, completed: int) -> None:
+            return None
+
+    def factory(*args: object, **kwargs: object) -> Reporter:
+        reporter = Reporter()
+        with created_lock:
+            created.append(reporter)
+        return reporter
+
+    monkeypatch.setattr(basis_module, "_make_progress_reporter", factory)
+    threads = [
+        threading.Thread(target=basis.prepare, kwargs={"progress": True})
+        for _ in range(5)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(created) == 1
