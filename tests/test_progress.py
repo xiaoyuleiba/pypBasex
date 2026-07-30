@@ -1,12 +1,15 @@
 """Unit tests for progress mode validation and environment selection."""
 
 import builtins
+import io
 
 import pytest
 
 from pypbasex._progress import (
+    _make_progress_reporter,
     _progress_enabled,
     _ProgressReporter,
+    _TextRenderer,
     _validate_progress,
 )
 
@@ -60,6 +63,72 @@ def test_auto_progress_detects_jupyter_kernel(
 def test_boolean_progress_overrides_interactivity() -> None:
     assert _progress_enabled(True, stream=_Stream(False))
     assert not _progress_enabled(False, stream=_Stream(True))
+
+
+def test_enabled_reporter_does_not_import_tqdm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_import = builtins.__import__
+
+    def guarded_import(
+        name: str,
+        globals: dict[str, object] | None = None,
+        locals: dict[str, object] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> object:
+        if name == "tqdm" or name.startswith("tqdm."):
+            raise AssertionError("progress reporting imported tqdm")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+
+    reporter = _make_progress_reporter("prepare", True, total=1)
+
+    assert isinstance(reporter, _ProgressReporter)
+
+
+class _TextStream(io.StringIO):
+    def __init__(self) -> None:
+        super().__init__()
+        self.flush_count = 0
+
+    def flush(self) -> None:
+        self.flush_count += 1
+        super().flush()
+
+
+def test_text_renderer_replaces_line_and_flushes() -> None:
+    stream = _TextStream()
+    renderer = _TextRenderer(stream=stream)
+
+    renderer.render("long status")
+    renderer.render("short")
+
+    assert stream.getvalue() == "\rlong status\rshort      "
+    assert stream.flush_count == 2
+
+
+def test_text_renderer_closes_with_exactly_one_newline() -> None:
+    stream = _TextStream()
+    renderer = _TextRenderer(stream=stream)
+    renderer.render("status")
+
+    renderer.close()
+    renderer.close()
+
+    assert stream.getvalue() == "\rstatus\n"
+    assert stream.flush_count == 2
+
+
+def test_empty_text_renderer_closes_without_output() -> None:
+    stream = _TextStream()
+    renderer = _TextRenderer(stream=stream)
+
+    renderer.close()
+
+    assert stream.getvalue() == ""
+    assert stream.flush_count == 0
 
 
 class _Clock:

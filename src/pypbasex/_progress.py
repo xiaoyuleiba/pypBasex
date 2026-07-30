@@ -66,24 +66,34 @@ def _format_duration(duration: float) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-class _TqdmRenderer:
-    def __init__(self) -> None:
-        from tqdm.auto import tqdm
+class _TextStream(Protocol):
+    def write(self, text: str) -> object: ...
 
-        self._bar = tqdm(
-            total=1,
-            bar_format="{desc}",
-            dynamic_ncols=True,
-            leave=True,
-            disable=False,
-        )
+    def flush(self) -> object: ...
+
+
+class _TextRenderer:
+    def __init__(self, *, stream: _TextStream | None = None) -> None:
+        self._stream = sys.stderr if stream is None else stream
+        self._previous_width = 0
+        self._rendered = False
+        self._closed = False
 
     def render(self, text: str) -> None:
-        self._bar.set_description_str(text, refresh=False)
-        self._bar.refresh()
+        padding = " " * max(0, self._previous_width - len(text))
+        self._stream.write(f"\r{text}{padding}")
+        self._stream.flush()
+        self._previous_width = len(text)
+        self._rendered = True
 
     def close(self) -> None:
-        self._bar.close()
+        if self._closed:
+            return
+        self._closed = True
+        if not self._rendered:
+            return
+        self._stream.write("\n")
+        self._stream.flush()
 
 
 # ── Reporter lifecycle ─────────────────────────────────────────────────────
@@ -225,8 +235,8 @@ def _make_progress_reporter(
 ) -> _ProgressReporter | _NullProgressReporter:
     if not _progress_enabled(setting):
         return _NullProgressReporter()
-    try:
-        renderer = _TqdmRenderer()
-    except Exception:
-        return _NullProgressReporter()
-    return _ProgressReporter(operation, total=total, renderer=renderer)
+    return _ProgressReporter(
+        operation,
+        total=total,
+        renderer=_TextRenderer(),
+    )
