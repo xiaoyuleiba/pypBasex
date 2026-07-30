@@ -258,6 +258,166 @@ class TestPBasexBasisPrepare:
             basis.sampling = "cartesian"
 
 
+class _RecordingReporter:
+    def __init__(self, total: int | None) -> None:
+        self.total = total
+        self.increments: list[int] = []
+        self.entered = False
+        self.exited = False
+
+    def __enter__(self) -> _RecordingReporter:
+        self.entered = True
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        self.exited = True
+        return False
+
+    def advance(self, completed: int) -> None:
+        self.increments.append(completed)
+
+
+def test_serial_prepare_reports_every_completed_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    created: list[_RecordingReporter] = []
+
+    def recording_factory(
+        operation: str,
+        setting: object,
+        *,
+        total: int | None,
+    ) -> _RecordingReporter:
+        assert operation == "prepare"
+        assert setting is True
+        reporter = _RecordingReporter(total)
+        created.append(reporter)
+        return reporter
+
+    monkeypatch.setattr(
+        basis_module,
+        "_make_progress_reporter",
+        recording_factory,
+    )
+    basis = PBasexBasis(
+        (10, 10),
+        legendre_orders=[0, 2],
+        rmax=3,
+        n_theta=4,
+        radial_step=1,
+    )
+
+    basis.prepare(progress=True)
+
+    assert len(created) == 1
+    assert created[0].total == 8
+    assert sum(created[0].increments) == 8
+    assert created[0].entered
+    assert created[0].exited
+
+
+@pytest.mark.parametrize(
+    ("progress", "error"),
+    [
+        ("always", ValueError),
+        (None, TypeError),
+        (1, TypeError),
+    ],
+)
+def test_prepare_rejects_invalid_progress_before_state_change(
+    progress: object,
+    error: type[Exception],
+) -> None:
+    basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
+    with pytest.raises(error, match="progress"):
+        basis.prepare(progress=progress)
+    assert basis._state is _BasisState.CONFIGURED
+
+
+def test_ready_prepare_does_not_create_reporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
+    basis.prepare(progress=False)
+    monkeypatch.setattr(
+        basis_module,
+        "_make_progress_reporter",
+        lambda *args, **kwargs: pytest.fail("reporter must not be created"),
+    )
+    assert basis.prepare(progress=True) is basis
+
+
+def test_serial_prepare_progress_preserves_projected_arrays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    config = {
+        "image_shape": (10, 10),
+        "legendre_orders": [0, 2],
+        "rmax": 3,
+        "n_theta": 4,
+        "radial_step": 1,
+    }
+    disabled = PBasexBasis(**config).prepare(progress=False)
+    with monkeypatch.context() as context:
+        context.setattr(
+            basis_module,
+            "_make_progress_reporter",
+            lambda operation, setting, *, total: _RecordingReporter(total),
+        )
+        enabled = PBasexBasis(**config).prepare(progress=True)
+
+    assert disabled._projected is not None
+    assert enabled._projected is not None
+    for order in disabled._projected:
+        np.testing.assert_array_equal(
+            disabled._projected[order].toarray(),
+            enabled._projected[order].toarray(),
+        )
+
+
+def test_prepare_failure_closes_reporter_and_rolls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.basis_model as basis_module
+
+    reporter = _RecordingReporter(8)
+    monkeypatch.setattr(
+        basis_module,
+        "_make_progress_reporter",
+        lambda operation, setting, *, total: reporter,
+    )
+
+    def failing_projection(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("projection failure")
+
+    monkeypatch.setattr(
+        basis_module,
+        "project_polar_block",
+        failing_projection,
+    )
+    basis = PBasexBasis(
+        (10, 10),
+        legendre_orders=[0, 2],
+        rmax=3,
+        n_theta=4,
+        radial_step=1,
+    )
+
+    with pytest.raises(RuntimeError, match="projection failure"):
+        basis.prepare(progress=True)
+
+    assert reporter.exited
+    assert basis._state is _BasisState.CONFIGURED
+    assert basis._projected is None
+    assert basis._grid is None
+
+
 class TestPBasexBasisFactorize:
     """Tests for factorize() with subset selection."""
 
@@ -1910,7 +2070,7 @@ class TestJoblibParallel:
 
         original_prepare_parallel = PBasexBasis._prepare_parallel
 
-        def failing_parallel(self_obj: object) -> object:
+        def failing_parallel(self_obj: object, **keywords: object) -> object:
             raise RuntimeError("simulated worker failure")
 
         monkeypatch.setattr(

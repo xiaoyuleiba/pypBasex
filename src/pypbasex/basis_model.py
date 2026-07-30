@@ -6,6 +6,7 @@ import enum
 import os
 import shutil
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future
 from numbers import Real
 from pathlib import Path
@@ -29,6 +30,11 @@ from pypbasex._artifact_io import (
     write_cartesian_grid_files,
     write_metadata_json,
     write_polar_grid_files,
+)
+from pypbasex._progress import (
+    ProgressSetting,
+    _make_progress_reporter,
+    _validate_progress,
 )
 from pypbasex._validation import (
     finite_real as _finite_real,
@@ -525,6 +531,8 @@ class PBasexBasis:
 
     def _prepare_serial(
         self,
+        *,
+        on_columns_completed: Callable[[int], None],
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid | CartesianSamplingGrid]:
         """Generate projected basis deterministically in the current process."""
         resolved_dtype = self.dtype
@@ -535,20 +543,26 @@ class PBasexBasis:
                 dtype=resolved_dtype,
             )
             projected: dict[int, csr_array] = {}
+            n_centers = self.radial_centers.size
             for order in self.legendre_orders:
                 order_int = int(order)
-                dense = project_polar_block(
-                    grid.radii,
-                    np.cos(grid.theta),
-                    self.radial_centers,
-                    order_int,
-                    fwhm=self.fwhm,
-                    projection_step=self.projection_step,
-                    projection_cutoff=self.projection_cutoff,
-                    dtype=resolved_dtype,
-                )
-                n_theta, n_radius, n_centers = dense.shape
-                dense_2d = dense.reshape(n_theta * n_radius, n_centers)
+                n_rows = self.n_theta * (self.geometry.rmax + 1)
+                dense_2d = np.empty((n_rows, n_centers), dtype=resolved_dtype)
+                for start in range(0, n_centers, 64):
+                    stop = min(start + 64, n_centers)
+                    dense_chunk = project_polar_block(
+                        grid.radii,
+                        np.cos(grid.theta),
+                        self.radial_centers[start:stop],
+                        order_int,
+                        fwhm=self.fwhm,
+                        projection_step=self.projection_step,
+                        projection_cutoff=self.projection_cutoff,
+                        dtype=resolved_dtype,
+                    )
+                    n_theta, n_radius, _ = dense_chunk.shape
+                    dense_2d[:, start:stop] = dense_chunk.reshape(n_rows, stop - start)
+                    on_columns_completed(stop - start)
                 projected[order_int] = csr_array(dense_2d)
             return projected, grid
         else:
@@ -557,23 +571,32 @@ class PBasexBasis:
                 dtype=resolved_dtype,
             )
             projected = {}
+            n_centers = self.radial_centers.size
+            n_rows = int(np.count_nonzero(grid.valid))
             for order in self.legendre_orders:
                 order_int = int(order)
-                dense = project_cartesian_block(
-                    grid.radii[grid.valid],
-                    grid.detector_cosine[grid.valid],
-                    self.radial_centers,
-                    order_int,
-                    fwhm=self.fwhm,
-                    projection_step=self.projection_step,
-                    projection_cutoff=self.projection_cutoff,
-                    dtype=resolved_dtype,
-                )
-                projected[order_int] = csr_array(dense)
+                dense_2d = np.empty((n_rows, n_centers), dtype=resolved_dtype)
+                for start in range(0, n_centers, 64):
+                    stop = min(start + 64, n_centers)
+                    dense_chunk = project_cartesian_block(
+                        grid.radii[grid.valid],
+                        grid.detector_cosine[grid.valid],
+                        self.radial_centers[start:stop],
+                        order_int,
+                        fwhm=self.fwhm,
+                        projection_step=self.projection_step,
+                        projection_cutoff=self.projection_cutoff,
+                        dtype=resolved_dtype,
+                    )
+                    dense_2d[:, start:stop] = dense_chunk
+                    on_columns_completed(stop - start)
+                projected[order_int] = csr_array(dense_2d)
             return projected, grid
 
     def _prepare_parallel(
         self,
+        *,
+        on_columns_completed: Callable[[int], None],
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid | CartesianSamplingGrid]:
         """Generate projected basis using joblib parallel workers.
 
@@ -663,7 +686,7 @@ class PBasexBasis:
 
         return projected, grid
 
-    def prepare(self) -> PBasexBasis:
+    def prepare(self, *, progress: ProgressSetting = "auto") -> PBasexBasis:
         """Generate the projected basis and transition to READY.
 
         Idempotent — a ready basis returns immediately.  Concurrent callers
@@ -671,7 +694,12 @@ class PBasexBasis:
         ``Future``, and subsequent callers block on ``future.result()``,
         receiving the identical success or failure.  A fresh call after a
         failed preparation may retry.
+
+        *progress* controls display: ``"auto"`` (default), ``True``, or
+        ``False``.
         """
+        resolved_progress = _validate_progress(progress)
+
         # Fast path: already ready (no lock needed for read).
         if self._state is _BasisState.READY:
             return self
@@ -700,11 +728,21 @@ class PBasexBasis:
         assert self._state is _BasisState.PREPARING
         projected: dict[int, csr_array]
         grid: PolarSamplingGrid | CartesianSamplingGrid
+        reporter = _make_progress_reporter(
+            "prepare",
+            resolved_progress,
+            total=self.legendre_orders.size * self.radial_centers.size,
+        )
         try:
-            if self.n_jobs == 1:
-                projected, grid = self._prepare_serial()
-            else:
-                projected, grid = self._prepare_parallel()
+            with reporter:
+                if self.n_jobs == 1:
+                    projected, grid = self._prepare_serial(
+                        on_columns_completed=reporter.advance,
+                    )
+                else:
+                    projected, grid = self._prepare_parallel(
+                        on_columns_completed=reporter.advance,
+                    )
         except BaseException as exc:
             with self._prepare_lock:
                 self._state = _BasisState.CONFIGURED
