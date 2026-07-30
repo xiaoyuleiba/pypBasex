@@ -1111,23 +1111,24 @@ class TestPBasexBasisPersistence:
         with pytest.raises(PBasexArtifactIntegrityError):
             PBasexBasis.load(target)
 
-    def test_load_rejects_extra_file_not_in_digests(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
-        """An extra file not listed in digests must be rejected."""
-
+    def test_load_ignores_unrelated_directory_entries(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Basis loading must inspect only required artifact files."""
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
         )
         basis.prepare()
-        target = str(tmp_path / "extra_basis")
+        target = tmp_path / "basis_with_notes"
         basis.save(target)
 
-        # Add an extra file
-        extra = os.path.join(target, "extra_file.txt")
-        with open(extra, "w") as f:
-            f.write("intruder")
+        (target / ".DS_Store").write_bytes(b"macOS metadata")
+        (target / "notes.txt").write_text("user notes\n", encoding="utf-8")
+        notes_dir = target / "analysis"
+        notes_dir.mkdir()
+        (notes_dir / "README.md").write_text("analysis notes\n", encoding="utf-8")
 
-        with pytest.raises(PBasexArtifactIntegrityError, match="unexpected file"):
-            PBasexBasis.load(target)
+        loaded = PBasexBasis.load(target)
+
+        np.testing.assert_array_equal(loaded.radial_centers, basis.radial_centers)
 
     def test_artifact_rejects_relative_path_with_dotdot(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """Digest entries with .. segments are rejected."""

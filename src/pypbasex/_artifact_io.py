@@ -55,19 +55,20 @@ def verify_digests(
 
     * every path in *expected_digests* is a safe normalized **relative** path
       confined to *source_dir* (no ``..`` traversal, no absolute paths);
-    * no **extra** files exist under *source_dir* that are not listed in
-      *expected_digests*;
+    * every required parent directory and file is not a symbolic link;
     * every digest string is a 64-character hex string.
+
+    Unrelated entries in *source_dir* are not enumerated or inspected.
 
     Raises
     ------
     PBasexArtifactIntegrityError
-        A file is missing or has mismatched content.
+        A required path is missing, is a symbolic link, or has mismatched content.
     PBasexArtifactFormatError
         A digest value is malformed or a path is unsafe.
     """
-    # --- 1. Validate expected digest entries ---
     seen: set[str] = set()
+    normalized_paths: dict[str, str] = {}
     for rel_path, expected_hex in expected_digests.items():
         normalized = _validate_relative_path(rel_path)
         if normalized in seen:
@@ -76,6 +77,7 @@ def verify_digests(
                 f"(from {rel_path!r})"
             )
         seen.add(normalized)
+        normalized_paths[rel_path] = normalized
         if not isinstance(expected_hex, str) or len(expected_hex) != 64:
             raise PBasexArtifactFormatError(
                 f"malformed digest for {rel_path!r}: {expected_hex!r}"
@@ -87,22 +89,23 @@ def verify_digests(
                 f"non-hex digest for {rel_path!r}: {expected_hex!r}"
             )
 
-    # --- 2. Reject symlinked directories before checking files ---
-    _ALLOWED_EXTRA = {"metadata.json"}
-    expected_set = {source_dir / p for p in expected_digests}
-    for root, dirs, files in os.walk(source_dir):
-        for d in list(dirs):
-            dpath = Path(root) / d
-            if _path_is_symlink(dpath):
-                rel = str(dpath.relative_to(source_dir))
+    for rel_path, expected_hex in expected_digests.items():
+        normalized = normalized_paths[rel_path]
+        relative = Path(normalized)
+        parent = source_dir
+        for part in relative.parts[:-1]:
+            parent = parent / part
+            if _path_is_symlink(parent):
                 raise PBasexArtifactIntegrityError(
-                    f"symlink directory not allowed in artifact: {rel}"
+                    f"symlink directory not allowed in artifact: "
+                    f"{parent.relative_to(source_dir)}"
+                )
+            if not parent.is_dir():
+                raise PBasexArtifactIntegrityError(
+                    f"artifact file missing during digest verification: {rel_path}"
                 )
 
-    # --- 3. Check every expected file exists and matches ---
-    for rel_path, expected_hex in expected_digests.items():
-        file_path = source_dir / rel_path
-        # Reject symlinks — a symlinked required file is suspicious.
+        file_path = source_dir / relative
         if _path_is_symlink(file_path):
             raise PBasexArtifactIntegrityError(
                 f"symlink not allowed in artifact: {rel_path}"
@@ -116,22 +119,6 @@ def verify_digests(
             raise PBasexArtifactIntegrityError(
                 f"digest mismatch for {rel_path}: expected {expected_hex}, got {actual}"
             )
-
-    # --- 4. Check no extra files exist ---
-    for root, dirs, files in os.walk(source_dir):
-        for fname in files:
-            actual = Path(root) / fname
-            if actual not in expected_set:
-                rel = str(actual.relative_to(source_dir))
-                if rel not in _ALLOWED_EXTRA:
-                    # Also reject symlinked extra files
-                    if _path_is_symlink(actual):
-                        raise PBasexArtifactIntegrityError(
-                            f"symlink not allowed in artifact: {rel}"
-                        )
-                    raise PBasexArtifactIntegrityError(
-                        f"unexpected file in artifact: {rel}"
-                    )
 
 
 # ---------------------------------------------------------------------------

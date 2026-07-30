@@ -173,6 +173,22 @@ class TestPBasexPersistence:
         result = loaded.transform(np.ones((10, 10)))
         assert result.coefficients.shape[0] == 2
 
+    def test_model_load_ignores_unrelated_directory_entries(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Model loading must inspect only required artifact files."""
+        model = _prepare_basis().factorize()
+        target = tmp_path / "model_with_notes"
+        model.save(target, compression="uncompressed")
+
+        (target / ".DS_Store").write_bytes(b"macOS metadata")
+        (target / "notes.txt").write_text("user notes\n", encoding="utf-8")
+        notes_dir = target / "analysis"
+        notes_dir.mkdir()
+        (notes_dir / "README.md").write_text("analysis notes\n", encoding="utf-8")
+
+        loaded = PBasex.load(target)
+
+        np.testing.assert_array_equal(loaded.radial_centers, model.radial_centers)
+
     def test_model_save_default_compression(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         basis = _prepare_basis()
         model = basis.factorize()
@@ -749,6 +765,20 @@ class TestPBasexPersistence:
         centers_path = os.path.join(target, "radial_centers.npy")
         os.remove(centers_path)
         os.symlink("/etc/hosts", centers_path)
+
+        with pytest.raises(PBasexArtifactIntegrityError, match="symlink"):
+            PBasex.load(target)
+
+    def test_model_load_rejects_symlinked_dir(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """A symlink used as a required model directory must be rejected."""
+        model = _prepare_basis().factorize()
+        target = tmp_path / "symlink_dir_model"
+        model.save(target, compression="uncompressed")
+
+        sampling_grid = target / "sampling_grid"
+        moved_grid = tmp_path / "real_sampling_grid"
+        sampling_grid.rename(moved_grid)
+        sampling_grid.symlink_to(moved_grid, target_is_directory=True)
 
         with pytest.raises(PBasexArtifactIntegrityError, match="symlink"):
             PBasex.load(target)

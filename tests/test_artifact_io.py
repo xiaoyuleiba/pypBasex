@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from pypbasex._artifact_io import load_metadata_json, strict_load_npy
+from pypbasex._artifact_io import (
+    load_metadata_json,
+    sha256_hex,
+    strict_load_npy,
+    verify_digests,
+)
 from pypbasex.errors import PBasexArtifactFormatError
 
 
@@ -71,3 +76,19 @@ def test_strict_load_npz_rejects_hidden_object_member(tmp_path) -> None:  # type
             arrays_meta=arrays_meta,
             rel_name="svd_u.npz",
         )
+
+
+def test_verify_digests_does_not_walk_artifact_directory(
+    tmp_path, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Digest verification must access only manifest-named paths."""
+    required = tmp_path / "required.bin"
+    required.write_bytes(b"required")
+    (tmp_path / ".DS_Store").write_bytes(b"unrelated")
+
+    def fail_walk(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("artifact directory must not be walked")
+
+    monkeypatch.setattr("pypbasex._artifact_io.os.walk", fail_walk)
+
+    verify_digests(tmp_path, {"required.bin": sha256_hex(required)})
