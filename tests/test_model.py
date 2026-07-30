@@ -132,10 +132,20 @@ class TestPBasexTransform:
         result2 = model.transform(np.ones((10, 10)), progress=False)
         np.testing.assert_array_equal(result1.coefficients, result2.coefficients)
 
-    def test_model_does_not_retain_projected_basis(self) -> None:
+    def test_model_owns_projected_basis_without_retaining_source_basis(self) -> None:
         basis = _prepare_basis()
         model = basis.factorize()
-        assert not hasattr(model, "_projected")
+        expected = {
+            order: block.toarray().copy()
+            for order, block in model._projected.items()
+        }
+        del basis
+
+        result = model.transform(np.ones((10, 10)), progress=False)
+
+        assert result.fitted_input.ndim == 2
+        for order, values in expected.items():
+            np.testing.assert_array_equal(model._projected[order].toarray(), values)
 
     def test_transform_native_shapes_match_sampling(self) -> None:
         # Polar: fitted_input shape == (n_theta, rmax + 1)
@@ -419,6 +429,20 @@ class TestPBasexTransform:
             np.testing.assert_allclose(
                 getattr(result_on, field), getattr(result_off, field)
             )
+
+    def test_fitted_input_covers_rows_excluded_from_fit_radius(self) -> None:
+        basis = _prepare_basis(sampling="polar", radial_step=1)
+        model = basis.factorize(fit_radius=(1.0, 2.0))
+        result = model.transform(np.ones((10, 10)), progress=False)
+        expected = sum(
+            (
+                model._projected[int(order)] @ result.coefficients[index]
+                for index, order in enumerate(model.legendre_orders)
+            ),
+            start=np.zeros(model._projected[0].shape[0]),
+        ).reshape(4, 4)
+
+        np.testing.assert_allclose(result.fitted_input, expected)
 
 
 class TestPBasexValidation:

@@ -32,7 +32,6 @@ from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.errors import PBasexArtifactFormatError
 from pypbasex.forward import build_calc_projection, build_fitted_input
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-from pypbasex.projection import project_cartesian_block, project_polar_block
 from pypbasex.result import PBasexResult, build_result
 from pypbasex.sampling import (
     CartesianSamplingGrid,
@@ -62,8 +61,13 @@ class PBasex:
     """
 
     __slots__ = (
+        "_arrays_meta_at_load",
+        "_digests_at_load",
         "_grid",
         "_initialized",
+        "_loaded_from",
+        "_order_locks",
+        "_projected",
         "_row_mask",
         "dtype",
         "factors",
@@ -93,6 +97,10 @@ class PBasex:
         projection_step: float,
         projection_cutoff: float,
         row_mask: NDArray[np.bool_] | None = None,
+        projected: dict[int, object] | None = None,
+        loaded_from: str | None = None,
+        arrays_meta_at_load: dict[str, object] | None = None,
+        digests_at_load: dict[str, str] | None = None,
     ) -> None:
         if _token is not _CONSTRUCTION_TOKEN:
             raise TypeError(
@@ -114,6 +122,15 @@ class PBasex:
         if row_mask is not None:
             row_mask.setflags(write=False)
         self._row_mask = row_mask
+        self._projected = projected if projected is not None else {}
+        self._loaded_from = loaded_from
+        self._arrays_meta_at_load = (
+            arrays_meta_at_load if arrays_meta_at_load is not None else {}
+        )
+        self._digests_at_load = (
+            digests_at_load if digests_at_load is not None else {}
+        )
+        self._order_locks: dict[int, object] = {}
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -209,51 +226,61 @@ class PBasex:
                 self.radial_centers.size,
             )
 
-            # --- Evaluate fitted input on native grid ---
-            resolved_dtype = self.dtype
+            # --- Evaluate fitted input using model-owned CSR operators ---
             from scipy.sparse import csr_array
 
-            if isinstance(self._grid, PolarSamplingGrid):
-                detector_cosine = np.cos(self._grid.theta).astype(
-                    resolved_dtype, copy=False
-                )
-                projected: dict[int, csr_array] = {}
-                for order in self.legendre_orders:
-                    order_int = int(order)
-                    block = project_polar_block(
-                        self._grid.radii,
-                        detector_cosine,
-                        self.radial_centers,
-                        order_int,
-                        fwhm=self.fwhm,
-                        projection_step=self.projection_step,
-                        projection_cutoff=self.projection_cutoff,
-                        dtype=resolved_dtype,
-                    )
-                    # Reshape to (n_theta * n_radii, n_centers) for CSR
-                    n_rows = block.shape[0] * block.shape[1]
-                    projected[order_int] = csr_array(
-                        block.reshape(n_rows, self.radial_centers.size)
-                    )
+            if self._projected:
+                projected = {
+                    int(order): self._get_projected_order(int(order))
+                    for order in self.legendre_orders
+                }
             else:
-                assert isinstance(self._grid, CartesianSamplingGrid)
-                valid = self._grid.valid
-                flat_radii = self._grid.radii[valid]
-                flat_cosine = self._grid.detector_cosine[valid]
+                # Temporary bridge: compute CSR on-the-fly for loaded models
+                # without stored projected files (removed in Task 5)
+                from pypbasex.projection import (
+                    project_cartesian_block,
+                    project_polar_block,
+                )
+                resolved_dtype = self.dtype
                 projected = {}
-                for order in self.legendre_orders:
-                    order_int = int(order)
-                    block = project_cartesian_block(
-                        flat_radii,
-                        flat_cosine,
-                        self.radial_centers,
-                        order_int,
-                        fwhm=self.fwhm,
-                        projection_step=self.projection_step,
-                        projection_cutoff=self.projection_cutoff,
-                        dtype=resolved_dtype,
+                if isinstance(self._grid, PolarSamplingGrid):
+                    detector_cosine = np.cos(self._grid.theta).astype(
+                        resolved_dtype, copy=False
                     )
-                    projected[order_int] = csr_array(block)
+                    for order in self.legendre_orders:
+                        order_int = int(order)
+                        block = project_polar_block(
+                            self._grid.radii,
+                            detector_cosine,
+                            self.radial_centers,
+                            order_int,
+                            fwhm=self.fwhm,
+                            projection_step=self.projection_step,
+                            projection_cutoff=self.projection_cutoff,
+                            dtype=resolved_dtype,
+                        )
+                        n_rows = block.shape[0] * block.shape[1]
+                        projected[order_int] = csr_array(
+                            block.reshape(n_rows, self.radial_centers.size)
+                        )
+                else:
+                    assert isinstance(self._grid, CartesianSamplingGrid)
+                    valid = self._grid.valid
+                    flat_radii = self._grid.radii[valid]
+                    flat_cosine = self._grid.detector_cosine[valid]
+                    for order in self.legendre_orders:
+                        order_int = int(order)
+                        block = project_cartesian_block(
+                            flat_radii,
+                            flat_cosine,
+                            self.radial_centers,
+                            order_int,
+                            fwhm=self.fwhm,
+                            projection_step=self.projection_step,
+                            projection_cutoff=self.projection_cutoff,
+                            dtype=resolved_dtype,
+                        )
+                        projected[order_int] = csr_array(block)
 
             fitted_input = build_fitted_input(
                 grid=self._grid,
@@ -276,6 +303,21 @@ class PBasex:
                 dtype=self.dtype,
                 advance=reporter.advance,
             )
+
+    def _get_projected_order(self, order: int) -> object:
+        """Return a read-only CSR block for *order*, loading it if necessary."""
+        if order in self._projected:
+            return self._projected[order]
+        if self._loaded_from is not None:
+            # Disk-loaded model without projected files; compute on-the-fly
+            # (Task 5 will replace this with lazy CSR loading)
+            raise RuntimeError(
+                f"projected order {order} not yet loaded "
+                f"(schema 3 model; regenerate with schema 4)"
+            )
+        raise RuntimeError(
+            f"projected order {order} is unavailable"
+        )
 
     _SCHEMA_VERSION = 3
 
@@ -564,6 +606,8 @@ class PBasex:
             projection_step=_projection_step,
             projection_cutoff=_projection_cutoff,
             row_mask=row_mask,
+            projected={},
+            loaded_from=str(source),
         )
 
     @classmethod
@@ -582,9 +626,14 @@ class PBasex:
         projection_step: float,
         projection_cutoff: float,
         row_mask: NDArray[np.bool_] | None = None,
+        projected: dict[int, object] | None = None,
+        loaded_from: str | None = None,
+        arrays_meta_at_load: dict[str, object] | None = None,
+        digests_at_load: dict[str, str] | None = None,
     ) -> PBasex:
         """Single validated internal construction path."""
         from pypbasex._validation import floating_dtype, positive_real
+        from scipy.sparse import csr_array
 
         resolved_dtype = floating_dtype(dtype)
         if sampling not in ("polar", "cartesian"):
@@ -732,6 +781,44 @@ class PBasex:
         # Freeze grid arrays inside _create_validated
         freeze_grid_arrays(grid)
 
+        # Validate projected CSR blocks
+        resolved_projected: dict[int, object]
+        if projected is not None and len(projected) > 0:
+            if set(projected) != {int(order) for order in legendre_orders}:
+                raise PBasexArtifactFormatError(
+                    "projected orders must match legendre_orders"
+                )
+            for order, block in projected.items():
+                if not isinstance(block, csr_array):
+                    raise PBasexArtifactFormatError(
+                        f"projected order {order} must be a csr_array"
+                    )
+                if block.shape != (full_rows, n_centers):
+                    raise PBasexArtifactFormatError(
+                        f"projected order {order} has shape {block.shape}, "
+                        f"expected {(full_rows, n_centers)}"
+                    )
+                if block.dtype != resolved_dtype:
+                    raise PBasexArtifactFormatError(
+                        f"projected order {order} dtype {block.dtype} "
+                        f"!= configured {resolved_dtype}"
+                    )
+                if not np.all(np.isfinite(block.data)):
+                    raise PBasexArtifactFormatError(
+                        f"projected order {order} contains non-finite values"
+                    )
+                if np.any(block.data == 0.0):
+                    raise PBasexArtifactFormatError(
+                        f"projected order {order} contains explicit zeros"
+                    )
+                if not block.has_canonical_format:
+                    raise PBasexArtifactFormatError(
+                        f"projected order {order} is not canonical CSR"
+                    )
+            resolved_projected = projected
+        else:
+            resolved_projected = {}
+
         # Freeze all owned arrays
         legendre_orders.setflags(write=False)
         radial_centers.setflags(write=False)
@@ -757,6 +844,13 @@ class PBasex:
         object.__setattr__(instance, "factors", factors)
         object.__setattr__(instance, "weights", weights)
         object.__setattr__(instance, "_row_mask", row_mask)
+        object.__setattr__(instance, "_projected", resolved_projected)
+        object.__setattr__(instance, "_loaded_from", loaded_from)
+        object.__setattr__(instance, "_arrays_meta_at_load",
+                            arrays_meta_at_load if arrays_meta_at_load is not None else {})
+        object.__setattr__(instance, "_digests_at_load",
+                            digests_at_load if digests_at_load is not None else {})
+        object.__setattr__(instance, "_order_locks", {})
         object.__setattr__(instance, "_initialized", True)
         return instance
 

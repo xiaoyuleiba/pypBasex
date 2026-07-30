@@ -804,6 +804,21 @@ def test_factorize_failure_closes_reporter(
     assert reporter.exited
 
 
+def test_factorized_model_owns_selected_native_projection() -> None:
+    """Model must own an independent copy of the full-native projected block."""
+    basis = PBasexBasis(
+        (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=1
+    ).prepare()
+    model = basis.factorize(
+        legendre_orders=[2],
+        radial_center_range=(1.0, 3.0),
+    )
+
+    assert set(model._projected) == {2}
+    # basis._projected[2] has all columns; model._projected[2] has subset
+    assert not model._projected[2].data.flags.writeable
+
+
 class TestPBasexBasisPersistence:
     """Tests for basis save() and load()."""
 
