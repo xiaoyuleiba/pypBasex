@@ -25,7 +25,6 @@
 | `tests/test_model.py` | Public transform, project, and persistence behavior |
 | `tests/test_basis_model.py` | Factorization ownership and full-domain selection |
 | `tests/test_concurrency.py` | Lazy model CSR loading under concurrent transforms |
-| `tests/test_progress.py` | Project reporter behavior |
 | `benchmarks/benchmark_calc_projection_parallel.py` | Serial versus `loky` feasibility benchmark |
 | `tests/test_calc_projection_benchmark.py` | Benchmark CLI smoke coverage |
 | `docs/superpowers/reports/2026-07-30-calc-projection-parallel.md` | Measured feasibility decision |
@@ -588,6 +587,7 @@ git commit -m "feat: retain native sparse projection in models"
 - Modify: `tests/test_model.py`
 - Modify: `src/pypbasex/forward.py`
 - Modify: `src/pypbasex/model.py`
+- Modify: `src/pypbasex/_progress.py`
 
 - [ ] **Step 1: Write failing fast Cartesian projection test**
 
@@ -664,6 +664,49 @@ def test_project_rejects_wrong_type_and_incompatible_result() -> None:
     other_result = other.transform(np.ones((12, 12)), progress=False)
     with pytest.raises(ValueError, match="incompatible"):
         model.project(other_result, progress=False)
+
+
+def test_project_progress_uses_direct_projection_work_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypbasex.model as model_module
+
+    captured: dict[str, object] = {}
+
+    class Reporter:
+        def __enter__(self) -> Reporter:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def advance(self, completed: int) -> None:
+            return None
+
+    def factory(
+        operation: str,
+        setting: object,
+        *,
+        total: int | None,
+    ) -> Reporter:
+        captured.update(operation=operation, total=total)
+        return Reporter()
+
+    monkeypatch.setattr(model_module, "_make_progress_reporter", factory)
+    model = _prepare_basis(sampling="polar").factorize()
+    result = model.transform(np.ones((10, 10)), progress=False)
+    model.project(result, progress=True)
+
+    rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
+    radius = np.hypot(
+        columns - model.geometry.origin[1],
+        model.geometry.origin[0] - rows,
+    )
+    inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
+    assert captured == {
+        "operation": "project",
+        "total": model.legendre_orders.size * inside_count,
+    }
 ```
 
 - [ ] **Step 4: Implement result compatibility validation**
@@ -696,6 +739,17 @@ def _validate_project_result(self, result: object) -> PBasexResult:
 ```
 
 - [ ] **Step 5: Implement `project()`**
+
+First widen the progress operation type:
+
+```python
+ProgressOperation: TypeAlias = Literal[
+    "prepare",
+    "factorize",
+    "transform",
+    "project",
+]
+```
 
 Use:
 
@@ -775,7 +829,7 @@ shape `(10, 10)`.
 Run:
 
 ```bash
-uv run pytest tests/test_forward.py tests/test_model.py -q
+uv run pytest tests/test_forward.py tests/test_model.py tests/test_progress.py -q
 ```
 
 Expected: all tests PASS.
@@ -783,7 +837,11 @@ Expected: all tests PASS.
 - [ ] **Step 8: Commit the public projection interface**
 
 ```bash
-git add src/pypbasex/forward.py src/pypbasex/model.py tests/test_model.py
+git add \
+  src/pypbasex/_progress.py \
+  src/pypbasex/forward.py \
+  src/pypbasex/model.py \
+  tests/test_model.py
 git commit -m "feat: add on-demand detector projection"
 ```
 
@@ -1053,12 +1111,10 @@ git add \
 git commit -m "feat: persist model native projection operators"
 ```
 
-### Task 6: Align Progress, Documentation, and Existing Tests
+### Task 6: Align Documentation and Existing Tests
 
 **Files:**
 
-- Modify: `src/pypbasex/_progress.py`
-- Modify: `tests/test_progress.py`
 - Modify: `tests/test_package.py`
 - Modify: `tests/test_benchmark.py`
 - Modify: `benchmarks/benchmark_model_lifecycle.py`
@@ -1067,46 +1123,7 @@ git commit -m "feat: persist model native projection operators"
 - Modify: `docs/superpowers/specs/2026-07-30-progress-reporting-design.md`
 - Modify: `docs/superpowers/specs/2026-07-30-transform-fitted-outputs-design.md`
 
-- [ ] **Step 1: Write failing project progress test**
-
-Add a reporter factory test that calls:
-
-```python
-model = _prepare_basis(sampling="polar").factorize()
-result = model.transform(np.ones((10, 10)), progress=False)
-model.project(result, progress=True)
-```
-
-Assert the captured operation is `"project"` and the total equals
-`n_orders * inside_count`.
-
-- [ ] **Step 2: Run progress test and verify RED**
-
-Run:
-
-```bash
-uv run pytest tests/test_progress.py -q
-```
-
-Expected: FAIL because `ProgressOperation` does not accept `"project"` or the
-expected reporter assertion is absent.
-
-- [ ] **Step 3: Extend progress operation typing**
-
-Change:
-
-```python
-ProgressOperation: TypeAlias = Literal[
-    "prepare",
-    "factorize",
-    "transform",
-    "project",
-]
-```
-
-Keep renderer behavior unchanged.
-
-- [ ] **Step 4: Replace old calc-projection assertions throughout tests**
+- [ ] **Step 1: Replace old calc-projection assertions throughout tests**
 
 Use:
 
@@ -1117,7 +1134,7 @@ calc_projection = model.project(result, progress=False)
 
 Do not add compatibility access through `result.calc_projection`.
 
-- [ ] **Step 5: Update lifecycle benchmark equivalence**
+- [ ] **Step 2: Update lifecycle benchmark equivalence**
 
 Keep transform timing as transform-only. Add a separate timed `project` phase:
 
@@ -1132,7 +1149,7 @@ results["project"] = _timed(_do_project, warmup=1, repeats=repeats)
 
 Compare loaded and in-memory projected arrays independently.
 
-- [ ] **Step 6: Update public documentation**
+- [ ] **Step 3: Update public documentation**
 
 README quick start must show:
 
@@ -1153,7 +1170,7 @@ an explicit pointer to
 `2026-07-30-transform-project-separation-design.md` instead of silently rewriting
 their historical decisions.
 
-- [ ] **Step 7: Run affected tests**
+- [ ] **Step 4: Run affected tests**
 
 Run:
 
@@ -1168,12 +1185,10 @@ uv run pytest \
 
 Expected: all tests PASS.
 
-- [ ] **Step 8: Commit documentation and progress alignment**
+- [ ] **Step 5: Commit documentation and test alignment**
 
 ```bash
 git add \
-  src/pypbasex/_progress.py \
-  tests/test_progress.py \
   tests/test_package.py \
   tests/test_benchmark.py \
   benchmarks/benchmark_model_lifecycle.py \
