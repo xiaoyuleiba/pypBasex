@@ -30,8 +30,9 @@ from pypbasex._progress import (
 )
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.errors import PBasexArtifactFormatError
-from pypbasex.forward import build_fitted_outputs
+from pypbasex.forward import build_calc_projection, build_fitted_input
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
+from pypbasex.projection import project_cartesian_block, project_polar_block
 from pypbasex.result import PBasexResult, build_result
 from pypbasex.sampling import (
     CartesianSamplingGrid,
@@ -160,12 +161,12 @@ class PBasex:
             self.geometry.origin[0] - rows,
         )
         inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
-        native_extra = (
+        native_rows = (
             self._grid.theta.size * self._grid.radii.size
             if isinstance(self._grid, PolarSamplingGrid)
-            else 0
+            else int(np.count_nonzero(self._grid.valid))
         )
-        total = self.legendre_orders.size * (inside_count + native_extra) + (
+        total = self.legendre_orders.size * native_rows + (
             inside_count if reconstruct else 0
         )
 
@@ -208,15 +209,57 @@ class PBasex:
                 self.radial_centers.size,
             )
 
-            fitted_input, _ = build_fitted_outputs(
-                geometry=self.geometry,
+            # --- Evaluate fitted input on native grid ---
+            resolved_dtype = self.dtype
+            from scipy.sparse import csr_array
+
+            if isinstance(self._grid, PolarSamplingGrid):
+                detector_cosine = np.cos(self._grid.theta).astype(
+                    resolved_dtype, copy=False
+                )
+                projected: dict[int, csr_array] = {}
+                for order in self.legendre_orders:
+                    order_int = int(order)
+                    block = project_polar_block(
+                        self._grid.radii,
+                        detector_cosine,
+                        self.radial_centers,
+                        order_int,
+                        fwhm=self.fwhm,
+                        projection_step=self.projection_step,
+                        projection_cutoff=self.projection_cutoff,
+                        dtype=resolved_dtype,
+                    )
+                    # Reshape to (n_theta * n_radii, n_centers) for CSR
+                    n_rows = block.shape[0] * block.shape[1]
+                    projected[order_int] = csr_array(
+                        block.reshape(n_rows, self.radial_centers.size)
+                    )
+            else:
+                assert isinstance(self._grid, CartesianSamplingGrid)
+                valid = self._grid.valid
+                flat_radii = self._grid.radii[valid]
+                flat_cosine = self._grid.detector_cosine[valid]
+                projected = {}
+                for order in self.legendre_orders:
+                    order_int = int(order)
+                    block = project_cartesian_block(
+                        flat_radii,
+                        flat_cosine,
+                        self.radial_centers,
+                        order_int,
+                        fwhm=self.fwhm,
+                        projection_step=self.projection_step,
+                        projection_cutoff=self.projection_cutoff,
+                        dtype=resolved_dtype,
+                    )
+                    projected[order_int] = csr_array(block)
+
+            fitted_input = build_fitted_input(
                 grid=self._grid,
-                radial_centers=self.radial_centers,
+                projected=projected,
                 legendre_orders=self.legendre_orders,
                 coefficients=coefficients,
-                fwhm=self.fwhm,
-                projection_step=self.projection_step,
-                projection_cutoff=self.projection_cutoff,
                 dtype=self.dtype,
                 advance=reporter.advance,
             )

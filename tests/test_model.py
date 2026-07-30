@@ -196,14 +196,14 @@ class TestPBasexTransform:
         )
         inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
         native_count = 4 * 4  # n_theta * (rmax+1)
-        expected_total = 2 * (inside_count + native_count) + inside_count
+        expected_total = 2 * native_count + inside_count
         assert recorder.total == expected_total
         assert sum(recorder.increments) == expected_total
 
     def test_transform_progress_total_cartesian(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Progress total has zero native_extra for cartesian backend."""
+        """Progress total uses native valid rows for cartesian backend."""
         import pypbasex.model as model_module
 
         class _Recorder:
@@ -245,7 +245,8 @@ class TestPBasexTransform:
             model.geometry.origin[0] - rows,
         )
         inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
-        expected_total = 2 * inside_count + inside_count
+        native_valid = int(np.count_nonzero(model._grid.valid))
+        expected_total = 2 * native_valid + inside_count
         assert recorder.total == expected_total
         assert sum(recorder.increments) == expected_total
 
@@ -294,7 +295,7 @@ class TestPBasexTransform:
         )
         inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
         native_count = 4 * 4
-        expected_total = 2 * (inside_count + native_count)
+        expected_total = 2 * native_count
         assert recorder.total == expected_total
 
     def test_transform_forward_failure_cleans_up_reporter(

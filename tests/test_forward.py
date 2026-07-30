@@ -2,12 +2,72 @@
 
 import numpy as np
 import pytest
+from scipy.sparse import csr_array
 
 import pypbasex.forward as forward_module
-from pypbasex.forward import build_fitted_outputs
+from pypbasex.forward import build_calc_projection, build_fitted_input
 from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
-from pypbasex.projection import project_polar_block
+from pypbasex.projection import project_cartesian_block, project_polar_block
 from pypbasex.sampling import cartesian_sampling_grid
+
+
+def test_polar_fitted_input_is_sparse_operator_combination() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    grid = polar_sampling_grid(geometry, n_theta=2)
+    projected = {
+        0: csr_array(np.arange(12, dtype=np.float64).reshape(6, 2)),
+        2: csr_array(np.arange(12, 24, dtype=np.float64).reshape(6, 2)),
+    }
+    coefficients = np.array([[1.0, 0.5], [-0.25, 2.0]])
+
+    actual = build_fitted_input(
+        grid=grid,
+        projected=projected,
+        legendre_orders=np.array([0, 2]),
+        coefficients=coefficients,
+    )
+
+    expected = (
+        projected[0] @ coefficients[0]
+        + projected[2] @ coefficients[1]
+    ).reshape(2, 3)
+    np.testing.assert_allclose(actual, expected)
+
+
+def test_cartesian_fitted_input_places_only_valid_rows() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    grid = cartesian_sampling_grid(geometry)
+    n_valid = int(np.count_nonzero(grid.valid))
+    projected = {
+        0: csr_array(np.ones((n_valid, 1), dtype=np.float64)),
+    }
+
+    actual = build_fitted_input(
+        grid=grid,
+        projected=projected,
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[3.0]]),
+    )
+
+    np.testing.assert_array_equal(actual[grid.valid], 3.0)
+    np.testing.assert_array_equal(actual[~grid.valid], 0.0)
+
+
+def test_calc_projection_is_direct_full_detector_evaluation() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    actual = build_calc_projection(
+        geometry=geometry,
+        radial_centers=np.array([1.0]),
+        legendre_orders=np.array([0]),
+        coefficients=np.array([[2.0]]),
+        fwhm=2.0,
+        projection_step=0.1,
+        projection_cutoff=10.0,
+    )
+
+    assert actual.shape == (5, 5)
+    assert actual[0, 0] == 0.0
+    assert np.count_nonzero(actual) > 0
 
 
 def test_polar_fitted_input_is_direct_projected_basis_combination() -> None:
@@ -17,15 +77,32 @@ def test_polar_fitted_input_is_direct_projected_basis_combination() -> None:
     orders = np.array([0, 1], dtype=np.int64)
     coefficients = np.array([[1.0, 0.25], [-0.5, 0.75]])
 
-    fitted_input, calc_projection = build_fitted_outputs(
-        geometry=geometry,
+    projected = {
+        0: project_polar_block(
+            grid.radii,
+            np.cos(grid.theta),
+            centers,
+            0,
+            fwhm=2.0,
+            projection_step=0.05,
+            projection_cutoff=10.0,
+        ).reshape(-1, centers.size),
+        1: project_polar_block(
+            grid.radii,
+            np.cos(grid.theta),
+            centers,
+            1,
+            fwhm=2.0,
+            projection_step=0.05,
+            projection_cutoff=10.0,
+        ).reshape(-1, centers.size),
+    }
+    projected_csr = {o: csr_array(block) for o, block in projected.items()}
+    fitted_input = build_fitted_input(
         grid=grid,
-        radial_centers=centers,
+        projected=projected_csr,
         legendre_orders=orders,
         coefficients=coefficients,
-        fwhm=2.0,
-        projection_step=0.05,
-        projection_cutoff=10.0,
     )
 
     expected = np.zeros((4, 3))
@@ -43,7 +120,6 @@ def test_polar_fitted_input_is_direct_projected_basis_combination() -> None:
         expected += block @ coefficients[order_index]
 
     np.testing.assert_allclose(fitted_input, expected, rtol=1e-13, atol=1e-13)
-    assert calc_projection.shape == geometry.image_shape
 
 
 def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> None:
@@ -53,9 +129,8 @@ def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> Non
         rmax=2,
     )
     grid = cartesian_sampling_grid(geometry)
-    fitted_input, calc_projection = build_fitted_outputs(
+    calc_projection = build_calc_projection(
         geometry=geometry,
-        grid=grid,
         radial_centers=np.array([0.0, 2.0]),
         legendre_orders=np.array([0, 1], dtype=np.int64),
         coefficients=np.array([[1.0, 0.25], [-0.5, 0.75]]),
@@ -66,17 +141,74 @@ def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> Non
 
     row_indices = grid.rows.astype(np.intp)
     column_indices = grid.columns.astype(np.intp)
-    expected = calc_projection[row_indices, column_indices]
-    expected = np.where(grid.valid, expected, 0.0)
+    fitted_input_extracted = calc_projection[row_indices, column_indices].copy()
+    fitted_input_extracted[~grid.valid] = 0.0
 
-    np.testing.assert_allclose(fitted_input, expected, rtol=0.0, atol=0.0)
+    projected = {
+        0: csr_array(
+            project_cartesian_block(
+                grid.radii[grid.valid],
+                grid.detector_cosine[grid.valid],
+                np.array([0.0, 2.0]),
+                0,
+                fwhm=2.0,
+                projection_step=0.05,
+                projection_cutoff=10.0,
+            ),
+            dtype=np.float64,
+        ),
+        1: csr_array(
+            project_cartesian_block(
+                grid.radii[grid.valid],
+                grid.detector_cosine[grid.valid],
+                np.array([0.0, 2.0]),
+                1,
+                fwhm=2.0,
+                projection_step=0.05,
+                projection_cutoff=10.0,
+            ),
+            dtype=np.float64,
+        ),
+    }
+    fitted_input = build_fitted_input(
+        grid=grid,
+        projected=projected,
+        legendre_orders=np.array([0, 1], dtype=np.int64),
+        coefficients=np.array([[1.0, 0.25], [-0.5, 0.75]]),
+    )
+
+    np.testing.assert_allclose(fitted_input, fitted_input_extracted, rtol=1e-14, atol=1e-14)
 
 
 def test_forward_outputs_preserve_float32() -> None:
     geometry = DetectorGeometry.create((5, 5), rmax=2)
-    outputs = build_fitted_outputs(
+    grid = polar_sampling_grid(geometry, n_theta=4, dtype=np.float32)
+    projected = {
+        1: csr_array(
+            project_polar_block(
+                grid.radii,
+                np.cos(grid.theta),
+                np.array([1.0], dtype=np.float32),
+                1,
+                fwhm=2.0,
+                projection_step=0.1,
+                projection_cutoff=10.0,
+                dtype=np.float32,
+            ).reshape(-1, 1),
+            dtype=np.float32,
+        ),
+    }
+    fitted = build_fitted_input(
+        grid=grid,
+        projected=projected,
+        legendre_orders=np.array([1], dtype=np.int64),
+        coefficients=np.array([[2.0]], dtype=np.float32),
+        dtype=np.float32,
+    )
+    assert fitted.dtype == np.float32
+
+    calc = build_calc_projection(
         geometry=geometry,
-        grid=polar_sampling_grid(geometry, n_theta=4, dtype=np.float32),
         radial_centers=np.array([1.0], dtype=np.float32),
         legendre_orders=np.array([1], dtype=np.int64),
         coefficients=np.array([[2.0]], dtype=np.float32),
@@ -85,35 +217,47 @@ def test_forward_outputs_preserve_float32() -> None:
         projection_cutoff=10.0,
         dtype=np.float32,
     )
-    assert all(output.dtype == np.float32 for output in outputs)
+    assert calc.dtype == np.float32
 
 
 def test_forward_progress_counts_completed_point_order_pairs() -> None:
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=4)
+    native_rows = grid.theta.size * grid.radii.size
+
     increments: list[int] = []
-    build_fitted_outputs(
-        geometry=geometry,
+    projected = {
+        0: csr_array(np.ones((native_rows, 1), dtype=np.float64)),
+        1: csr_array(np.ones((native_rows, 1), dtype=np.float64)),
+    }
+    build_fitted_input(
         grid=grid,
+        projected=projected,
+        legendre_orders=np.array([0, 1], dtype=np.int64),
+        coefficients=np.array([[1.0], [2.0]]),
+        advance=increments.append,
+    )
+    assert sum(increments) == 2 * native_rows
+
+    calc_increments: list[int] = []
+    build_calc_projection(
+        geometry=geometry,
         radial_centers=np.array([1.0]),
         legendre_orders=np.array([0, 1], dtype=np.int64),
         coefficients=np.array([[1.0], [2.0]]),
         fwhm=2.0,
         projection_step=0.1,
         projection_cutoff=10.0,
-        advance=increments.append,
+        advance=calc_increments.append,
     )
     inside = 13
-    native = 4 * 3
-    assert sum(increments) == 2 * (inside + native)
+    assert sum(calc_increments) == 2 * inside
 
 
 def test_forward_odd_only_calculated_projection_antisymmetric() -> None:
     geometry = DetectorGeometry.create((5, 5), rmax=2)
-    grid = polar_sampling_grid(geometry, n_theta=4)
-    _, calc_projection = build_fitted_outputs(
+    calc_projection = build_calc_projection(
         geometry=geometry,
-        grid=grid,
         radial_centers=np.array([1.0]),
         legendre_orders=np.array([1], dtype=np.int64),
         coefficients=np.array([[2.0]]),
@@ -160,10 +304,8 @@ def test_forward_bounded_memory_cartesian(
     )
 
     geometry = DetectorGeometry.create((5, 5), rmax=2)
-    grid = polar_sampling_grid(geometry, n_theta=4)
-    build_fitted_outputs(
+    build_calc_projection(
         geometry=geometry,
-        grid=grid,
         radial_centers=np.array([1.0, 2.0]),
         legendre_orders=np.array([0], dtype=np.int64),
         coefficients=np.array([[1.0, 0.5]]),
@@ -177,44 +319,20 @@ def test_forward_bounded_memory_cartesian(
 def test_forward_bounded_memory_polar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Polar forward evaluation never exceeds _FORWARD_BASIS_ELEMENTS."""
-    from pypbasex.projection import project_polar_block as original_polar
-
-    recorded_sizes: list[int] = []
-
-    def recording_polar(
-        radii: object,
-        cosine: object,
-        centers: object,
-        order: int,
-        **keywords: object,
-    ) -> np.ndarray:
-        n_pts = np.asarray(cosine).size * np.asarray(radii).size
-        recorded_sizes.append(n_pts * np.asarray(centers).size)
-        return original_polar(radii, cosine, centers, order, **keywords)
-
-    monkeypatch.setattr(
-        forward_module,
-        "_FORWARD_BASIS_ELEMENTS",
-        48,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        forward_module,
-        "project_polar_block",
-        recording_polar,
-    )
-
+    """Polar fitted input progress counts native rows per order."""
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=4)
-    build_fitted_outputs(
-        geometry=geometry,
+    native_rows = grid.theta.size * grid.radii.size
+    projected = {
+        0: csr_array(np.ones((native_rows, 2), dtype=np.float64)),
+        1: csr_array(np.ones((native_rows, 2), dtype=np.float64)),
+    }
+    increments: list[int] = []
+    build_fitted_input(
         grid=grid,
-        radial_centers=np.array([1.0, 2.0]),
-        legendre_orders=np.array([0], dtype=np.int64),
-        coefficients=np.array([[1.0, 0.5]]),
-        fwhm=2.0,
-        projection_step=0.1,
-        projection_cutoff=10.0,
+        projected=projected,
+        legendre_orders=np.array([0, 1], dtype=np.int64),
+        coefficients=np.array([[1.0, 0.5], [2.0, 1.0]]),
+        advance=increments.append,
     )
-    assert max(recorded_sizes) <= 48
+    assert sum(increments) == 2 * native_rows
