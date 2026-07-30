@@ -16,6 +16,7 @@ basis or model.
 
 * Load valid basis and model artifacts when their directories contain unrelated
   files or subdirectories.
+* Never enumerate or inspect all entries in an imported artifact directory.
 * Continue to require the complete, exact pypBasex digest and array manifests.
 * Continue to validate every required file's path, SHA-256 digest, array schema,
   and numerical metadata.
@@ -56,9 +57,15 @@ requested scope.
 
 ## Design
 
-`verify_digests()` will stop recursively rejecting filesystem entries that are
-absent from `expected_digests`. It will iterate over the digest manifest and
-validate only declared files.
+`PBasexBasis.load()` and `PBasex.load()` will not enumerate the imported
+directory. After reading `metadata.json`, they derive the exact required file set
+from the artifact kind, sampling backend, model compression, row-mask presence,
+and Legendre orders. The existing exact digest-manifest validation ensures that
+the manifest contains precisely this set.
+
+`verify_digests()` will not walk, list, glob, or scan the artifact directory. It
+will iterate over the already validated digest manifest and access only the
+required paths named by that manifest.
 
 For each declared relative path, validation will proceed from the artifact root
 through every parent component to the file:
@@ -74,9 +81,9 @@ therefore continue to reject missing or extra digest keys. Their exact `arrays`
 manifest checks also remain unchanged.
 
 An undeclared entry has no effect on loading, regardless of its filename,
-location, file type, contents, or symbolic-link status. This is safe because the
-loader does not open, traverse, or otherwise consume it. A symbolic link remains
-invalid when it occupies any path component required to reach a declared file.
+location, file type, contents, or symbolic-link status. The loader neither
+enumerates nor accesses it. A symbolic link remains invalid when it occupies any
+path component required to reach a declared file.
 
 ## Error Behavior
 
@@ -91,6 +98,8 @@ Existing error categories remain unchanged:
 
 Tests will cover both `PBasexBasis.load()` and `PBasex.load()` with:
 
+* verification that digest checking does not call the existing recursive
+  directory-walk mechanism;
 * a top-level `.DS_Store`;
 * a top-level text note;
 * an unrelated nested directory containing arbitrary files;
