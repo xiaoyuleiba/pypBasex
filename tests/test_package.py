@@ -1,5 +1,7 @@
 """Tests for the public package surface."""
 
+from pathlib import Path
+
 import pytest
 
 import pypbasex
@@ -44,3 +46,9 @@ def test_no_old_pbasex_constructor_export() -> None:
     from pypbasex.model import PBasex as ModelPBasex
 
     assert pypbasex.PBasex is ModelPBasex
+
+
+def test_core_dependencies_do_not_include_tqdm() -> None:
+    pyproject = Path("pyproject.toml").read_text()
+
+    assert '"tqdm' not in pyproject

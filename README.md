@@ -31,10 +31,11 @@ thresholds.
 
 ## Progress Reporting
 
-`prepare()` and `factorize()` default to `progress="auto"`. They display through
-`tqdm.auto` in Jupyter and interactive terminals and remain silent when output
-is redirected. Pass `progress=True` to force output or `progress=False` to
-disable it.
+`prepare()` and `factorize()` default to `progress="auto"`. They update one
+plain-text status line in Jupyter and interactive terminals and remain silent
+when output is redirected. Pass `progress=True` to force output or
+`progress=False` to disable it. Progress reporting uses the Python standard
+library and does not require a notebook widget package.
 
 ```python
 basis.prepare(progress="auto")
