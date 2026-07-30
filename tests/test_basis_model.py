@@ -2217,3 +2217,73 @@ class TestJoblibParallel:
             f"8 workers ({len(tasks_8)} tasks) should produce more tasks "
             f"than 2 workers ({len(tasks_2)} tasks)"
         )
+
+    def test_parallel_prepare_reports_completed_columns(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import pypbasex.basis_model as basis_module
+
+        created: list[_RecordingReporter] = []
+
+        def recording_factory(
+            operation: str,
+            setting: object,
+            *,
+            total: int | None,
+        ) -> _RecordingReporter:
+            reporter = _RecordingReporter(total)
+            created.append(reporter)
+            return reporter
+
+        monkeypatch.setattr(
+            basis_module,
+            "_make_progress_reporter",
+            recording_factory,
+        )
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=1,
+            n_jobs=2,
+        )
+
+        basis.prepare(progress=True)
+
+        assert len(created) == 1
+        assert created[0].total == 8
+        assert sum(created[0].increments) == 8
+        assert all(increment > 0 for increment in created[0].increments)
+
+    def test_parallel_worker_returns_flushed_column_count(self, tmp_path) -> None:
+        from pypbasex.basis_model import _parallel_worker
+        from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
+
+        grid = polar_sampling_grid(DetectorGeometry.create((10, 10), rmax=3), n_theta=4)
+        path = tmp_path / "columns.npy"
+        target = np.lib.format.open_memmap(
+            path,
+            mode="w+",
+            dtype=np.float64,
+            shape=(16, 2),
+        )
+        target.flush()
+        del target
+
+        completed = _parallel_worker(
+            task_order=0,
+            col_start=0,
+            col_stop=2,
+            fpath=str(path),
+            sampling="polar",
+            grid=grid,
+            centers=np.array([0.0, 1.0]),
+            fwhm=2.0,
+            projection_step=0.1,
+            projection_cutoff=10.0,
+            dtype=np.float64,
+        )
+
+        assert completed == 2

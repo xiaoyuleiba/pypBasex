@@ -313,11 +313,11 @@ def _parallel_worker(
     projection_step: float,
     projection_cutoff: float,
     dtype: object,
-) -> None:
+) -> int:
     """Joblib worker: compute projection columns [col_start:col_stop) for one order.
 
     Writes the result into the preallocated memmap at *fpath*.
-    Returns nothing — status is communicated via the memmap write.
+    Returns the completed column count.
     """
     import numpy as np
 
@@ -361,6 +361,7 @@ def _parallel_worker(
     arr = np.lib.format.open_memmap(fpath, mode="r+", dtype=resolved_dtype)
     arr[:, col_start:col_stop] = dense_2d
     arr.flush()
+    return col_stop - col_start
 
 
 def _make_weights(
@@ -639,7 +640,10 @@ class PBasexBasis:
 
             projected: dict[int, csr_array] = {}
             with parallel_config(backend="loky", inner_max_num_threads=1):
-                with Parallel(n_jobs=self.n_jobs) as parallel:
+                with Parallel(
+                    n_jobs=self.n_jobs,
+                    return_as="generator_unordered",
+                ) as parallel:
                     for order in self.legendre_orders:
                         order_int = int(order)
                         fpath = os.path.join(tmp_dir, f"block_order_{order_int}.npy")
@@ -658,7 +662,7 @@ class PBasexBasis:
                             n_centers,
                             self.n_jobs,
                         )
-                        parallel(
+                        completed_chunks = parallel(
                             delayed(_parallel_worker)(
                                 task_order=task_order,
                                 col_start=start,
@@ -674,6 +678,8 @@ class PBasexBasis:
                             )
                             for task_order, start, stop in tasks
                         )
+                        for completed in completed_chunks:
+                            on_columns_completed(completed)
                         dense = np.load(fpath, mmap_mode="r", allow_pickle=False)
                         projected[order_int] = csr_array(np.asarray(dense))
                         del dense
