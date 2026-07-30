@@ -141,7 +141,7 @@ class PBasex:
         ``(n_orders, rmax + 1)``.
 
         ``reconstruct`` controls whether the inverse Cartesian ``sliced`` is
-        built.  ``fitted_input`` and ``calc_projection`` are always produced.
+        built.  ``fitted_input`` is always produced.
         """
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
@@ -208,7 +208,7 @@ class PBasex:
                 self.radial_centers.size,
             )
 
-            fitted_input, calc_projection = build_fitted_outputs(
+            fitted_input, _ = build_fitted_outputs(
                 geometry=self.geometry,
                 grid=self._grid,
                 radial_centers=self.radial_centers,
@@ -228,7 +228,6 @@ class PBasex:
                 coefficients=coefficients,
                 fwhm=self.fwhm,
                 fitted_input=fitted_input,
-                calc_projection=calc_projection,
                 sampling=self.sampling,
                 reconstruct=reconstruct,
                 dtype=self.dtype,

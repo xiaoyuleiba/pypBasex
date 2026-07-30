@@ -86,7 +86,6 @@ class TestPBasexTransform:
         model = _prepare_basis().factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         assert result.fitted_input.ndim == 2
-        assert result.calc_projection.shape == (10, 10)
         assert result.sliced is not None
         assert not hasattr(result, "reconstructed")
 
@@ -98,7 +97,6 @@ class TestPBasexTransform:
             progress=False,
         )
         assert result.fitted_input.ndim == 2
-        assert result.calc_projection.shape == (10, 10)
         assert result.sliced is None
 
     def test_transform_sliced_by_default(self) -> None:
@@ -416,7 +414,7 @@ class TestPBasexTransform:
         image = np.ones((10, 10))
         result_on = model.transform(image, progress=True)
         result_off = model.transform(image, progress=False)
-        for field in ("coefficients", "fitted_input", "calc_projection", "sliced"):
+        for field in ("coefficients", "fitted_input", "sliced"):
             np.testing.assert_allclose(
                 getattr(result_on, field), getattr(result_off, field)
             )
@@ -1084,13 +1082,10 @@ class TestPBasexPersistence:
         loaded_result = loaded.transform(image, progress=False)
 
         np.testing.assert_allclose(orig_result.fitted_input, loaded_result.fitted_input)
-        np.testing.assert_allclose(
-            orig_result.calc_projection, loaded_result.calc_projection
-        )
         np.testing.assert_allclose(orig_result.sliced, loaded_result.sliced)
 
-    def test_odd_only_calc_projection_and_sliced_antisymmetric(self) -> None:
-        """Odd-order only model: calc_projection and sliced are antisymmetric."""
+    def test_odd_only_fitted_and_sliced_antisymmetric(self) -> None:
+        """Odd-order only model: fitted_input and sliced are antisymmetric."""
         basis = _prepare_basis(
             image_shape=(5, 5),
             legendre_orders=[1],
@@ -1106,8 +1101,8 @@ class TestPBasexPersistence:
         cy = int(geometry.origin[0])
 
         np.testing.assert_allclose(
-            result.calc_projection[cy - 1, cx],
-            -result.calc_projection[cy + 1, cx],
+            result.sliced[cy - 1, cx],
+            -result.sliced[cy + 1, cx],
         )
         np.testing.assert_allclose(
             result.sliced[cy - 1, cx],
