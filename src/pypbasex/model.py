@@ -41,6 +41,47 @@ from pypbasex.sampling import (
 from pypbasex.solver import SVDFactors, solve_weighted, validate_rcond
 
 
+def _validate_projected_csr_block(
+    *,
+    order: int,
+    block: object,
+    full_rows: int,
+    n_centers: int,
+    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+) -> None:
+    """Validate one projected CSR block and freeze its data, indices, indptr.
+
+    Used for both in-memory (factorized) and disk-loaded (lazy) model blocks.
+    """
+    import numpy as np
+    from scipy.sparse import csr_array
+
+    if not isinstance(block, csr_array):
+        raise PBasexArtifactFormatError(f"projected order {order} must be a csr_array")
+    if block.shape != (full_rows, n_centers):
+        raise PBasexArtifactFormatError(
+            f"projected order {order} has shape {block.shape}, "
+            f"expected {(full_rows, n_centers)}"
+        )
+    if block.dtype != dtype:
+        raise PBasexArtifactFormatError(
+            f"projected order {order} dtype {block.dtype} != configured {dtype}"
+        )
+    if not np.all(np.isfinite(block.data)):
+        raise PBasexArtifactFormatError(
+            f"projected order {order} contains non-finite values"
+        )
+    if np.any(block.data == 0.0):
+        raise PBasexArtifactFormatError(
+            f"projected order {order} contains explicit zeros"
+        )
+    if not block.has_canonical_format:
+        raise PBasexArtifactFormatError(f"projected order {order} is not canonical CSR")
+    block.data.setflags(write=False)
+    block.indices.setflags(write=False)
+    block.indptr.setflags(write=False)
+
+
 class _ConstructionToken:
     """Private sentinel — only ``factorize()`` and ``load()`` may create PBasex."""
 
@@ -128,7 +169,11 @@ class PBasex:
             arrays_meta_at_load if arrays_meta_at_load is not None else {}
         )
         self._digests_at_load = digests_at_load if digests_at_load is not None else {}
-        self._order_locks: dict[int, object] = {}
+        import threading
+
+        self._order_locks: dict[int, object] = {
+            int(order): threading.Lock() for order in legendre_orders
+        }
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -257,11 +302,10 @@ class PBasex:
             return self._projected[order]
         if self._loaded_from is None:
             raise RuntimeError(f"projected order {order} is unavailable")
-        import threading
 
         from scipy.sparse import load_npz
 
-        lock = self._order_locks.setdefault(order, threading.Lock())
+        lock = self._order_locks[order]
         with lock:
             if order in self._projected:
                 return self._projected[order]
@@ -290,6 +334,18 @@ class PBasex:
                 raise PBasexArtifactFormatError(
                     f"{rel}: nnz {block.nnz} does not match arrays metadata"
                 )
+            full_rows = (
+                self._grid.theta.size * self._grid.radii.size
+                if isinstance(self._grid, PolarSamplingGrid)
+                else int(np.count_nonzero(self._grid.valid))
+            )
+            _validate_projected_csr_block(
+                order=order,
+                block=block,
+                full_rows=full_rows,
+                n_centers=self.radial_centers.size,
+                dtype=self.dtype,
+            )
             self._projected[order] = block
             return block
 
@@ -700,8 +756,6 @@ class PBasex:
         digests_at_load: dict[str, str] | None = None,
     ) -> PBasex:
         """Single validated internal construction path."""
-        from scipy.sparse import csr_array
-
         from pypbasex._validation import floating_dtype, positive_real
 
         resolved_dtype = floating_dtype(dtype)
@@ -850,41 +904,31 @@ class PBasex:
         # Freeze grid arrays inside _create_validated
         freeze_grid_arrays(grid)
 
-        # Validate projected CSR blocks
+        # Validate projected CSR blocks using shared validator
         resolved_projected: dict[int, object]
-        if projected is not None and len(projected) > 0:
+        if loaded_from is None:
+            # In-memory model: must have exactly all selected orders
+            if projected is None or len(projected) == 0:
+                raise PBasexArtifactFormatError(
+                    "in-memory model must provide projected CSR blocks"
+                )
             if set(projected) != {int(order) for order in legendre_orders}:
                 raise PBasexArtifactFormatError(
                     "projected orders must match legendre_orders"
                 )
             for order, block in projected.items():
-                if not isinstance(block, csr_array):
-                    raise PBasexArtifactFormatError(
-                        f"projected order {order} must be a csr_array"
-                    )
-                if block.shape != (full_rows, n_centers):
-                    raise PBasexArtifactFormatError(
-                        f"projected order {order} has shape {block.shape}, "
-                        f"expected {(full_rows, n_centers)}"
-                    )
-                if block.dtype != resolved_dtype:
-                    raise PBasexArtifactFormatError(
-                        f"projected order {order} dtype {block.dtype} "
-                        f"!= configured {resolved_dtype}"
-                    )
-                if not np.all(np.isfinite(block.data)):
-                    raise PBasexArtifactFormatError(
-                        f"projected order {order} contains non-finite values"
-                    )
-                if np.any(block.data == 0.0):
-                    raise PBasexArtifactFormatError(
-                        f"projected order {order} contains explicit zeros"
-                    )
-                if not block.has_canonical_format:
-                    raise PBasexArtifactFormatError(
-                        f"projected order {order} is not canonical CSR"
-                    )
+                _validate_projected_csr_block(
+                    order=order,
+                    block=block,
+                    full_rows=full_rows,
+                    n_centers=n_centers,
+                    dtype=resolved_dtype,
+                )
             resolved_projected = projected
+        elif projected and len(projected) > 0:
+            raise PBasexArtifactFormatError(
+                "disk-loaded model must start with no decompressed projected orders"
+            )
         else:
             resolved_projected = {}
 
@@ -925,7 +969,13 @@ class PBasex:
             "_digests_at_load",
             digests_at_load if digests_at_load is not None else {},
         )
-        object.__setattr__(instance, "_order_locks", {})
+        import threading
+
+        object.__setattr__(
+            instance,
+            "_order_locks",
+            {int(order): threading.Lock() for order in legendre_orders},
+        )
         object.__setattr__(instance, "_initialized", True)
         return instance
 

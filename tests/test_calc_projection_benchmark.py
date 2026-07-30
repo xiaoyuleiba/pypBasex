@@ -37,6 +37,32 @@ def test_calc_projection_parallel_benchmark_smoke(tmp_path: Path) -> None:
     payload = json.loads(output.read_text())
     assert payload["authoritative"] is False
     assert set(payload["cases"]) == {"polar", "cartesian_subpixel"}
-    for case in payload["cases"].values():
-        assert set(case["timings"]) == {"1", "2"}
+
+    polar = payload["cases"]["polar"]
+    cart = payload["cases"]["cartesian_subpixel"]
+
+    # Both cases must have timing, equivalent, speedup, and RSS fields
+    for case in (polar, cart):
+        assert set(case["timings"]) == {"1", "2"}, f"timings: {case['timings'].keys()}"
+        assert case["equivalent"]["1"] is True
         assert case["equivalent"]["2"] is True
+        assert "speedup" in case
+        assert "1" in case["speedup"]
+        assert "2" in case["speedup"]
+        assert "rss_ratio" in case
+        assert "1" in case["rss_ratio"]
+        assert "2" in case["rss_ratio"]
+        assert "peak_rss_native" in case
+
+    # Cartesian subpixel must have fractional column origin and use direct path
+    cart_cfg = cart["cfg"]
+    assert cart_cfg["sampling"] == "cartesian"
+    cart_origin = tuple(cart_cfg["origin"])
+    assert cart_origin[1] != float(int(cart_origin[1])), (
+        "Cartesian origin column must be subpixel"
+    )
+    cart_reg = cart["regression"]
+    assert cart_reg["origin_column_is_subpixel"] is True
+    assert cart_reg["uses_direct_path"] is True, (
+        "Cartesian subpixel case must use direct path"
+    )

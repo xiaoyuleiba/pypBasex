@@ -660,7 +660,6 @@ def _check_array_metadata(
     exp_shape = expected.get("shape")
     exp_dtype_str = expected.get("dtype")
     # Critical numeric arrays must be finite regardless of metadata
-    # Critical numeric arrays must be finite regardless of metadata
     if exp_layout in ("vector", "matrix") and actual.dtype.kind in ("f", "c"):
         if not np.all(np.isfinite(actual)):
             raise PBasexArtifactFormatError(f"{fname}: contains non-finite values")
