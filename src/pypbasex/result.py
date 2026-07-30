@@ -52,7 +52,6 @@ class PBasexResult:
     ``x = column - cx`` and ``y = cy - row``.
 
     ``fitted_input`` is the fitted model evaluated on the solver's native sampling
-    grid.  ``calc_projection`` is the fitted forward projection on the full detector
     grid.  ``sliced`` is the inverse-reconstructed Cartesian distribution.
     ``sampling`` is ``"polar"`` or ``"cartesian"``.
     """
@@ -66,7 +65,6 @@ class PBasexResult:
     beta_orders: NDArray[np.int64] | None
     beta: NDArray[np.floating] | None
     fitted_input: NDArray[np.floating]
-    calc_projection: NDArray[np.floating]
     sliced: NDArray[np.floating] | None
     sampling: str
     image_shape: tuple[int, int]
@@ -83,7 +81,6 @@ def build_result(
     coefficients: ArrayLike,
     fwhm: Real,
     fitted_input: ArrayLike,
-    calc_projection: ArrayLike,
     sampling: str,
     reconstruct: bool = True,
     dtype: object = np.float64,
@@ -120,15 +117,6 @@ def build_result(
         raise ValueError("fitted_input must be two-dimensional")
     if not np.all(np.isfinite(resolved_fitted)):
         raise ValueError("fitted_input must contain only finite values")
-
-    # --- Validate calc_projection ---
-    resolved_calc = np.asarray(calc_projection, dtype=resolved_dtype)
-    if resolved_calc.shape != geometry.image_shape:
-        raise ValueError(
-            f"calc_projection must have image_shape {geometry.image_shape}"
-        )
-    if not np.all(np.isfinite(resolved_calc)):
-        raise ValueError("calc_projection must contain only finite values")
 
     update = advance if advance is not None else lambda completed: None
 
@@ -215,7 +203,6 @@ def build_result(
         beta_orders=None if beta_orders is None else _readonly(beta_orders),
         beta=None if beta is None else _readonly(beta),
         fitted_input=_readonly(resolved_fitted),
-        calc_projection=_readonly(resolved_calc),
         sliced=(None if sliced is None else _readonly(sliced)),
         sampling=sampling,
         image_shape=geometry.image_shape,

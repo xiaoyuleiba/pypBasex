@@ -586,3 +586,52 @@ def test_concurrent_prepare_creates_only_leader_reporter(
         thread.join()
 
     assert len(created) == 1
+
+
+def test_concurrent_transforms_perform_one_physical_load_per_order(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two concurrent transforms on a loaded model run one load_npz per order."""
+    import threading
+
+    import scipy.sparse
+
+    from pypbasex.model import PBasex
+
+    basis = PBasexBasis(
+        (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
+    ).prepare()
+    model = basis.factorize()
+    target = tmp_path / "model"
+    model.save(target)
+    loaded = PBasex.load(target)
+
+    physical_loads: list[str] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+    errors: list[Exception] = []
+    original_load = scipy.sparse.load_npz
+
+    def recording_load(path: str) -> object:
+        with lock:
+            physical_loads.append(path)
+        return original_load(path)
+
+    monkeypatch.setattr(scipy.sparse, "load_npz", recording_load)
+
+    def do_transform() -> None:
+        try:
+            barrier.wait()
+            loaded.transform(np.ones((10, 10)), progress=False)
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=do_transform)
+    t2 = threading.Thread(target=do_transform)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert errors == []
+    assert len(physical_loads) == loaded.legendre_orders.size

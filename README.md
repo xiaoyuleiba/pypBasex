@@ -102,8 +102,8 @@ result = model.transform(
 )
 
 fitted_input = result.fitted_input
-calc_projection = result.calc_projection
 sliced = result.sliced
+calc_projection = model.project(result, progress="auto")
 
 # Load saved artifacts
 basis = pypbasex.PBasexBasis.load("artifacts/vmi_1000_polar_basis")

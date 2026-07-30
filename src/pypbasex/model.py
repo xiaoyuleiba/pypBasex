@@ -30,7 +30,7 @@ from pypbasex._progress import (
 )
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.errors import PBasexArtifactFormatError
-from pypbasex.forward import build_fitted_outputs
+from pypbasex.forward import build_calc_projection, build_fitted_input
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
 from pypbasex.result import PBasexResult, build_result
 from pypbasex.sampling import (
@@ -39,6 +39,47 @@ from pypbasex.sampling import (
     sample_polar_image,
 )
 from pypbasex.solver import SVDFactors, solve_weighted, validate_rcond
+
+
+def _validate_projected_csr_block(
+    *,
+    order: int,
+    block: object,
+    full_rows: int,
+    n_centers: int,
+    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+) -> None:
+    """Validate one projected CSR block and freeze its data, indices, indptr.
+
+    Used for both in-memory (factorized) and disk-loaded (lazy) model blocks.
+    """
+    import numpy as np
+    from scipy.sparse import csr_array
+
+    if not isinstance(block, csr_array):
+        raise PBasexArtifactFormatError(f"projected order {order} must be a csr_array")
+    if block.shape != (full_rows, n_centers):
+        raise PBasexArtifactFormatError(
+            f"projected order {order} has shape {block.shape}, "
+            f"expected {(full_rows, n_centers)}"
+        )
+    if block.dtype != dtype:
+        raise PBasexArtifactFormatError(
+            f"projected order {order} dtype {block.dtype} != configured {dtype}"
+        )
+    if not np.all(np.isfinite(block.data)):
+        raise PBasexArtifactFormatError(
+            f"projected order {order} contains non-finite values"
+        )
+    if np.any(block.data == 0.0):
+        raise PBasexArtifactFormatError(
+            f"projected order {order} contains explicit zeros"
+        )
+    if not block.has_canonical_format:
+        raise PBasexArtifactFormatError(f"projected order {order} is not canonical CSR")
+    block.data.setflags(write=False)
+    block.indices.setflags(write=False)
+    block.indptr.setflags(write=False)
 
 
 class _ConstructionToken:
@@ -61,8 +102,13 @@ class PBasex:
     """
 
     __slots__ = (
+        "_arrays_meta_at_load",
+        "_digests_at_load",
         "_grid",
         "_initialized",
+        "_loaded_from",
+        "_order_locks",
+        "_projected",
         "_row_mask",
         "dtype",
         "factors",
@@ -92,6 +138,10 @@ class PBasex:
         projection_step: float,
         projection_cutoff: float,
         row_mask: NDArray[np.bool_] | None = None,
+        projected: dict[int, object] | None = None,
+        loaded_from: str | None = None,
+        arrays_meta_at_load: dict[str, object] | None = None,
+        digests_at_load: dict[str, str] | None = None,
     ) -> None:
         if _token is not _CONSTRUCTION_TOKEN:
             raise TypeError(
@@ -113,6 +163,17 @@ class PBasex:
         if row_mask is not None:
             row_mask.setflags(write=False)
         self._row_mask = row_mask
+        self._projected = projected if projected is not None else {}
+        self._loaded_from = loaded_from
+        self._arrays_meta_at_load = (
+            arrays_meta_at_load if arrays_meta_at_load is not None else {}
+        )
+        self._digests_at_load = digests_at_load if digests_at_load is not None else {}
+        import threading
+
+        self._order_locks: dict[int, object] = {
+            int(order): threading.Lock() for order in legendre_orders
+        }
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -141,7 +202,7 @@ class PBasex:
         ``(n_orders, rmax + 1)``.
 
         ``reconstruct`` controls whether the inverse Cartesian ``sliced`` is
-        built.  ``fitted_input`` and ``calc_projection`` are always produced.
+        built.  ``fitted_input`` is always produced.
         """
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
@@ -160,12 +221,12 @@ class PBasex:
             self.geometry.origin[0] - rows,
         )
         inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
-        native_extra = (
+        native_rows = (
             self._grid.theta.size * self._grid.radii.size
             if isinstance(self._grid, PolarSamplingGrid)
-            else 0
+            else int(np.count_nonzero(self._grid.valid))
         )
-        total = self.legendre_orders.size * (inside_count + native_extra) + (
+        total = self.legendre_orders.size * native_rows + (
             inside_count if reconstruct else 0
         )
 
@@ -208,15 +269,16 @@ class PBasex:
                 self.radial_centers.size,
             )
 
-            fitted_input, calc_projection = build_fitted_outputs(
-                geometry=self.geometry,
+            # --- Evaluate fitted input using model-owned CSR operators ---
+            projected = {
+                int(order): self._get_projected_order(int(order))
+                for order in self.legendre_orders
+            }
+            fitted_input = build_fitted_input(
                 grid=self._grid,
-                radial_centers=self.radial_centers,
+                projected=projected,
                 legendre_orders=self.legendre_orders,
                 coefficients=coefficients,
-                fwhm=self.fwhm,
-                projection_step=self.projection_step,
-                projection_cutoff=self.projection_cutoff,
                 dtype=self.dtype,
                 advance=reporter.advance,
             )
@@ -228,14 +290,153 @@ class PBasex:
                 coefficients=coefficients,
                 fwhm=self.fwhm,
                 fitted_input=fitted_input,
-                calc_projection=calc_projection,
                 sampling=self.sampling,
                 reconstruct=reconstruct,
                 dtype=self.dtype,
                 advance=reporter.advance,
             )
 
-    _SCHEMA_VERSION = 3
+    def _get_projected_order(self, order: int) -> object:
+        """Return a read-only CSR block for *order*, loading it if necessary."""
+        if order in self._projected:
+            return self._projected[order]
+        if self._loaded_from is None:
+            raise RuntimeError(f"projected order {order} is unavailable")
+
+        from scipy.sparse import load_npz
+
+        lock = self._order_locks[order]
+        with lock:
+            if order in self._projected:
+                return self._projected[order]
+            rel = f"projected/order_{order}.npz"
+            path = Path(self._loaded_from) / rel
+            expected = self._digests_at_load[rel]
+            actual = sha256_hex(path)
+            if actual != expected:
+                from pypbasex.errors import PBasexArtifactIntegrityError
+
+                raise PBasexArtifactIntegrityError(
+                    f"digest mismatch for {rel} at lazy load: "
+                    f"expected {expected}, got {actual}"
+                )
+            block = load_npz(str(path))
+            entry = self._arrays_meta_at_load[rel]
+            if list(block.shape) != entry["shape"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel}: shape {block.shape} does not match arrays metadata"
+                )
+            if block.dtype.str != entry["dtype"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel}: dtype {block.dtype.str} does not match arrays metadata"
+                )
+            if int(block.nnz) != entry["nnz"]:
+                raise PBasexArtifactFormatError(
+                    f"{rel}: nnz {block.nnz} does not match arrays metadata"
+                )
+            full_rows = (
+                self._grid.theta.size * self._grid.radii.size
+                if isinstance(self._grid, PolarSamplingGrid)
+                else int(np.count_nonzero(self._grid.valid))
+            )
+            _validate_projected_csr_block(
+                order=order,
+                block=block,
+                full_rows=full_rows,
+                n_centers=self.radial_centers.size,
+                dtype=self.dtype,
+            )
+            self._projected[order] = block
+            return block
+
+    def _validate_project_result(self, result: object) -> PBasexResult:
+        if not isinstance(result, PBasexResult):
+            raise TypeError("result must be a PBasexResult")
+        expected_fitted_shape = (
+            self._grid.valid.shape
+            if isinstance(self._grid, CartesianSamplingGrid)
+            else (self._grid.theta.size, self._grid.radii.size)
+        )
+        compatible = (
+            result.image_shape == self.geometry.image_shape
+            and result.origin == self.geometry.origin
+            and result.rmax == self.geometry.rmax
+            and result.sampling == self.sampling
+            and np.array_equal(result.legendre_orders, self.legendre_orders)
+            and np.array_equal(result.radial_centers, self.radial_centers)
+            and result.coefficients.shape
+            == (self.legendre_orders.size, self.radial_centers.size)
+            and result.coefficients.dtype == self.dtype
+            and result.fitted_input.dtype == self.dtype
+            and result.fitted_input.shape == expected_fitted_shape
+        )
+        if not compatible:
+            raise ValueError("result is incompatible with this PBasex model")
+        return result
+
+    def project(
+        self,
+        result: PBasexResult,
+        *,
+        progress: ProgressSetting = "auto",
+    ) -> NDArray[np.floating]:
+        """Evaluate the fitted forward projection on the full detector grid."""
+        resolved_progress = _validate_progress(progress)
+        resolved_result = self._validate_project_result(result)
+        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+        radius = np.hypot(
+            columns - self.geometry.origin[1],
+            self.geometry.origin[0] - rows,
+        )
+        inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
+
+        if isinstance(self._grid, CartesianSamplingGrid):
+            reflected = self._grid.reflected_columns[self._grid.valid]
+            rounded = np.rint(reflected)
+            in_bounds = (
+                np.all(reflected == rounded)
+                and np.all(rounded >= 0)
+                and np.all(rounded < self.geometry.image_shape[1])
+            )
+            if in_bounds:
+                reporter = _make_progress_reporter(
+                    "project", resolved_progress, total=inside_count
+                )
+                with reporter:
+                    projected = np.zeros(
+                        self.geometry.image_shape,
+                        dtype=self.dtype,
+                    )
+                    valid = self._grid.valid
+                    image_rows = self._grid.rows[valid].astype(np.intp)
+                    image_columns = self._grid.columns[valid].astype(np.intp)
+                    reflected_columns = rounded.astype(np.intp)
+                    values = resolved_result.fitted_input[valid]
+                    projected[image_rows, image_columns] = values
+                    projected[image_rows, reflected_columns] = values
+                    reporter.advance(inside_count)
+                projected.setflags(write=False)
+                return projected
+
+        total = self.legendre_orders.size * inside_count
+        reporter = _make_progress_reporter("project", resolved_progress, total=total)
+        with reporter:
+            projected = build_calc_projection(
+                geometry=self.geometry,
+                radial_centers=self.radial_centers,
+                legendre_orders=self.legendre_orders,
+                coefficients=resolved_result.coefficients,
+                fwhm=self.fwhm,
+                projection_step=self.projection_step,
+                projection_cutoff=self.projection_cutoff,
+                dtype=self.dtype,
+                advance=reporter.advance,
+            )
+        projected = np.array(projected, dtype=self.dtype, copy=True)
+        projected.setflags(write=False)
+        return projected
+
+    _SCHEMA_VERSION = 4
 
     def save(self, path: str, *, compression: str = "uncompressed") -> None:
         """Persist the model to *path* as a directory artifact.
@@ -333,12 +534,16 @@ class PBasex:
         )
 
         has_row_mask = metadata.get("row_mask") is not None
+        expected_orders = validate_canonical_legendre_orders(
+            metadata["legendre_orders"]
+        ).tolist()
         validate_digest_manifest(
             stored_digests_raw,
             model_required_files(
                 metadata["sampling"],
                 metadata["compression"],
                 has_row_mask,
+                expected_orders,
             ),
         )
         verify_digests(source, stored_digests_raw)
@@ -352,6 +557,7 @@ class PBasex:
             metadata["sampling"],
             metadata["compression"],
             has_row_mask,
+            expected_orders,
         )
         actual_array_keys = set(arrays_meta.keys())
         if actual_array_keys != required_files:
@@ -522,6 +728,10 @@ class PBasex:
             projection_step=_projection_step,
             projection_cutoff=_projection_cutoff,
             row_mask=row_mask,
+            projected={},
+            loaded_from=str(source),
+            arrays_meta_at_load=arrays_meta,
+            digests_at_load=dict(stored_digests_raw),
         )
 
     @classmethod
@@ -540,6 +750,10 @@ class PBasex:
         projection_step: float,
         projection_cutoff: float,
         row_mask: NDArray[np.bool_] | None = None,
+        projected: dict[int, object] | None = None,
+        loaded_from: str | None = None,
+        arrays_meta_at_load: dict[str, object] | None = None,
+        digests_at_load: dict[str, str] | None = None,
     ) -> PBasex:
         """Single validated internal construction path."""
         from pypbasex._validation import floating_dtype, positive_real
@@ -690,6 +904,34 @@ class PBasex:
         # Freeze grid arrays inside _create_validated
         freeze_grid_arrays(grid)
 
+        # Validate projected CSR blocks using shared validator
+        resolved_projected: dict[int, object]
+        if loaded_from is None:
+            # In-memory model: must have exactly all selected orders
+            if projected is None or len(projected) == 0:
+                raise PBasexArtifactFormatError(
+                    "in-memory model must provide projected CSR blocks"
+                )
+            if set(projected) != {int(order) for order in legendre_orders}:
+                raise PBasexArtifactFormatError(
+                    "projected orders must match legendre_orders"
+                )
+            for order, block in projected.items():
+                _validate_projected_csr_block(
+                    order=order,
+                    block=block,
+                    full_rows=full_rows,
+                    n_centers=n_centers,
+                    dtype=resolved_dtype,
+                )
+            resolved_projected = projected
+        elif projected and len(projected) > 0:
+            raise PBasexArtifactFormatError(
+                "disk-loaded model must start with no decompressed projected orders"
+            )
+        else:
+            resolved_projected = {}
+
         # Freeze all owned arrays
         legendre_orders.setflags(write=False)
         radial_centers.setflags(write=False)
@@ -715,6 +957,25 @@ class PBasex:
         object.__setattr__(instance, "factors", factors)
         object.__setattr__(instance, "weights", weights)
         object.__setattr__(instance, "_row_mask", row_mask)
+        object.__setattr__(instance, "_projected", resolved_projected)
+        object.__setattr__(instance, "_loaded_from", loaded_from)
+        object.__setattr__(
+            instance,
+            "_arrays_meta_at_load",
+            arrays_meta_at_load if arrays_meta_at_load is not None else {},
+        )
+        object.__setattr__(
+            instance,
+            "_digests_at_load",
+            digests_at_load if digests_at_load is not None else {},
+        )
+        import threading
+
+        object.__setattr__(
+            instance,
+            "_order_locks",
+            {int(order): threading.Lock() for order in legendre_orders},
+        )
         object.__setattr__(instance, "_initialized", True)
         return instance
 
@@ -766,6 +1027,19 @@ def _write_model_artifact(
     if model._row_mask is not None:
         _write_and_digest("row_mask.npy", model._row_mask)
 
+    # projected/
+    projected_dir = target_dir / "projected"
+    projected_dir.mkdir()
+    for order in model.legendre_orders:
+        order_int = int(order)
+        block = model._get_projected_order(order_int)
+        rel = f"projected/order_{order_int}.npz"
+        from scipy.sparse import save_npz
+
+        fpath = target_dir / rel
+        save_npz(str(fpath), block, compressed=True)
+        digests[rel] = sha256_hex(fpath)
+
     from pypbasex._artifact_io import _build_arrays_entry
 
     arrays: dict[str, object] = {}
@@ -809,6 +1083,17 @@ def _write_model_artifact(
             model._row_mask,
             finite=True,
         )
+    for order in model.legendre_orders:
+        order_int = int(order)
+        block = model._get_projected_order(order_int)
+        rel = f"projected/order_{order_int}.npz"
+        arrays[rel] = {
+            "layout": "csr",
+            "shape": list(block.shape),
+            "dtype": block.dtype.str,
+            "finite": True,
+            "nnz": int(block.nnz),
+        }
 
     metadata: dict[str, object] = {
         "schema_version": schema_version,

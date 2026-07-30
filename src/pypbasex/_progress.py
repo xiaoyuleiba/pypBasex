@@ -10,7 +10,7 @@ from types import TracebackType
 from typing import Callable, Literal, Protocol, TypeAlias
 
 ProgressSetting: TypeAlias = Literal["auto"] | bool
-ProgressOperation: TypeAlias = Literal["prepare", "factorize", "transform"]
+ProgressOperation: TypeAlias = Literal["prepare", "factorize", "transform", "project"]
 
 
 def _validate_progress(value: object) -> ProgressSetting:

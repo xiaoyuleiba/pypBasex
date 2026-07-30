@@ -938,15 +938,27 @@ class PBasexBasis:
         )
         with reporter:
             design_blocks = []
+            model_projected: dict[int, csr_array] = {}
             for order in selected_orders:
                 if self._loaded_from is not None and order not in (
                     self._projected or {}
                 ):
-                    csr = self._load_order(order)
+                    source_csr = self._load_order(order)
                 else:
-                    csr = projected_source[order]
-                sub = csr[row_selector, :][:, center_mask]
-                design_blocks.append(sub.toarray().astype(resolved_dtype, copy=False))
+                    source_csr = projected_source[order]
+                # Independent full-native CSR copy for the model
+                selected_csr = source_csr[:, center_mask].copy()
+                selected_csr.eliminate_zeros()
+                selected_csr.sort_indices()
+                selected_csr.data.setflags(write=False)
+                selected_csr.indices.setflags(write=False)
+                selected_csr.indptr.setflags(write=False)
+                model_projected[order] = selected_csr
+                # Solver subset for the dense design matrix
+                solver_csr = selected_csr[row_selector, :]
+                design_blocks.append(
+                    solver_csr.toarray().astype(resolved_dtype, copy=False)
+                )
             design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
 
             if design.shape[0] == 0 or design.shape[1] == 0:
@@ -973,6 +985,7 @@ class PBasexBasis:
                 projection_step=self.projection_step,
                 projection_cutoff=self.projection_cutoff,
                 row_mask=flat_row_mask_final,
+                projected=model_projected,
             )
 
     _SCHEMA_VERSION = 2

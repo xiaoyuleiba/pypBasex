@@ -377,6 +377,14 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         results["transform"] = _timed(_do_transform, warmup=1, repeats=repeats)
 
+        # --- 7b. Project ---
+        transform_result = model.transform(image, progress=False)
+
+        def _do_project() -> None:
+            model.project(transform_result, progress=False)
+
+        results["project"] = _timed(_do_project, warmup=1, repeats=repeats)
+
         # --- 8. Numerical equivalence ---
         eq_target = _unique_target("eq")
         model.save(eq_target, compression="uncompressed")
@@ -386,13 +394,23 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         model.save(eq_target_c, compression="compressed")
         loaded_comp = pypbasex.PBasex.load(eq_target_c)
 
-        orig_c = model.transform(image).coefficients
+        orig_r = model.transform(image)
+        orig_c = orig_r.coefficients
         eq = {
             "in_memory_vs_loaded_coefficients_match": bool(
                 np.allclose(orig_c, loaded_uncomp.transform(image).coefficients)
             ),
             "in_memory_vs_compressed_coefficients_match": bool(
                 np.allclose(orig_c, loaded_comp.transform(image).coefficients)
+            ),
+            "in_memory_vs_loaded_projection_match": bool(
+                np.allclose(
+                    model.project(orig_r, progress=False),
+                    loaded_uncomp.project(
+                        loaded_uncomp.transform(image, progress=False),
+                        progress=False,
+                    ),
+                )
             ),
             "dtype": str(model.dtype),
             "versions": {
