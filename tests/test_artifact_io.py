@@ -78,9 +78,7 @@ def test_strict_load_npz_rejects_hidden_object_member(tmp_path) -> None:  # type
         )
 
 
-def test_verify_digests_does_not_walk_artifact_directory(
-    tmp_path, monkeypatch
-) -> None:  # type: ignore[no-untyped-def]
+def test_verify_digests_does_not_walk_artifact_directory(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     """Digest verification must access only manifest-named paths."""
     required = tmp_path / "required.bin"
     required.write_bytes(b"required")
