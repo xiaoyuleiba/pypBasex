@@ -137,8 +137,7 @@ class TestPBasexTransform:
         basis = _prepare_basis()
         model = basis.factorize()
         expected = {
-            order: block.toarray().copy()
-            for order, block in model._projected.items()
+            order: block.toarray().copy() for order, block in model._projected.items()
         }
         del basis
 
@@ -299,12 +298,6 @@ class TestPBasexTransform:
 
         model.transform(np.ones((10, 10)), progress=True, reconstruct=False)
 
-        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
-        radius = np.hypot(
-            columns - model.geometry.origin[1],
-            model.geometry.origin[0] - rows,
-        )
-        inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
         native_count = 4 * 4
         expected_total = 2 * native_count
         assert recorder.total == expected_total
@@ -444,7 +437,6 @@ class TestPBasexTransform:
         ).reshape(4, 4)
 
         np.testing.assert_allclose(result.fitted_input, expected)
-
 
     def test_project_reflects_canonical_cartesian_fitted_input(
         self, monkeypatch: pytest.MonkeyPatch

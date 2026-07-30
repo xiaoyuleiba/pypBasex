@@ -12,7 +12,7 @@ from scipy.sparse import csr_array
 
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-from pypbasex.projection import project_cartesian_block, project_polar_block
+from pypbasex.projection import project_cartesian_block
 from pypbasex.sampling import CartesianSamplingGrid
 
 ProgressAdvance: TypeAlias = Callable[[int], None]
@@ -55,9 +55,7 @@ def build_fitted_input(
         return flat.reshape(grid.theta.size, grid.radii.size)
 
     if not isinstance(grid, CartesianSamplingGrid):
-        raise TypeError(
-            "grid must be a PolarSamplingGrid or CartesianSamplingGrid"
-        )
+        raise TypeError("grid must be a PolarSamplingGrid or CartesianSamplingGrid")
     native_rows = int(np.count_nonzero(grid.valid))
     flat = np.zeros(native_rows, dtype=resolved_dtype)
     for order_index, order in enumerate(orders):

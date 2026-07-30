@@ -127,9 +127,7 @@ class PBasex:
         self._arrays_meta_at_load = (
             arrays_meta_at_load if arrays_meta_at_load is not None else {}
         )
-        self._digests_at_load = (
-            digests_at_load if digests_at_load is not None else {}
-        )
+        self._digests_at_load = digests_at_load if digests_at_load is not None else {}
         self._order_locks: dict[int, object] = {}
         self._initialized = True
 
@@ -258,10 +256,9 @@ class PBasex:
         if order in self._projected:
             return self._projected[order]
         if self._loaded_from is None:
-            raise RuntimeError(
-                f"projected order {order} is unavailable"
-            )
+            raise RuntimeError(f"projected order {order} is unavailable")
         import threading
+
         from scipy.sparse import load_npz
 
         lock = self._order_locks.setdefault(order, threading.Lock())
@@ -366,9 +363,7 @@ class PBasex:
                 return projected
 
         total = self.legendre_orders.size * inside_count
-        reporter = _make_progress_reporter(
-            "project", resolved_progress, total=total
-        )
+        reporter = _make_progress_reporter("project", resolved_progress, total=total)
         with reporter:
             projected = build_calc_projection(
                 geometry=self.geometry,
@@ -705,8 +700,9 @@ class PBasex:
         digests_at_load: dict[str, str] | None = None,
     ) -> PBasex:
         """Single validated internal construction path."""
-        from pypbasex._validation import floating_dtype, positive_real
         from scipy.sparse import csr_array
+
+        from pypbasex._validation import floating_dtype, positive_real
 
         resolved_dtype = floating_dtype(dtype)
         if sampling not in ("polar", "cartesian"):
@@ -919,10 +915,16 @@ class PBasex:
         object.__setattr__(instance, "_row_mask", row_mask)
         object.__setattr__(instance, "_projected", resolved_projected)
         object.__setattr__(instance, "_loaded_from", loaded_from)
-        object.__setattr__(instance, "_arrays_meta_at_load",
-                            arrays_meta_at_load if arrays_meta_at_load is not None else {})
-        object.__setattr__(instance, "_digests_at_load",
-                            digests_at_load if digests_at_load is not None else {})
+        object.__setattr__(
+            instance,
+            "_arrays_meta_at_load",
+            arrays_meta_at_load if arrays_meta_at_load is not None else {},
+        )
+        object.__setattr__(
+            instance,
+            "_digests_at_load",
+            digests_at_load if digests_at_load is not None else {},
+        )
         object.__setattr__(instance, "_order_locks", {})
         object.__setattr__(instance, "_initialized", True)
         return instance

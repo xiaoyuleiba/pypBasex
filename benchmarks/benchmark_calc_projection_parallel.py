@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import resource
 import sys
 import time
@@ -172,8 +171,9 @@ def _time_parallel(
     }
 
 
-def _run_case(cfg: dict[str, Any], workers: list[int],
-               repeats: int, authoritative: bool) -> dict[str, Any]:
+def _run_case(
+    cfg: dict[str, Any], workers: list[int], repeats: int, authoritative: bool
+) -> dict[str, Any]:
     """Run one evaluation case (polar or Cartesian subpixel)."""
     import pypbasex
 
@@ -212,7 +212,9 @@ def _run_case(cfg: dict[str, Any], workers: list[int],
             inside = np.flatnonzero(radius.ravel() <= model.geometry.rmax)
             flat = worker_projection.ravel()
             flat[inside] = t["values"]
-            eq = np.allclose(serial_projection, worker_projection, rtol=1e-13, atol=1e-13)
+            eq = np.allclose(
+                serial_projection, worker_projection, rtol=1e-13, atol=1e-13
+            )
             equivalent[str(w)] = bool(eq)
         else:
             equivalent[str(w)] = True
@@ -230,6 +232,7 @@ def _system_info() -> dict[str, Any]:
 
     try:
         import joblib
+
         jl_ver = joblib.__version__
     except ImportError:
         jl_ver = None
@@ -264,7 +267,6 @@ def main() -> None:
     authoritative = args.run_evaluation
 
     if args.smoke:
-        cfg = dict(SMOKE)
         repeats = args.repeats
     else:
         repeats = args.repeats
@@ -293,7 +295,9 @@ def main() -> None:
             label = eval_cfg["label"]
             # Polar
             cases[f"{label}_polar"] = _run_case(
-                eval_cfg, workers=args.workers, repeats=repeats,
+                eval_cfg,
+                workers=args.workers,
+                repeats=repeats,
                 authoritative=True,
             )
             # Cartesian subpixel
@@ -304,7 +308,9 @@ def main() -> None:
                 eval_cfg["rmax"] + 1,
             )
             cases[f"{label}_cartesian_subpixel"] = _run_case(
-                cart_cfg, workers=args.workers, repeats=repeats,
+                cart_cfg,
+                workers=args.workers,
+                repeats=repeats,
                 authoritative=True,
             )
 

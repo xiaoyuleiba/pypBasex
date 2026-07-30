@@ -28,8 +28,7 @@ def test_polar_fitted_input_is_sparse_operator_combination() -> None:
     )
 
     expected = (
-        projected[0] @ coefficients[0]
-        + projected[2] @ coefficients[1]
+        projected[0] @ coefficients[0] + projected[2] @ coefficients[1]
     ).reshape(2, 3)
     np.testing.assert_allclose(actual, expected)
 
@@ -177,7 +176,9 @@ def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> Non
         coefficients=np.array([[1.0, 0.25], [-0.5, 0.75]]),
     )
 
-    np.testing.assert_allclose(fitted_input, fitted_input_extracted, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(
+        fitted_input, fitted_input_extracted, rtol=1e-14, atol=1e-14
+    )
 
 
 def test_forward_outputs_preserve_float32() -> None:
