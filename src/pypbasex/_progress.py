@@ -44,7 +44,7 @@ def _progress_enabled(
     resolved_stream = sys.stderr if stream is None else stream
     try:
         interactive = bool(resolved_stream.isatty())
-    except AttributeError, OSError:
+    except (AttributeError, OSError):
         interactive = False
     return _in_jupyter_kernel() or interactive
 
