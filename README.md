@@ -23,11 +23,11 @@ satisfying the documented thresholds.
 ## Optional Dependencies
 
 * **Parallel basis generation**: `pip install "pypbasex[parallel]"` installs
-  joblib.  Pass `n_jobs > 1` to `PBasexBasis` for parallel dispatch over
-  disjoint center-column tasks within one Legendre order at a time, with
+  joblib. Pass `n_jobs > 1` to `PBasexBasis.prepare()` for parallel dispatch
+  over disjoint center-column tasks within one Legendre order at a time, with
   deterministic memmap output.
-  `n_jobs=1` (or `None`) uses the serial path and never imports joblib.
-  Negative values are valid per joblib.
+  `prepare(n_jobs=1)` and `prepare(n_jobs=None)` use the serial path and never
+  import joblib. Negative values are valid per joblib.
 
 ## Progress Reporting
 
@@ -77,7 +77,7 @@ basis = pypbasex.PBasexBasis(
     image_shape=(1000, 1000),
     legendre_orders=[0, 1, 2, 3, 4, 5, 6],
     sampling="polar",
-).prepare(progress="auto")
+).prepare(n_jobs=-1, progress="auto")
 
 # Save the basis for later reuse
 basis.save("artifacts/vmi_1000_polar_basis")
