@@ -2047,9 +2047,7 @@ class TestPBasexBasisPersistence:
 
         basis.save(target)
 
-        metadata = json.loads(
-            (target / "metadata.json").read_text(encoding="utf-8")
-        )
+        metadata = json.loads((target / "metadata.json").read_text(encoding="utf-8"))
         assert "n_jobs" not in metadata
 
     def test_legacy_n_jobs_is_ignored_and_not_resaved(
