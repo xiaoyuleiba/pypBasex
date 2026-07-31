@@ -635,3 +635,62 @@ def test_concurrent_transforms_perform_one_physical_load_per_order(
 
     assert errors == []
     assert len(physical_loads) == loaded.legendre_orders.size
+
+
+def test_prepare_leader_n_jobs_controls_shared_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+    leader_inside = threading.Event()
+    release_leader = threading.Event()
+    waiter_inside = threading.Event()
+    paths: list[str] = []
+    results: list[PBasexBasis] = []
+    errors: list[Exception] = []
+    original_serial = PBasexBasis._prepare_serial
+    original_result = Future.result
+
+    def blocking_serial(
+        self: PBasexBasis,
+        *,
+        on_columns_completed,
+    ):
+        paths.append("serial")
+        leader_inside.set()
+        assert release_leader.wait(timeout=2)
+        return original_serial(
+            self,
+            on_columns_completed=on_columns_completed,
+        )
+
+    def forbidden_parallel(self: PBasexBasis, **kwargs):
+        paths.append("parallel")
+        raise AssertionError("waiter started a second preparation")
+
+    def signaling_result(self: Future, timeout=None):
+        waiter_inside.set()
+        return original_result(self, timeout)
+
+    monkeypatch.setattr(PBasexBasis, "_prepare_serial", blocking_serial)
+    monkeypatch.setattr(PBasexBasis, "_prepare_parallel", forbidden_parallel)
+    monkeypatch.setattr(Future, "result", signaling_result)
+
+    def worker(n_jobs: int) -> None:
+        try:
+            results.append(basis.prepare(n_jobs=n_jobs))
+        except Exception as exc:
+            errors.append(exc)
+
+    leader = threading.Thread(target=worker, args=(1,))
+    waiter = threading.Thread(target=worker, args=(2,))
+    leader.start()
+    assert leader_inside.wait(timeout=2)
+    waiter.start()
+    assert waiter_inside.wait(timeout=2)
+    release_leader.set()
+    leader.join(timeout=2)
+    waiter.join(timeout=2)
+
+    assert not errors
+    assert paths == ["serial"]
+    assert results == [basis, basis]

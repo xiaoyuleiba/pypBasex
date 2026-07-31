@@ -150,7 +150,6 @@ def _write_basis_artifact(
         "projection_cutoff": basis.projection_cutoff,
         "dtype": str(basis.dtype),
         "axis_convention": "theta from +y; x=column-cx; y=cy-row",
-        "n_jobs": basis.n_jobs,
         "digests": digests,
         "arrays": arrays,
     }
@@ -259,7 +258,6 @@ def _write_basis_artifact_from_disk(
         "projection_cutoff": basis.projection_cutoff,
         "dtype": str(basis.dtype),
         "axis_convention": "theta from +y; x=column-cx; y=cy-row",
-        "n_jobs": basis.n_jobs,
         "digests": digests,
         "arrays": arrays,
     }
@@ -398,18 +396,12 @@ class _BasisState(enum.Enum):
 class PBasexBasis:
     """Validated, frozen configuration for one projected pBasex basis.
 
-    The constructor validates and freezes configuration but performs no
-    numerical projection.  Call ``prepare()`` to generate the projected
-    basis and transition to READY state.
+    The constructor validates and freezes basis configuration but performs no
+    numerical projection. Call ``prepare()`` to select execution settings,
+    generate the projected basis, and transition to READY state.
 
     One basis covers exactly one sampling backend, detector geometry,
     computation dtype, and set of Legendre orders.
-
-    ``n_jobs`` controls projected-basis preparation. ``None`` and ``1`` use
-    the serial path without importing joblib. Any other nonzero built-in
-    integer uses joblib to partition radial-center columns within one
-    Legendre order at a time; negative values follow joblib's worker-count
-    convention. Zero is invalid.
     """
 
     __slots__ = (
@@ -430,7 +422,6 @@ class PBasexBasis:
         "geometry",
         "image_shape",
         "legendre_orders",
-        "n_jobs",
         "n_theta",
         "projection_cutoff",
         "projection_step",
@@ -453,20 +444,10 @@ class PBasexBasis:
         projection_cutoff: Real = 10.0,
         origin: Sequence[Real] | None = None,
         rmax: int | None = None,
-        n_jobs: int | None = None,
     ) -> None:
         resolved_dtype = _floating_dtype(dtype)
         if sampling not in ("polar", "cartesian"):
             raise ValueError("sampling must be 'polar' or 'cartesian'")
-        # --- validate n_jobs ---
-        if n_jobs is None:
-            resolved_n_jobs = 1
-        else:
-            if isinstance(n_jobs, bool) or type(n_jobs) is not int:
-                raise TypeError("n_jobs must be a built-in integer or None")
-            if n_jobs == 0:
-                raise ValueError("n_jobs must be nonzero")
-            resolved_n_jobs = n_jobs
         # --- validate other params ---
         if type(n_theta) is not int:
             raise TypeError("n_theta must be a built-in integer")
@@ -508,7 +489,6 @@ class PBasexBasis:
         self.n_theta = n_theta
         self.projection_step = resolved_projection_step
         self.projection_cutoff = resolved_projection_cutoff
-        self.n_jobs = resolved_n_jobs
         self._state = _BasisState.CONFIGURED
         self._projected: dict[int, csr_array] | None = None
         self._projected_loaded: dict[int, csr_array] = {}
@@ -597,6 +577,7 @@ class PBasexBasis:
     def _prepare_parallel(
         self,
         *,
+        n_jobs: int,
         on_columns_completed: Callable[[int], None],
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid | CartesianSamplingGrid]:
         """Generate projected basis using joblib parallel workers.
@@ -641,7 +622,7 @@ class PBasexBasis:
             projected: dict[int, csr_array] = {}
             with parallel_config(backend="loky", inner_max_num_threads=1):
                 with Parallel(
-                    n_jobs=self.n_jobs,
+                    n_jobs=n_jobs,
                     return_as="generator_unordered",
                 ) as parallel:
                     for order in self.legendre_orders:
@@ -660,7 +641,7 @@ class PBasexBasis:
                         tasks = _build_parallel_tasks(
                             [order_int],
                             n_centers,
-                            self.n_jobs,
+                            n_jobs,
                         )
                         completed_chunks = parallel(
                             delayed(_parallel_worker)(
@@ -692,19 +673,32 @@ class PBasexBasis:
 
         return projected, grid
 
-    def prepare(self, *, progress: ProgressSetting = "auto") -> PBasexBasis:
+    def prepare(
+        self,
+        *,
+        n_jobs: int | None = None,
+        progress: ProgressSetting = "auto",
+    ) -> PBasexBasis:
         """Generate the projected basis and transition to READY.
 
-        Idempotent — a ready basis returns immediately.  Concurrent callers
-        share one active preparation: the first creates an in-flight
-        ``Future``, and subsequent callers block on ``future.result()``,
-        receiving the identical success or failure.  A fresh call after a
-        failed preparation may retry.
+        Idempotent: a ready basis validates the call and returns immediately.
+        Concurrent callers share one active preparation. The leader's valid
+        ``n_jobs`` value determines worker allocation for that preparation.
 
+        *n_jobs* is ``None`` or ``1`` for serial execution. Other nonzero
+        built-in integers use joblib, including its negative worker convention.
         *progress* controls display: ``"auto"`` (default), ``True``, or
         ``False``.
         """
         resolved_progress = _validate_progress(progress)
+        if n_jobs is None:
+            resolved_n_jobs = 1
+        else:
+            if isinstance(n_jobs, bool) or type(n_jobs) is not int:
+                raise TypeError("n_jobs must be a built-in integer or None")
+            if n_jobs == 0:
+                raise ValueError("n_jobs must be nonzero")
+            resolved_n_jobs = n_jobs
 
         # Fast path: already ready (no lock needed for read).
         if self._state is _BasisState.READY:
@@ -741,12 +735,13 @@ class PBasexBasis:
         )
         try:
             with reporter:
-                if self.n_jobs == 1:
+                if resolved_n_jobs == 1:
                     projected, grid = self._prepare_serial(
                         on_columns_completed=reporter.advance,
                     )
                 else:
                     projected, grid = self._prepare_parallel(
+                        n_jobs=resolved_n_jobs,
                         on_columns_completed=reporter.advance,
                     )
         except BaseException as exc:
@@ -1163,7 +1158,6 @@ class PBasexBasis:
         object.__setattr__(instance, "n_theta", metadata.get("n_theta", 180))
         object.__setattr__(instance, "projection_step", metadata["projection_step"])
         object.__setattr__(instance, "projection_cutoff", metadata["projection_cutoff"])
-        object.__setattr__(instance, "n_jobs", metadata.get("n_jobs", 1))
         object.__setattr__(instance, "_state", _BasisState.READY)
         # --- Load grid from disk using strict loaders ---
         sampling = _sampling

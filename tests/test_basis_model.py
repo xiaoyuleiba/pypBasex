@@ -102,6 +102,10 @@ class TestPBasexBasisConstruction:
             [0.0, 5.0, 10.0, 15.0, 20.0],
         )
 
+    def test_constructor_rejects_preparation_worker_setting(self) -> None:
+        with pytest.raises(TypeError, match="unexpected keyword argument 'n_jobs'"):
+            PBasexBasis((10, 10), n_jobs=2)
+
 
 class TestPBasexBasisPrepare:
     """Tests for prepare() with sparse CSR projection."""
@@ -119,6 +123,42 @@ class TestPBasexBasisPrepare:
         second = basis.prepare()
         assert first is second
         assert basis._state is _BasisState.READY
+
+    @pytest.mark.parametrize("n_jobs", [None, 1])
+    def test_prepare_accepts_serial_n_jobs(self, n_jobs: int | None) -> None:
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+
+        assert basis.prepare(n_jobs=n_jobs) is basis
+        assert basis._state is _BasisState.READY
+
+    @pytest.mark.parametrize(
+        ("n_jobs", "exception"),
+        [
+            (True, TypeError),
+            (0, ValueError),
+            (2.5, TypeError),
+        ],
+    )
+    def test_prepare_rejects_invalid_n_jobs(
+        self,
+        n_jobs: object,
+        exception: type[Exception],
+    ) -> None:
+        basis = PBasexBasis((10, 10))
+
+        with pytest.raises(exception, match="n_jobs"):
+            basis.prepare(n_jobs=n_jobs)  # type: ignore[arg-type]
+
+    def test_ready_basis_still_validates_n_jobs(self) -> None:
+        basis = PBasexBasis(
+            (10, 10),
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+
+        with pytest.raises(TypeError, match="n_jobs"):
+            basis.prepare(n_jobs=2.5)  # type: ignore[arg-type]
 
     def test_prepare_polar_generates_csr_blocks_per_order(self) -> None:
         basis = PBasexBasis(
@@ -1325,25 +1365,6 @@ class TestPBasexBasisPersistence:
         with pytest.raises(PBasexArtifactFormatError, match="malformed"):
             PBasexBasis.load(target)
 
-    def test_n_jobs_none_uses_serial_path(self) -> None:
-        """n_jobs=None or n_jobs=1 is accepted and uses serial path."""
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=None)
-        assert basis.n_jobs == 1
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=1)
-        assert basis.n_jobs == 1
-
-    def test_n_jobs_rejects_invalid_values(self) -> None:
-        """n_jobs rejects bool, zero, non-integer."""
-        for bad in (True, 0, 2.5):
-            with pytest.raises((TypeError, ValueError)):
-                PBasexBasis((10, 10), n_jobs=bad)
-
-    def test_n_jobs_accepts_negative_int(self) -> None:
-        """Negative n_jobs is valid per joblib (all-but-N cores)."""
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=-1)
-        assert basis.n_jobs == -1
-        basis.prepare()  # should work (serial fallback when no joblib)
-
     def test_serial_prepare_produces_deterministic_arrays(self) -> None:
         """Two serial prepare() calls produce identical CSR arrays."""
         cfg = {
@@ -2012,6 +2033,58 @@ class TestPBasexBasisPersistence:
         with pytest.raises(PBasexArtifactFormatError, match="arrays entry"):
             loaded._load_order(0)
 
+    def test_saved_metadata_omits_n_jobs(self, tmp_path: Path) -> None:
+        import json
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        target = tmp_path / "basis"
+
+        basis.save(target)
+
+        metadata = json.loads(
+            (target / "metadata.json").read_text(encoding="utf-8")
+        )
+        assert "n_jobs" not in metadata
+
+    def test_legacy_n_jobs_is_ignored_and_not_resaved(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        import json
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare()
+        legacy = tmp_path / "legacy"
+        basis.save(legacy)
+        metadata_path = legacy / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["n_jobs"] = -1
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+        loaded = PBasexBasis.load(legacy)
+        assert not hasattr(loaded, "n_jobs")
+
+        republished = tmp_path / "republished"
+        loaded.save(republished)
+        republished_metadata = json.loads(
+            (republished / "metadata.json").read_text(encoding="utf-8")
+        )
+        assert "n_jobs" not in republished_metadata
+
 
 # ─────────────────────────────────────────────────────────────────────────
 # Joblib parallel basis generation tests
@@ -2048,8 +2121,7 @@ class TestJoblibParallel:
             rmax=3,
             n_theta=4,
             radial_step=2,
-            n_jobs=2,
-        ).prepare()
+        ).prepare(n_jobs=2)
 
         assert submitted_orders == [(0,), (2,)]
 
@@ -2084,8 +2156,8 @@ class TestJoblibParallel:
         # Block joblib import
         block_joblib = "joblib" in sys.modules
         try:
-            basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=1)
-            basis.prepare()
+            basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+            basis.prepare(n_jobs=1)
             # Should succeed without importing joblib
             if block_joblib:
                 assert "joblib" in sys.modules  # was already there
@@ -2111,9 +2183,9 @@ class TestJoblibParallel:
 
         sys.modules.pop("joblib", None)
 
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=2)
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         with pytest.raises(ImportError, match=r"pypbasex\[parallel\]"):
-            basis.prepare()
+            basis.prepare(n_jobs=2)
 
     def test_serial_still_works_when_joblib_blocked(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
         """n_jobs=1 serial path succeeds even when joblib import is blocked."""
@@ -2131,17 +2203,16 @@ class TestJoblibParallel:
 
         sys.modules.pop("joblib", None)
 
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=1)
-        basis.prepare()
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare(n_jobs=1)
         assert basis._state is _BasisState.READY
 
     def test_negative_n_jobs_accepted(self) -> None:
         """Negative n_jobs (e.g., -1) is a valid joblib value."""
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=-1)
-        assert basis.n_jobs == -1
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         # Falls back to serial since no actual parallel dispatch for -1? No, -1 means all cores.
         # Just verify construction + prepare works.
-        basis.prepare()
+        basis.prepare(n_jobs=-1)
         assert basis._state is _BasisState.READY
 
     def test_serial_vs_parallel_numerical_equivalence_polar(self) -> None:
@@ -2154,10 +2225,10 @@ class TestJoblibParallel:
             "radial_step": 1,
             "projection_step": 0.05,
         }
-        basis_serial = PBasexBasis(**cfg, n_jobs=1)
-        basis_serial.prepare()
-        basis_parallel = PBasexBasis(**cfg, n_jobs=2)
-        basis_parallel.prepare()
+        basis_serial = PBasexBasis(**cfg)
+        basis_serial.prepare(n_jobs=1)
+        basis_parallel = PBasexBasis(**cfg)
+        basis_parallel.prepare(n_jobs=2)
 
         for order in basis_serial._projected:
             csr_s = basis_serial._projected[order]
@@ -2180,10 +2251,10 @@ class TestJoblibParallel:
             "projection_step": 0.05,
             "sampling": "cartesian",
         }
-        basis_serial = PBasexBasis(**cfg, n_jobs=1)
-        basis_serial.prepare()
-        basis_parallel = PBasexBasis(**cfg, n_jobs=2)
-        basis_parallel.prepare()
+        basis_serial = PBasexBasis(**cfg)
+        basis_serial.prepare(n_jobs=1)
+        basis_parallel = PBasexBasis(**cfg)
+        basis_parallel.prepare(n_jobs=2)
 
         for order in basis_serial._projected:
             csr_s = basis_serial._projected[order]
@@ -2210,10 +2281,10 @@ class TestJoblibParallel:
             PBasexBasis, "_prepare_parallel", failing_parallel, raising=False
         )
 
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=2)
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         try:
             with pytest.raises(RuntimeError, match="simulated worker failure"):
-                basis.prepare()
+                basis.prepare(n_jobs=2)
             assert basis._state is _BasisState.CONFIGURED
             assert basis._projected is None
             assert basis._grid is None
@@ -2256,9 +2327,8 @@ class TestJoblibParallel:
             rmax=3,
             n_theta=4,
             radial_step=2,
-            n_jobs=2,
         )
-        basis.prepare()
+        basis.prepare(n_jobs=2)
         assert basis._state is _BasisState.READY
         assert len(calls) >= 1, "parallel_config was not called"
         assert calls[0].get("backend") == "loky", f"backend={calls[0].get('backend')}"
@@ -2268,8 +2338,8 @@ class TestJoblibParallel:
 
     def test_parallel_with_inner_max_num_threads_executes(self) -> None:
         """Parallel dispatch with inner_max_num_threads=1 succeeds."""
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2, n_jobs=2)
-        basis.prepare()
+        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
+        basis.prepare(n_jobs=2)
         assert basis._state is _BasisState.READY
         # Both orders generated
         assert set(basis._projected.keys()) == {0, 2}
@@ -2283,8 +2353,8 @@ class TestJoblibParallel:
             "n_theta": 4,
             "radial_step": 2,
         }
-        basis = PBasexBasis(**cfg, n_jobs=2)
-        basis.prepare()
+        basis = PBasexBasis(**cfg)
+        basis.prepare(n_jobs=2)
         assert basis._state is _BasisState.READY
         # Verify both orders were generated
         assert set(basis._projected.keys()) == {0, 2}
@@ -2380,10 +2450,9 @@ class TestJoblibParallel:
             rmax=3,
             n_theta=4,
             radial_step=1,
-            n_jobs=2,
         )
 
-        basis.prepare(progress=True)
+        basis.prepare(n_jobs=2, progress=True)
 
         assert len(created) == 1
         assert created[0].total == 8
