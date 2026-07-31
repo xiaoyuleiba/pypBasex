@@ -6,10 +6,10 @@ readme = "README.md"
 authors = [
     { name = "xiaoyuleiba", email = "153716309+xiaoyuleiba@users.noreply.github.com" },
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.10"
 dependencies = [
-    "numpy>=2.4",
-    "scipy>=1.17",
+    "numpy>=2.0",
+    "scipy>=1.11",
 ]
 
 [build-system]
