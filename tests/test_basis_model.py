@@ -2655,8 +2655,7 @@ class TestJoblibParallel:
 
         assert len(created) == 1
         assert created[0].total == 8
-        assert sum(created[0].increments) == 8
-        assert all(increment > 0 for increment in created[0].increments)
+        assert created[0].increments == [1] * 8
 
     def test_parallel_worker_returns_flushed_column_count(self, tmp_path) -> None:
         from pypbasex.basis_model import _parallel_worker

@@ -674,6 +674,8 @@ class PBasexBasis:
                         )
                         for task_order, start, stop in tasks
                     )
+                    # Consume the unordered generator immediately so each
+                    # finished task advances progress before the queue ends.
                     for completed in completed_chunks:
                         on_columns_completed(completed)
 
