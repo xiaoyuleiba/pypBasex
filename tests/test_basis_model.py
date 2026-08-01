@@ -2368,34 +2368,190 @@ class TestJoblibParallel:
                 err_msg=f"order {order}: serial vs parallel CSR Cartesian mismatch",
             )
 
-    def test_parallel_prepare_failure_cleans_temp_and_resets_state(
-        self, monkeypatch
-    ) -> None:  # type: ignore[no-untyped-def]
-        """On worker failure, temp files are cleaned and state returns to CONFIGURED."""
+    def test_parallel_memmap_creation_failure_cleans_temp_and_resets_state(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Memmap creation failure must clean temp dir and restore CONFIGURED."""
+        import tempfile
 
-        original_prepare_parallel = PBasexBasis._prepare_parallel
+        # Use a known temp directory for assertion
+        temp_dir = tmp_path / "parallel-temp"
+        temp_dir.mkdir()
 
-        def failing_parallel(self_obj: object, **keywords: object) -> object:
-            raise RuntimeError("simulated worker failure")
+        def fake_mkdtemp(**kwargs: object) -> str:
+            return str(temp_dir)
 
-        monkeypatch.setattr(
-            PBasexBasis, "_prepare_parallel", failing_parallel, raising=False
-        )
+        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
 
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
-        try:
-            with pytest.raises(RuntimeError, match="simulated worker failure"):
-                basis.prepare(n_jobs=2)
-            assert basis._state is _BasisState.CONFIGURED
-            assert basis._projected is None
-            assert basis._grid is None
-        finally:
-            monkeypatch.setattr(
-                PBasexBasis,
-                "_prepare_parallel",
-                original_prepare_parallel,
-                raising=False,
+        import numpy as np
+
+        original_open = np.lib.format.open_memmap
+        wplus_calls = 0
+
+        def failing_open_memmap(
+            filename: object,
+            mode: object = "r+",
+            dtype: object = None,
+            shape: object = None,
+            **kwargs: object,
+        ) -> object:
+            nonlocal wplus_calls
+            if mode == "w+":
+                wplus_calls += 1
+                if wplus_calls >= 2:
+                    raise OSError("memmap creation failed")
+            return original_open(
+                filename, mode=mode, dtype=dtype, shape=shape, **kwargs
             )
+
+        monkeypatch.setattr(np.lib.format, "open_memmap", failing_open_memmap)
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        )
+        with pytest.raises(OSError, match="memmap creation failed"):
+            basis.prepare(n_jobs=2)
+
+        assert not temp_dir.exists()
+        assert basis._state is _BasisState.CONFIGURED
+        assert basis._projected is None
+        assert basis._grid is None
+        assert basis._prepare_inflight is None
+
+    def test_parallel_worker_failure_cleans_temp_and_resets_state(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Worker failure must clean temp dir and restore CONFIGURED."""
+        import tempfile
+
+        temp_dir = tmp_path / "parallel-temp"
+        temp_dir.mkdir()
+
+        def fake_mkdtemp(**kwargs: object) -> str:
+            return str(temp_dir)
+
+        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+
+        # Replace _parallel_worker directly on the module so joblib
+        # delayed picks up the replacement.
+        import pypbasex.basis_model as _bm
+
+        def failing_worker(**kwargs: object) -> object:
+            raise RuntimeError("worker failed")
+
+        monkeypatch.setattr(_bm, "_parallel_worker", failing_worker)
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        )
+        with pytest.raises(RuntimeError, match="worker failed"):
+            basis.prepare(n_jobs=2)
+
+        assert not temp_dir.exists()
+        assert basis._state is _BasisState.CONFIGURED
+        assert basis._projected is None
+        assert basis._grid is None
+        assert basis._prepare_inflight is None
+
+    def test_parallel_csr_conversion_failure_cleans_temp_and_resets_state(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """CSR conversion failure must clean temp dir and restore CONFIGURED."""
+        import tempfile
+
+        temp_dir = tmp_path / "parallel-temp"
+        temp_dir.mkdir()
+
+        def fake_mkdtemp(**kwargs: object) -> str:
+            return str(temp_dir)
+
+        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+
+        import pypbasex.basis_model as _bm
+
+        def failing_csr(*args: object, **kwargs: object) -> object:
+            raise ValueError("CSR conversion failed")
+
+        monkeypatch.setattr(_bm, "csr_array", failing_csr)
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        )
+        with pytest.raises(ValueError, match="CSR conversion failed"):
+            basis.prepare(n_jobs=2)
+
+        assert not temp_dir.exists()
+        assert basis._state is _BasisState.CONFIGURED
+        assert basis._projected is None
+        assert basis._grid is None
+        assert basis._prepare_inflight is None
+
+    def test_parallel_keyboard_interrupt_cleans_temp_and_resets_state(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """KeyboardInterrupt must clean temp dir and restore CONFIGURED."""
+        import tempfile
+
+        temp_dir = tmp_path / "parallel-temp"
+        temp_dir.mkdir()
+
+        def fake_mkdtemp(**kwargs: object) -> str:
+            return str(temp_dir)
+
+        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+
+        import joblib
+
+        class _InterruptParallel:
+            def __init__(self, **kwargs: object) -> None:
+                pass
+
+            def __enter__(self) -> "_InterruptParallel":
+                return self
+
+            def __exit__(self, *args: object) -> object:
+                return None
+
+            def __call__(self, tasks: object) -> object:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(joblib, "Parallel", _InterruptParallel)
+
+        basis = PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        )
+        with pytest.raises(KeyboardInterrupt):
+            basis.prepare(n_jobs=2)
+
+        assert not temp_dir.exists()
+        assert basis._state is _BasisState.CONFIGURED
+        assert basis._projected is None
+        assert basis._grid is None
+        assert basis._prepare_inflight is None
 
     def test_parallel_config_instrumented_backend_and_threads(
         self, monkeypatch
