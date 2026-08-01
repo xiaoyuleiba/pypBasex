@@ -3,12 +3,8 @@
 import numpy as np
 import pytest
 
-from pypbasex._validation import (
-    finite_real,
-    floating_dtype,
-    nonnegative_vector,
-    positive_real,
-)
+import pypbasex._validation as validation
+from pypbasex._validation import finite_real, floating_dtype, nonnegative_vector, positive_real
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -41,3 +37,22 @@ def test_nonnegative_vector_returns_typed_one_dimensional_values() -> None:
 def test_nonnegative_vector_rejects_invalid_values(values: object) -> None:
     with pytest.raises(ValueError):
         nonnegative_vector(values, name="weights", dtype=np.dtype(np.float64))
+
+
+@pytest.mark.parametrize("value, expected", [(None, 1), (1, 1), (2, 2), (-1, -1)])
+def test_validate_n_jobs_accepts_joblib_values(
+    value: object,
+    expected: int,
+) -> None:
+    assert validation.validate_n_jobs(value) == expected
+
+
+@pytest.mark.parametrize("value", [True, False, np.int64(2), 2.0, "2"])
+def test_validate_n_jobs_rejects_non_builtin_integer(value: object) -> None:
+    with pytest.raises(TypeError, match="n_jobs"):
+        validation.validate_n_jobs(value)
+
+
+def test_validate_n_jobs_rejects_zero() -> None:
+    with pytest.raises(ValueError, match="nonzero"):
+        validation.validate_n_jobs(0)

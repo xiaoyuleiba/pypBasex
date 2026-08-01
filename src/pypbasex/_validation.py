@@ -36,6 +36,17 @@ def finite_real(value: object, *, name: str) -> float:
     return resolved
 
 
+def validate_n_jobs(value: object) -> int:
+    """Normalize a Joblib worker count, preserving serial as one worker."""
+    if value is None:
+        return 1
+    if isinstance(value, bool) or type(value) is not int:
+        raise TypeError("n_jobs must be a built-in integer or None")
+    if value == 0:
+        raise ValueError("n_jobs must be nonzero")
+    return value
+
+
 def nonnegative_vector(
     values: ArrayLike,
     *,

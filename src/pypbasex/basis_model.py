@@ -45,6 +45,7 @@ from pypbasex._validation import (
 from pypbasex._validation import (
     positive_real as _positive_real,
 )
+from pypbasex._validation import validate_n_jobs
 from pypbasex.basis import canonicalize_legendre_orders, radial_centers
 from pypbasex.errors import (
     PBasexArtifactFormatError,
@@ -588,15 +589,6 @@ class PBasexBasis:
         """
         import tempfile
 
-        # Lazily import joblib — only when n_jobs != 1
-        try:
-            import joblib  # noqa: F401
-        except ModuleNotFoundError as exc:
-            raise ImportError(
-                "joblib is required for parallel basis generation. "
-                'Install it with: pip install "pypbasex[parallel]"'
-            ) from exc
-
         resolved_dtype = self.dtype
         n_centers = len(self.radial_centers)
 
@@ -691,14 +683,7 @@ class PBasexBasis:
         ``False``.
         """
         resolved_progress = _validate_progress(progress)
-        if n_jobs is None:
-            resolved_n_jobs = 1
-        else:
-            if isinstance(n_jobs, bool) or type(n_jobs) is not int:
-                raise TypeError("n_jobs must be a built-in integer or None")
-            if n_jobs == 0:
-                raise ValueError("n_jobs must be nonzero")
-            resolved_n_jobs = n_jobs
+        resolved_n_jobs = validate_n_jobs(n_jobs)
 
         # Fast path: already ready (no lock needed for read).
         if self._state is _BasisState.READY:

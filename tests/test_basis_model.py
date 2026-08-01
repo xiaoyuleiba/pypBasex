@@ -2147,64 +2147,6 @@ class TestJoblibParallel:
         # Tasks must be in deterministic order
         assert tasks == sorted(tasks)
 
-    def test_serial_n_jobs_1_does_not_import_joblib(self) -> None:
-        """Serial prepare must not import joblib."""
-        import sys
-
-        # Block joblib import
-        block_joblib = "joblib" in sys.modules
-        try:
-            basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
-            basis.prepare(n_jobs=1)
-            # Should succeed without importing joblib
-            if block_joblib:
-                assert "joblib" in sys.modules  # was already there
-            else:
-                assert "joblib" not in sys.modules
-        finally:
-            pass
-
-    def test_missing_joblib_raises_clear_error(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-        """When n_jobs>1 and joblib absent, raise ImportError with install command."""
-        import builtins
-
-        real_import = builtins.__import__
-
-        def block_joblib(name, *args, **kwargs):
-            if name == "joblib" or name.startswith("joblib."):
-                raise ModuleNotFoundError("No module named 'joblib'")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", block_joblib)
-        # Also clear from sys.modules
-        import sys
-
-        sys.modules.pop("joblib", None)
-
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
-        with pytest.raises(ImportError, match=r"pypbasex\[parallel\]"):
-            basis.prepare(n_jobs=2)
-
-    def test_serial_still_works_when_joblib_blocked(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-        """n_jobs=1 serial path succeeds even when joblib import is blocked."""
-        import builtins
-
-        real_import = builtins.__import__
-
-        def block_joblib(name, *args, **kwargs):
-            if name == "joblib" or name.startswith("joblib."):
-                raise ModuleNotFoundError("No module named 'joblib'")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", block_joblib)
-        import sys
-
-        sys.modules.pop("joblib", None)
-
-        basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
-        basis.prepare(n_jobs=1)
-        assert basis._state is _BasisState.READY
-
     def test_negative_n_jobs_accepted(self) -> None:
         """Negative n_jobs (e.g., -1) is a valid joblib value."""
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)

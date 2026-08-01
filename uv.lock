@@ -279,6 +279,7 @@ name = "pypbasex"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "joblib" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -287,29 +288,21 @@ dependencies = [
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 
-[package.optional-dependencies]
-parallel = [
-    { name = "joblib" },
-]
-
 [package.dev-dependencies]
 dev = [
-    { name = "joblib" },
     { name = "pytest" },
     { name = "ruff" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "joblib", marker = "extra == 'parallel'", specifier = ">=1.4" },
+    { name = "joblib", specifier = ">=1.4" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "scipy", specifier = ">=1.11" },
 ]
-provides-extras = ["parallel"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "joblib", specifier = ">=1.4" },
     { name = "pytest" },
     { name = "ruff" },
 ]
