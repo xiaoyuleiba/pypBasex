@@ -1,9 +1,9 @@
 """PBasexBasis.prepare() parallel scheduling benchmark.
 
-Each (config, worker-count) tuple runs in its own subprocess so peak RSS
-and task timings are uncontaminated. The subprocess monkeypatches the
-production ``_parallel_worker`` to record per-task start/stop timestamps.
-The parent assembles results and writes JSON.
+Each (config, worker-count) tuple runs in its own subprocess so basis state and
+task traces are isolated. The subprocess monkeypatches the production
+``_parallel_worker`` to record per-task start and stop times in seconds from
+``time.perf_counter()``. The parent assembles results and writes JSON.
 
 Usage:
     python benchmarks/benchmark_prepare_global_queue.py --smoke \\
@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import platform as _platform
+import statistics
 import subprocess
 import sys
 import time
@@ -49,39 +50,37 @@ EVALUATION = {
 }
 
 
-def _effective_n_jobs(n_jobs: int) -> int:
-    """Return the effective number of workers using joblib."""
-    if n_jobs == 1:
-        return 1
-    from joblib import effective_n_jobs
-
-    return effective_n_jobs(n_jobs)
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("repeats must be positive")
+    return parsed
 
 
 def _run_one_prepare(
     *,
-    cfg_json: str,
+    configuration_json: str,
     worker_count: int,
     trace_dir: str,
 ) -> dict[str, Any]:
     """Run one basis.prepare() timing for *worker_count* inside a subprocess.
 
-    Monkeypatches ``_parallel_worker`` to record per-task ``(pid, task_order,
-    col_start, col_stop, started, stopped, completed_columns)`` into a JSON
-    file under *trace_dir*.
+    Monkeypatches ``_parallel_worker`` to record per-task ``pid``, Legendre
+    order, half-open center-column range, performance-counter seconds, and
+    completed column count into a JSON file under *trace_dir*.
 
     Returns timing and trace metadata that the parent merges.
     """
     import numpy as np
 
-    cfg: dict[str, Any] = json.loads(cfg_json)
-    dtype = np.dtype(cfg.get("dtype", "float64"))
+    configuration: dict[str, Any] = json.loads(configuration_json)
+    dtype = np.dtype(configuration.get("dtype", "float64"))
 
     import pypbasex
-    import pypbasex.basis_model as _bm
+    import pypbasex.basis_model as basis_module
 
     # --- monkeypatch _parallel_worker with tracing wrapper ---
-    original_worker = _bm._parallel_worker
+    original_worker = basis_module._parallel_worker
 
     def _traced_worker(
         *,
@@ -97,8 +96,29 @@ def _run_one_prepare(
         projection_cutoff: float,
         dtype: object,
     ) -> int:
-        started = time.perf_counter()
+        started_seconds = time.perf_counter()
         pid = os.getpid()
+
+        def write_trace(completed_columns: int) -> None:
+            stopped_seconds = time.perf_counter()
+            record = {
+                "pid": pid,
+                "task_order": task_order,
+                "col_start": col_start,
+                "col_stop": col_stop,
+                "started_seconds": started_seconds,
+                "stopped_seconds": stopped_seconds,
+                "completed_columns": completed_columns,
+            }
+            filename = (
+                f"pid_{pid}_order_{task_order}_"
+                f"c{col_start}_{col_stop}_"
+                f"ns_{time.time_ns()}.json"
+            )
+            trace_path = os.path.join(trace_dir, filename)
+            with open(trace_path, "w") as trace_file:
+                json.dump(record, trace_file)
+
         try:
             completed = original_worker(
                 task_order=task_order,
@@ -113,57 +133,23 @@ def _run_one_prepare(
                 projection_cutoff=projection_cutoff,
                 dtype=dtype,
             )
-            stopped = time.perf_counter()
-            record = {
-                "pid": pid,
-                "task_order": task_order,
-                "col_start": col_start,
-                "col_stop": col_stop,
-                "started": started,
-                "stopped": stopped,
-                "completed_columns": completed,
-            }
-            fname = (
-                f"pid_{pid}_order_{task_order}_"
-                f"c{col_start}_{col_stop}_"
-                f"ns_{time.time_ns()}.json"
-            )
-            trace_path = os.path.join(trace_dir, fname)
-            with open(trace_path, "w") as fh:
-                json.dump(record, fh)
+            write_trace(completed)
             return completed
         except Exception:
-            stopped = time.perf_counter()
-            record = {
-                "pid": pid,
-                "task_order": task_order,
-                "col_start": col_start,
-                "col_stop": col_stop,
-                "started": started,
-                "stopped": stopped,
-                "completed_columns": -1,
-            }
-            fname = (
-                f"pid_{pid}_order_{task_order}_"
-                f"c{col_start}_{col_stop}_"
-                f"ns_{time.time_ns()}.json"
-            )
-            trace_path = os.path.join(trace_dir, fname)
-            with open(trace_path, "w") as fh:
-                json.dump(record, fh)
+            write_trace(-1)
             raise
 
-    _bm._parallel_worker = _traced_worker  # type: ignore[assignment]
+    basis_module._parallel_worker = _traced_worker  # type: ignore[assignment]
 
     try:
         basis_kw: dict[str, Any] = {
-            "image_shape": tuple(cfg["image_shape"]),
-            "legendre_orders": cfg["legendre_orders"],
-            "sampling": cfg.get("sampling", "polar"),
-            "rmax": cfg["rmax"],
-            "radial_step": cfg["radial_step"],
-            "n_theta": cfg["n_theta"],
-            "projection_step": cfg["projection_step"],
+            "image_shape": tuple(configuration["image_shape"]),
+            "legendre_orders": configuration["legendre_orders"],
+            "sampling": configuration.get("sampling", "polar"),
+            "rmax": configuration["rmax"],
+            "radial_step": configuration["radial_step"],
+            "n_theta": configuration["n_theta"],
+            "projection_step": configuration["projection_step"],
             "dtype": dtype,
         }
 
@@ -176,9 +162,9 @@ def _run_one_prepare(
         # Collect trace files
         trace_files = sorted(f for f in os.listdir(trace_dir) if f.endswith(".json"))
         traces = []
-        for tf in trace_files:
-            with open(os.path.join(trace_dir, tf)) as fh:
-                traces.append(json.load(fh))
+        for trace_filename in trace_files:
+            with open(os.path.join(trace_dir, trace_filename)) as trace_file:
+                traces.append(json.load(trace_file))
 
         return {
             "wall_seconds": wall,
@@ -186,11 +172,11 @@ def _run_one_prepare(
             "traces": traces,
         }
     finally:
-        _bm._parallel_worker = original_worker  # type: ignore[assignment]
+        basis_module._parallel_worker = original_worker  # type: ignore[assignment]
 
 
 def _run_subprocess(
-    cfg: dict[str, Any],
+    configuration: dict[str, Any],
     workers: int,
     trace_parent_dir: str,
 ) -> dict[str, Any]:
@@ -207,14 +193,14 @@ def _run_subprocess(
         prefix=f".pbasex_trace_w{workers}_", dir=trace_parent_dir
     )
 
-    cfg_json = json.dumps(cfg)
+    configuration_json = json.dumps(configuration)
     script = f"""
 import json, os, sys
 sys.path.insert(0, {json.dumps(os.getcwd())})
 os.makedirs({json.dumps(trace_dir)}, exist_ok=True)
 from benchmarks.benchmark_prepare_global_queue import _run_one_prepare
 result = _run_one_prepare(
-    cfg_json={json.dumps(cfg_json)},
+    configuration_json={json.dumps(configuration_json)},
     worker_count={workers},
     trace_dir={json.dumps(trace_dir)},
 )
@@ -234,23 +220,23 @@ json.dump(result, sys.stdout)
     )
     if completed.returncode != 0:
         raise RuntimeError(f"subprocess failed (workers={workers}): {completed.stderr}")
-    result = json.loads(completed.stdout)
-    result["trace_dir"] = trace_dir
-    return result
+    return json.loads(completed.stdout)
 
 
 def _compute_worker_finish_spread(traces: list[dict[str, Any]]) -> float | None:
-    """Compute the difference between the latest and earliest final task
-    stop time, grouped by PID.  Returns None when fewer than 2 PIDs exist.
+    """Return the worker finish-time spread in performance-counter seconds.
+
+    The value is the latest minus earliest final task stop time by PID within
+    one subprocess run. Returns ``None`` when fewer than two PIDs exist.
     """
     if not traces:
         return None
     by_pid: dict[int, float] = {}
-    for rec in traces:
-        pid = rec["pid"]
-        stopped = rec["stopped"]
-        if pid not in by_pid or stopped > by_pid[pid]:
-            by_pid[pid] = stopped
+    for trace in traces:
+        pid = trace["pid"]
+        stopped_seconds = trace["stopped_seconds"]
+        if pid not in by_pid or stopped_seconds > by_pid[pid]:
+            by_pid[pid] = stopped_seconds
     if len(by_pid) < 2:
         return None
     stops = list(by_pid.values())
@@ -264,9 +250,9 @@ def _system_info() -> dict[str, Any]:
     try:
         import joblib
 
-        jl_ver = joblib.__version__
+        joblib_version = joblib.__version__
     except ImportError:
-        jl_ver = "not installed"
+        joblib_version = "not installed"
 
     return {
         "platform": _platform.platform(),
@@ -274,27 +260,29 @@ def _system_info() -> dict[str, Any]:
         "python": sys.version,
         "numpy": np.__version__,
         "scipy": scipy.__version__,
-        "joblib": jl_ver,
+        "joblib": joblib_version,
         "logical_cpu_count": os.cpu_count(),
     }
 
 
 def main() -> None:
+    from joblib import effective_n_jobs
+
     parser = argparse.ArgumentParser(description="prepare() scheduling benchmark")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--smoke", action="store_true")
     group.add_argument("--run-evaluation", action="store_true")
     parser.add_argument("--workers", nargs="+", type=int, default=[1, 2, -2])
-    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--repeats", type=_positive_int, default=1)
     parser.add_argument("--phase", type=str, required=True)
     parser.add_argument("--json", type=str, required=True)
     args = parser.parse_args()
 
     if args.smoke:
-        cfg = SMOKE
+        configuration = SMOKE
         config_label = "smoke"
     else:
-        cfg = EVALUATION
+        configuration = EVALUATION
         config_label = "evaluation"
 
     import tempfile
@@ -302,44 +290,60 @@ def main() -> None:
     trace_parent = tempfile.mkdtemp(prefix=".pbasex_bench_")
 
     runs: dict[str, dict[str, Any]] = {}
-    for w in args.workers:
-        w_runs: list[dict[str, Any]] = []
+    for worker_request in args.workers:
+        worker_runs: list[dict[str, Any]] = []
         for _ in range(args.repeats):
-            sub = _run_subprocess(cfg, workers=w, trace_parent_dir=trace_parent)
-            w_runs.append(sub)
-        # Aggregate across repeats
-        wall_times = [r["wall_seconds"] for r in w_runs]
-        all_traces = []
-        for r in w_runs:
-            all_traces.extend(r.get("traces", []))
-        pids = sorted({t["pid"] for t in all_traces})
-        finish_spread = _compute_worker_finish_spread(all_traces)
-
-        total_columns = sum(
-            t["completed_columns"] for t in all_traces if t["completed_columns"] > 0
+            repeat_run = _run_subprocess(
+                configuration,
+                workers=worker_request,
+                trace_parent_dir=trace_parent,
+            )
+            worker_runs.append(repeat_run)
+        # Validate and aggregate independent repeats.
+        wall_times = [repeat_run["wall_seconds"] for repeat_run in worker_runs]
+        expected_columns = len(configuration["legendre_orders"]) * (
+            configuration["rmax"] // configuration["radial_step"] + 1
         )
-        expected_columns = len(cfg["legendre_orders"]) * (
-            cfg["rmax"] // cfg["radial_step"] + 1
-        )
-        if w != 1 and total_columns != expected_columns:
+        task_counts = [repeat_run["task_count"] for repeat_run in worker_runs]
+        worker_counts: list[int] = []
+        finish_spreads: list[float] = []
+        for repeat_index, repeat_run in enumerate(worker_runs):
+            traces = repeat_run.get("traces", [])
+            worker_counts.append(len({trace["pid"] for trace in traces}))
+            spread = _compute_worker_finish_spread(traces)
+            if spread is not None:
+                finish_spreads.append(spread)
+            total_columns = sum(
+                trace["completed_columns"]
+                for trace in traces
+                if trace["completed_columns"] > 0
+            )
+            if worker_request != 1 and total_columns != expected_columns:
+                raise RuntimeError(
+                    f"workers={worker_request}, repeat={repeat_index}: traced columns "
+                    f"{total_columns} != expected {expected_columns}"
+                )
+        if len(set(task_counts)) != 1:
             raise RuntimeError(
-                f"workers={w}: traced columns {total_columns} != "
-                f"expected {expected_columns}"
+                f"workers={worker_request}: task counts differ across repeats: "
+                f"{task_counts}"
             )
 
-        runs[str(w)] = {
-            "effective_n_jobs": _effective_n_jobs(w),
+        runs[str(worker_request)] = {
+            "effective_n_jobs": effective_n_jobs(worker_request),
             "wall_seconds": wall_times,
-            "task_count": w_runs[0]["task_count"],
-            "worker_count_observed": len(pids),
-            "worker_finish_spread_seconds": finish_spread,
+            "task_count": task_counts[0],
+            "worker_count_observed": max(worker_counts),
+            "worker_finish_spread_seconds": (
+                statistics.median(finish_spreads) if finish_spreads else None
+            ),
         }
 
     payload: dict[str, Any] = {
         "phase": args.phase,
         "configuration": {
             "label": config_label,
-            **{k: v for k, v in cfg.items()},
+            **{key: value for key, value in configuration.items()},
         },
         "system": _system_info(),
         "runs": runs,

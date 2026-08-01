@@ -287,7 +287,13 @@ def _build_parallel_tasks(
     n_centers: int,
     n_jobs: int,
 ) -> list[tuple[int, int, int]]:
-    """Build one deterministic global list of disjoint center tasks."""
+    """Build global ``(order, col_start, col_stop)`` task descriptors.
+
+    Each descriptor owns the half-open radial-center column range
+    ``[col_start, col_stop)`` for one Legendre order. The ranges cover every
+    center exactly once per order. Tasks are ordered by decreasing
+    ``col_stop``, then increasing order and ``col_start``.
+    """
     n_workers = _effective_n_jobs(n_jobs)
     task_count = min(
         n_centers,

@@ -1,4 +1,4 @@
-# Global Prepare Task Queue — Implementation Report
+# Global Prepare Task Queue: Implementation Report
 
 **Date:** 2026-08-01
 
@@ -53,7 +53,7 @@ uv run python benchmarks/benchmark_prepare_global_queue.py \
 
 | Phase | n_jobs | Effective W | Task Count | Observed PIDs | Wall (s) | Finish Spread (s) |
 |---|---|---|---|---|---|---|
-| legacy | 1 | 1 | 0 | 0 | 14.02 | — |
+| legacy | 1 | 1 | 0 | 0 | 14.02 | not applicable |
 | legacy | 2 | 2 | 8 | 2 | 12.31 | 2.17 |
 | legacy | -2 | 7 | 28 | 7 | 5.60 | 1.12 |
 
@@ -64,7 +64,7 @@ dispatched as a separate `Parallel` call; no tasks span orders.
 
 | Phase | n_jobs | Effective W | Task Count | Observed PIDs | Wall (s) | Finish Spread (s) |
 |---|---|---|---|---|---|---|
-| global | 1 | 1 | 0 | 0 | 66.24 | — |
+| global | 1 | 1 | 0 | 0 | 66.24 | not applicable |
 | global | 2 | 2 | 32 | 2 | 46.75 | 0.21 |
 | global | -2 | 7 | 112 | 7 | 42.54 | 0.22 |
 
@@ -75,10 +75,10 @@ dispatches all orders through a single generator; tasks are interleaved.
 
 | Phase | n_jobs | Effective W | Task Count | Wall (s) | Finish Spread (s) |
 |---|---|---|---|---|---|
-| legacy-smoke | 1 | 1 | 0 | 0.15 | — |
+| legacy-smoke | 1 | 1 | 0 | 0.15 | not applicable |
 | legacy-smoke | 2 | 2 | 8 | 0.53 | 0.02 |
 | legacy-smoke | -2 | 7 | 24 | 0.80 | 0.27 |
-| global-smoke | 1 | 1 | 0 | 0.68 | — |
+| global-smoke | 1 | 1 | 0 | 0.68 | not applicable |
 | global-smoke | 2 | 2 | 32 | 2.64 | 0.005 |
 | global-smoke | -2 | 7 | 96 | 3.43 | 0.03 |
 
@@ -105,29 +105,30 @@ larger-radius blocks (with longer line-of-sight integration) first.
 ## Worker-Finish Spread
 
 Worker-finish spread is defined as the maximum final task stop time by
-PID minus the minimum final task stop time by PID. It measures the
-utilization tail: how long the first-done worker is idle before the
-last-done worker finishes.
+PID minus the minimum final task stop time by PID. Times are seconds from
+`time.perf_counter()` within one subprocess run. With multiple repetitions,
+the benchmark reports the median of the independently computed spreads.
 
 ## Observations
 
 1. **Task count**: Matches the design formula exactly for both smoke
    (N = 24) and evaluation (N = 128) configurations.
 
-2. **Worker-finish spread**: Reduced from 2.17 s (legacy, 2 workers) to
-   0.21 s (global, 2 workers) and from 1.12 s (legacy, 7 workers) to
-   0.22 s (global, 7 workers). The global queue interleaves work from
-   all Legendre orders, keeping workers fed until the final tasks
-   complete.
+2. **Worker-finish spread**: The single recorded runs changed from 2.17 s
+   to 0.21 s for 2 workers and from 1.12 s to 0.22 s for 7 workers. Relative
+   to parallel wall time, the recorded spreads changed from 17.60% to 0.45%
+   for 2 workers and from 20.10% to 0.51% for 7 workers. These are observed
+   values from non-interleaved, single-repetition runs. They do not establish
+   that scheduling alone caused the difference.
 
 3. **Serial path timing discrepancy**: The evaluation serial wall time
    differs substantially between the legacy run (14.02 s) and the global
    run (66.24 s). The serial preparation code path is structurally
-   identical in both runs and was not modified. The variance is
-   attributed to transient system conditions (thermal throttling,
-   background load) during the second measurement. The benchmark has no
-   machine-independent timing threshold per the design acceptance
-   criteria.
+   identical in both runs and was not modified. The benchmark did not record
+   device temperature, frequency, power mode, or background workload, so the
+   cause of the discrepancy is unknown. This state drift prevents a causal
+   comparison of absolute wall times and weakens the finish-spread comparison.
+   The benchmark has no machine-independent timing threshold.
 
 ## Production Tracing
 
@@ -138,18 +139,18 @@ or public API exposes task timestamps or worker PIDs.
 
 ## Acceptance Criteria Confirmation
 
-1. ✅ Parallel preparation submits exactly one global joblib queue.
-2. ✅ The queue contains all requested Legendre orders with approximately
+1. Pass: Parallel preparation submits exactly one global joblib queue.
+2. Pass: The queue contains all requested Legendre orders with approximately
    4W independently schedulable tasks per order.
-3. ✅ No task writes overlapping memmap coordinates (each task owns
+3. Pass: No task writes overlapping memmap coordinates (each task owns
    disjoint `[:, col_start:col_stop]`).
-4. ✅ Every output coordinate is written exactly once (full center
+4. Pass: Every output coordinate is written exactly once (full center
    coverage verified by task decomposition tests).
-5. ✅ Final projected CSR arrays are numerically equivalent to the
+5. Pass: Final projected CSR arrays are numerically equivalent to the
    serial path (convergence tests pass with rtol=1e-14, atol=1e-14).
-6. ✅ Progress totals and READY-state publication semantics unchanged.
-7. ✅ Worker, conversion, and interruption failures remove all temporary
+6. Pass: Progress totals and READY-state publication semantics unchanged.
+7. Pass: Worker, conversion, and interruption failures remove all temporary
    files and restore CONFIGURED state.
-8. ✅ Complete pytest suite and Ruff checks pass.
-9. ✅ The targeted benchmark and report contain enough information to
+8. Pass: Complete pytest suite and Ruff checks pass.
+9. Pass: The targeted benchmark and report contain enough information to
    compare utilization tails before and after the change.

@@ -2092,6 +2092,29 @@ class TestPBasexBasisPersistence:
 class TestJoblibParallel:
     """Tests for joblib parallel basis generation."""
 
+    @staticmethod
+    def _install_known_parallel_temp_dir(
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> Path:
+        import tempfile
+
+        temp_dir = tmp_path / "parallel-temp"
+        temp_dir.mkdir()
+        monkeypatch.setattr(tempfile, "mkdtemp", lambda **kwargs: str(temp_dir))
+        return temp_dir
+
+    @staticmethod
+    def _assert_parallel_failure_rolled_back(
+        basis: PBasexBasis,
+        temp_dir: Path,
+    ) -> None:
+        assert not temp_dir.exists()
+        assert basis._state is _BasisState.CONFIGURED
+        assert basis._projected is None
+        assert basis._grid is None
+        assert basis._prepare_inflight is None
+
     def test_parallel_prepare_builds_and_dispatches_one_global_queue(
         self, monkeypatch
     ) -> None:  # type: ignore[no-untyped-def]
@@ -2158,24 +2181,27 @@ class TestJoblibParallel:
         ]
         assert parallel_invocation_count == 1
 
+    @pytest.mark.parametrize("n_centers", [1, 7, 10, 100, 1000])
     @pytest.mark.parametrize(
-        ("n_centers", "effective_workers"),
-        [(1, 8), (7, 2), (10, 3), (100, 8), (1000, 2)],
+        ("n_jobs", "effective_workers"),
+        [(3, 3), (-2, 8)],
     )
     def test_task_decomposition_obeys_exact_partition_formula(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        n_jobs: int,
         n_centers: int,
         effective_workers: int,
     ) -> None:
         from pypbasex.basis_model import _build_parallel_tasks
 
-        monkeypatch.setattr(
-            "joblib.effective_n_jobs",
-            lambda n_jobs: effective_workers,
-        )
+        def fixed_effective_n_jobs(requested_n_jobs: int) -> int:
+            assert requested_n_jobs == n_jobs
+            return effective_workers
+
+        monkeypatch.setattr("joblib.effective_n_jobs", fixed_effective_n_jobs)
         orders = [0, 2]
-        tasks = _build_parallel_tasks(orders, n_centers, -2)
+        tasks = _build_parallel_tasks(orders, n_centers, n_jobs)
         expected_per_order = min(
             n_centers,
             max(4 * effective_workers, (n_centers + 63) // 64),
@@ -2195,15 +2221,21 @@ class TestJoblibParallel:
                 center for start, stop in ranges for center in range(start, stop)
             ]
             assert sorted(covered) == list(range(n_centers))
+        assert tasks == sorted(
+            tasks,
+            key=lambda task: (-task[2], task[0], task[1]),
+        )
 
+    @pytest.mark.parametrize("n_jobs", [2, -2])
     def test_task_decomposition_prioritizes_outer_centers_and_interleaves_orders(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        n_jobs: int,
     ) -> None:
         from pypbasex.basis_model import _build_parallel_tasks
 
         monkeypatch.setattr("joblib.effective_n_jobs", lambda n_jobs: 2)
-        tasks = _build_parallel_tasks([2, 0], n_centers=10, n_jobs=-2)
+        tasks = _build_parallel_tasks([2, 0], n_centers=10, n_jobs=n_jobs)
 
         assert tasks == sorted(
             tasks,
@@ -2235,8 +2267,6 @@ class TestJoblibParallel:
                     raise AssertionError("coordinator zero-fill detected")
                 super().__setitem__(key, value)
 
-        _coordinator_calls = 0
-
         def guarded_open_memmap(
             filename: object,
             mode: object = "r+",
@@ -2244,12 +2274,10 @@ class TestJoblibParallel:
             shape: object = None,
             **kwargs: object,
         ) -> object:
-            nonlocal _coordinator_calls
             arr = original_open_memmap(
                 filename, mode=mode, dtype=dtype, shape=shape, **kwargs
             )
             if mode == "w+":
-                _coordinator_calls += 1
                 guarded = arr.view(_NoZeroFillMemmap)
                 guarded.flush = arr.flush
                 return guarded
@@ -2263,7 +2291,7 @@ class TestJoblibParallel:
 
         class _ImmediateParallel:
             def __init__(self, **kwargs: object) -> None:
-                self._kwargs = kwargs
+                pass
 
             def __enter__(self) -> "_ImmediateParallel":
                 return self
@@ -2280,13 +2308,12 @@ class TestJoblibParallel:
                 paths = {Path(kwargs["fpath"]) for _, _, kwargs in tasks}
                 assert len(paths) == 2
                 assert all(p.exists() for p in paths)
-                shapes = {}
-                for p in paths:
-                    try:
-                        arr = np.load(str(p), mmap_mode="r", allow_pickle=False)
-                        shapes[str(p)] = arr.shape
-                    except Exception:
-                        shapes[str(p)] = None
+                shapes = {
+                    str(path): np.load(
+                        str(path), mmap_mode="r", allow_pickle=False
+                    ).shape
+                    for path in paths
+                }
                 expected_shape = (16, 3)  # 4*4 rows, 3 centers [0,2,3]
                 assert all(s == expected_shape for s in shapes.values()), (
                     f"unexpected shapes: {shapes}"
@@ -2311,8 +2338,6 @@ class TestJoblibParallel:
     def test_negative_n_jobs_accepted(self) -> None:
         """Negative n_jobs (e.g., -1) is a valid joblib value."""
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
-        # Falls back to serial since no actual parallel dispatch for -1? No, -1 means all cores.
-        # Just verify construction + prepare works.
         basis.prepare(n_jobs=-1)
         assert basis._state is _BasisState.READY
 
@@ -2374,16 +2399,7 @@ class TestJoblibParallel:
         tmp_path: Path,
     ) -> None:
         """Memmap creation failure must clean temp dir and restore CONFIGURED."""
-        import tempfile
-
-        # Use a known temp directory for assertion
-        temp_dir = tmp_path / "parallel-temp"
-        temp_dir.mkdir()
-
-        def fake_mkdtemp(**kwargs: object) -> str:
-            return str(temp_dir)
-
-        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+        temp_dir = self._install_known_parallel_temp_dir(monkeypatch, tmp_path)
 
         import numpy as np
 
@@ -2418,11 +2434,7 @@ class TestJoblibParallel:
         with pytest.raises(OSError, match="memmap creation failed"):
             basis.prepare(n_jobs=2)
 
-        assert not temp_dir.exists()
-        assert basis._state is _BasisState.CONFIGURED
-        assert basis._projected is None
-        assert basis._grid is None
-        assert basis._prepare_inflight is None
+        self._assert_parallel_failure_rolled_back(basis, temp_dir)
 
     def test_parallel_worker_failure_cleans_temp_and_resets_state(
         self,
@@ -2430,15 +2442,7 @@ class TestJoblibParallel:
         tmp_path: Path,
     ) -> None:
         """Worker failure must clean temp dir and restore CONFIGURED."""
-        import tempfile
-
-        temp_dir = tmp_path / "parallel-temp"
-        temp_dir.mkdir()
-
-        def fake_mkdtemp(**kwargs: object) -> str:
-            return str(temp_dir)
-
-        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+        temp_dir = self._install_known_parallel_temp_dir(monkeypatch, tmp_path)
 
         # Replace _parallel_worker directly on the module so joblib
         # delayed picks up the replacement.
@@ -2459,11 +2463,7 @@ class TestJoblibParallel:
         with pytest.raises(RuntimeError, match="worker failed"):
             basis.prepare(n_jobs=2)
 
-        assert not temp_dir.exists()
-        assert basis._state is _BasisState.CONFIGURED
-        assert basis._projected is None
-        assert basis._grid is None
-        assert basis._prepare_inflight is None
+        self._assert_parallel_failure_rolled_back(basis, temp_dir)
 
     def test_parallel_csr_conversion_failure_cleans_temp_and_resets_state(
         self,
@@ -2471,15 +2471,7 @@ class TestJoblibParallel:
         tmp_path: Path,
     ) -> None:
         """CSR conversion failure must clean temp dir and restore CONFIGURED."""
-        import tempfile
-
-        temp_dir = tmp_path / "parallel-temp"
-        temp_dir.mkdir()
-
-        def fake_mkdtemp(**kwargs: object) -> str:
-            return str(temp_dir)
-
-        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+        temp_dir = self._install_known_parallel_temp_dir(monkeypatch, tmp_path)
 
         import pypbasex.basis_model as _bm
 
@@ -2498,11 +2490,7 @@ class TestJoblibParallel:
         with pytest.raises(ValueError, match="CSR conversion failed"):
             basis.prepare(n_jobs=2)
 
-        assert not temp_dir.exists()
-        assert basis._state is _BasisState.CONFIGURED
-        assert basis._projected is None
-        assert basis._grid is None
-        assert basis._prepare_inflight is None
+        self._assert_parallel_failure_rolled_back(basis, temp_dir)
 
     def test_parallel_keyboard_interrupt_cleans_temp_and_resets_state(
         self,
@@ -2510,15 +2498,7 @@ class TestJoblibParallel:
         tmp_path: Path,
     ) -> None:
         """KeyboardInterrupt must clean temp dir and restore CONFIGURED."""
-        import tempfile
-
-        temp_dir = tmp_path / "parallel-temp"
-        temp_dir.mkdir()
-
-        def fake_mkdtemp(**kwargs: object) -> str:
-            return str(temp_dir)
-
-        monkeypatch.setattr(tempfile, "mkdtemp", fake_mkdtemp)
+        temp_dir = self._install_known_parallel_temp_dir(monkeypatch, tmp_path)
 
         import joblib
 
@@ -2547,11 +2527,7 @@ class TestJoblibParallel:
         with pytest.raises(KeyboardInterrupt):
             basis.prepare(n_jobs=2)
 
-        assert not temp_dir.exists()
-        assert basis._state is _BasisState.CONFIGURED
-        assert basis._projected is None
-        assert basis._grid is None
-        assert basis._prepare_inflight is None
+        self._assert_parallel_failure_rolled_back(basis, temp_dir)
 
     def test_parallel_config_instrumented_backend_and_threads(
         self, monkeypatch
