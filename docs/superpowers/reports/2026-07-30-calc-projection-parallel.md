@@ -112,10 +112,12 @@ Approved thresholds from the design spec:
 ## Decision
 
 All four specified acceptance conditions pass. Coordinate-block `loky`
-parallelism is feasible for subsequent interface design.
+parallelism is feasible for production use.
 
-This evaluation does not add process parallelism to production.
-`PBasex.project()` remains serial and has no `n_jobs` parameter.
+At the time of the 2026-07-30 evaluation, `PBasex.project()` was still serial.
+The 2026-08-01 implementation now exposes `PBasex.project(result, n_jobs=...)`
+with serial execution as the default and production coordinate-block process
+parallelism for other valid worker counts.
 
 The RSS verdict applies to the specified coordinator-process
 `RUSAGE_SELF` measurement. Aggregate peak memory across the coordinator and

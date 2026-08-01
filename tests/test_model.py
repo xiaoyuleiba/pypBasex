@@ -173,7 +173,7 @@ class TestPBasexTransform:
                 self.total = total
                 self.increments: list[int] = []
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -223,7 +223,7 @@ class TestPBasexTransform:
                 self.total = total
                 self.increments: list[int] = []
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -273,7 +273,7 @@ class TestPBasexTransform:
                 self.total = total
                 self.increments: list[int] = []
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -315,7 +315,7 @@ class TestPBasexTransform:
                 self.total = total
                 self.exited = False
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -350,7 +350,7 @@ class TestPBasexTransform:
                 self.entered = False
                 self.exited = False
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 self.entered = True
                 return self
 
@@ -391,7 +391,7 @@ class TestPBasexTransform:
                 self.total = total
                 self.exited = False
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -2362,7 +2362,7 @@ class TestProjectProgressOperation:
                 self.operation = operation
                 self.total = total
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -2412,7 +2412,7 @@ class TestProjectProgressOperation:
                 self.operation = operation
                 self.total = total
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -2742,7 +2742,7 @@ class TestProjectReporterCleanup:
                 self.total = total
                 self.exited = False
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:
@@ -2775,7 +2775,7 @@ class TestProjectReporterCleanup:
                 self.total = total
                 self.exited = False
 
-            def __enter__(self) -> _Recorder:
+            def __enter__(self) -> "_Recorder":
                 return self
 
             def __exit__(self, *args: object) -> bool:

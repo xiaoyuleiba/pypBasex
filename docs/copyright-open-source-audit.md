@@ -120,9 +120,8 @@ README 和设计文档提供 DOI、方法归属以及重新表述的数学公式
 
 `pyproject.toml` 当前声明：
 
-* 运行时：NumPy、SciPy；
-* 可选运行时：joblib；
-* 开发：pytest、Ruff、joblib；
+* 运行时：NumPy、SciPy、joblib；
+* 开发：pytest、Ruff；
 * 构建：uv_build。
 
 仓库没有 vendored 第三方源码或二进制依赖。NumPy 使用 modified BSD，

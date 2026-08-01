@@ -560,7 +560,7 @@ def test_concurrent_prepare_creates_only_leader_reporter(
     created_lock = threading.Lock()
 
     class Reporter:
-        def __enter__(self) -> Reporter:
+        def __enter__(self) -> "Reporter":
             return self
 
         def __exit__(self, *args: object) -> bool:

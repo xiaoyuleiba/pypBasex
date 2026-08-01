@@ -1,4 +1,4 @@
-"""Serial versus loky coordinate-block feasibility benchmark for pBasex projection.
+"""Serial versus production loky projection benchmark for pBasex.
 
 Each (case, image-size, worker-count) tuple runs in its own subprocess so
 peak RSS is uncontaminated.  The parent assembles results and writes JSON.
@@ -55,46 +55,6 @@ EVALUATION = [
 ]
 
 
-# ── Worker run inside subprocess ───────────────────────────────────────────
-
-
-def _project_coordinate_block(
-    *,
-    indices: "np.ndarray",  # type: ignore[name-defined]
-    radii: "np.ndarray",  # type: ignore[name-defined]
-    cosine: "np.ndarray",  # type: ignore[name-defined]
-    centers: "np.ndarray",  # type: ignore[name-defined]
-    orders: "np.ndarray",  # type: ignore[name-defined]
-    coefficients: "np.ndarray",  # type: ignore[name-defined]
-    fwhm: float,
-    projection_step: float,
-    projection_cutoff: float,
-    dtype: object,
-) -> "tuple[np.ndarray, np.ndarray]":  # type: ignore[name-defined]
-    """Evaluate one coordinate block, returning (indices, values)."""
-    import numpy as np
-
-    from pypbasex.projection import (
-        project_cartesian_block,  # type: ignore[import-untyped]
-    )
-
-    resolved = np.dtype(dtype)
-    values = np.zeros(indices.size, dtype=resolved)
-    for order_index, order in enumerate(orders):
-        block = project_cartesian_block(
-            radii[indices],
-            cosine[indices],
-            centers,
-            int(order),
-            fwhm=fwhm,
-            projection_step=projection_step,
-            projection_cutoff=projection_cutoff,
-            dtype=resolved,
-        )
-        values += block @ coefficients[order_index]
-    return indices, values
-
-
 def _regression_assertions(model: Any, result: Any) -> dict[str, bool]:
     """Verify the model configuration matches what the benchmark intends."""
     import numpy as np
@@ -138,7 +98,7 @@ def _run_one_worker(
     """Run one projection timing for *worker_count*, returning all metrics.
 
     *worker_count == 1* uses the serial ``model.project()`` path.
-    *worker_count >= 2* uses the experimental ``loky`` coordinate-block path.
+    *worker_count >= 2* uses the production coordinate-block ``loky`` path.
     """
     import numpy as np
 
@@ -166,92 +126,31 @@ def _run_one_worker(
 
     image = np.ones(cfg["image_shape"], dtype=dtype)
     result = model.transform(image, progress=False)
-    serial_projection = model.project(result, progress=False)
+    serial_projection = model.project(result, n_jobs=1, progress=False)
 
     regression = _regression_assertions(model, result)
 
     # --- measure ---
     raw_times: list[float] = []
-    worker_values: np.ndarray | None = None
+    worker_projection: np.ndarray | None = None
 
     inside_count = int(np.count_nonzero(serial_projection != 0.0))
 
-    if worker_count == 1:
-        # Serial path — warmup then timed
-        model.project(result, progress=False)
-        for _ in range(repeats):
-            t0 = time.perf_counter()
-            model.project(result, progress=False)
-            raw_times.append(time.perf_counter() - t0)
-    else:
-        from joblib import Parallel, delayed, parallel_config
-
-        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
-        radius = np.hypot(
-            columns - model.geometry.origin[1],
-            model.geometry.origin[0] - rows,
+    # Warmup, then time the production method for every worker count.
+    model.project(result, n_jobs=worker_count, progress=False)
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        worker_projection = model.project(
+            result,
+            n_jobs=worker_count,
+            progress=False,
         )
-        inside = np.flatnonzero(radius.ravel() <= model.geometry.rmax)
-        flat_radii = radius.ravel()[inside]
-        cosine = np.zeros_like(radius)
-        np.divide(
-            model.geometry.origin[0] - rows,
-            radius,
-            out=cosine,
-            where=radius > 0.0,
-        )
-        flat_cosine = cosine.ravel()[inside]
-        indices = np.arange(inside.size)
-        chunks = np.array_split(indices, worker_count)
-        chunks = [c for c in chunks if len(c) > 0]
-
-        task_kwargs = dict(
-            radii=flat_radii,
-            cosine=flat_cosine,
-            centers=model.radial_centers,
-            orders=model.legendre_orders,
-            coefficients=result.coefficients,
-            fwhm=model.fwhm,
-            projection_step=model.projection_step,
-            projection_cutoff=model.projection_cutoff,
-            dtype=model.dtype,
-        )
-        tasks = [{"indices": c, **task_kwargs} for c in chunks]
-
-        # Warmup
-        with parallel_config(backend="loky", inner_max_num_threads=1):
-            Parallel(n_jobs=worker_count)(
-                delayed(_project_coordinate_block)(**task) for task in tasks
-            )
-
-        for _ in range(repeats):
-            t0 = time.perf_counter()
-            with parallel_config(backend="loky", inner_max_num_threads=1):
-                completed = Parallel(n_jobs=worker_count)(
-                    delayed(_project_coordinate_block)(**task) for task in tasks
-                )
-            flat = np.zeros(inside.size, dtype=model.dtype)
-            for idx, vals in completed:
-                flat[idx] = vals
-            worker_values = flat.copy()
-            raw_times.append(time.perf_counter() - t0)
+        raw_times.append(time.perf_counter() - t0)
 
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
     equivalent: bool = True
-    if worker_values is not None:
-        worker_projection = np.zeros(model.geometry.image_shape, dtype=model.dtype)
-        worker_projection.ravel()[serial_projection.ravel() != 0.0] = worker_values
-        # Actually, let's compute inside mask the same way for comparison
-        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
-        radius = np.hypot(
-            columns - model.geometry.origin[1],
-            model.geometry.origin[0] - rows,
-        )
-        inside = np.flatnonzero(radius.ravel() <= model.geometry.rmax)
-        worker_proj_flat = np.zeros(radius.size, dtype=model.dtype)
-        worker_proj_flat[inside] = worker_values
-        worker_projection = worker_proj_flat.reshape(model.geometry.image_shape)
+    if worker_count != 1 and worker_projection is not None:
         equivalent = bool(
             np.allclose(serial_projection, worker_projection, rtol=1e-13, atol=1e-13)
         )
@@ -305,15 +204,11 @@ def _system_info() -> dict[str, Any]:
     import multiprocessing
     import platform
 
+    import joblib
     import numpy as np
     import scipy
 
-    try:
-        import joblib
-
-        jl_ver = joblib.__version__
-    except ImportError:
-        jl_ver = None
+    jl_ver = joblib.__version__
 
     # Capture real BLAS configuration
     blas_info: dict[str, str] = {}

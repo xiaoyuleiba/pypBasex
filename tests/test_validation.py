@@ -4,7 +4,12 @@ import numpy as np
 import pytest
 
 import pypbasex._validation as validation
-from pypbasex._validation import finite_real, floating_dtype, nonnegative_vector, positive_real
+from pypbasex._validation import (
+    finite_real,
+    floating_dtype,
+    nonnegative_vector,
+    positive_real,
+)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

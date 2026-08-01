@@ -20,14 +20,18 @@ compression is `"uncompressed"` (memory-mappable `.npy`); `"compressed"`
 (`.npz`) is available but not yet the default pending a benchmark report
 satisfying the documented thresholds.
 
-## Optional Dependencies
+## Runtime Dependencies and Parallel Execution
 
-* **Parallel basis generation**: `pip install "pypbasex[parallel]"` installs
-  joblib. Pass `n_jobs > 1` to `PBasexBasis.prepare()` for parallel dispatch
-  over disjoint center-column tasks within one Legendre order at a time, with
-  deterministic memmap output.
-  `prepare(n_jobs=1)` and `prepare(n_jobs=None)` use the serial path and never
-  import joblib. Negative values are valid per joblib.
+Joblib is installed as a normal runtime dependency alongside NumPy and SciPy.
+Pass `n_jobs > 1` to `PBasexBasis.prepare()` for parallel projected-basis
+generation over disjoint center-column tasks within one Legendre order at a time.
+Pass `n_jobs > 1` to `PBasex.project()` for coordinate-block process parallelism
+in direct full-detector projection.
+
+`n_jobs=None` and `n_jobs=1` use the serial path. Negative values follow Joblib
+worker-count semantics, so `n_jobs=-1` requests all available CPUs. The
+Cartesian integer-reflection fast path may remain serial because it only copies
+indexed values.
 
 ## Progress Reporting
 
@@ -103,7 +107,7 @@ result = model.transform(
 
 fitted_input = result.fitted_input
 sliced = result.sliced
-calc_projection = model.project(result, progress="auto")
+calc_projection = model.project(result, n_jobs=4, progress="auto")
 
 # Load saved artifacts
 basis = pypbasex.PBasexBasis.load("artifacts/vmi_1000_polar_basis")

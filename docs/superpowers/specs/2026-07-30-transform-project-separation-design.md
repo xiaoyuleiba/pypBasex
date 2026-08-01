@@ -19,9 +19,9 @@ the numerical line-of-sight integration during every transform.
 
 After the separation is implemented and verified, a benchmark evaluates whether
 coordinate-block process parallelism through joblib's `loky` backend is suitable
-for the direct full-detector projection path. Production parallelism remains
-outside this change. The benchmark determines whether a subsequent interface
-design is justified.
+for the direct full-detector projection path. The benchmark is followed by the
+approved production interface described in the 2026-08-01 project parallel
+interface design.
 
 ## Public Interface
 
@@ -55,6 +55,7 @@ def project(
     self,
     result: PBasexResult,
     *,
+    n_jobs: int | None = None,
     progress: ProgressSetting = "auto",
 ) -> NDArray[np.floating]:
 ```
@@ -70,6 +71,7 @@ result = model.transform(
 
 calc_projection = model.project(
     result,
+    n_jobs=4,
     progress="auto",
 )
 ```
@@ -359,7 +361,7 @@ BLAS configuration. A Markdown report is written to:
 docs/superpowers/reports/2026-07-30-calc-projection-parallel.md
 ```
 
-Production process parallelism is considered feasible only when:
+The benchmark established that production process parallelism is feasible when:
 
 1. Every process result matches serial within the existing dtype-specific
    numerical tolerances.
@@ -367,11 +369,10 @@ Production process parallelism is considered feasible only when:
 3. Four workers are not more than `10%` slower than two workers.
 4. Peak RSS does not exceed `2.5` times serial peak RSS.
 
-If any condition fails, `PBasex.project()` remains serial and does not gain an
-`n_jobs` parameter. The report records the observed bottleneck. Meeting the
-conditions establishes feasibility but does not add production parallelism in
-this change; a subsequent interface design must decide how users request worker
-counts.
+All four conditions passed in the recorded evaluation. The subsequent
+2026-08-01 implementation adds `PBasex.project(result, n_jobs=...)` with serial
+execution as the default and coordinate-block `loky` execution for other valid
+worker counts.
 
 ## Testing
 
@@ -407,9 +408,8 @@ The complete suite, Ruff lint, Ruff format check, and package build must pass.
 
 This change does not:
 
-1. Add production `n_jobs` configuration to `PBasex` or `project()`.
-2. Add GPU execution.
-3. Interpolate a polar fitted input onto the full detector grid.
-4. Change basis preparation numerics.
-5. Change SVD factorization or coefficient solving.
-6. Add a process-wide projection cache.
+1. Add GPU execution.
+2. Interpolate a polar fitted input onto the full detector grid.
+3. Change basis preparation numerics.
+4. Change SVD factorization or coefficient solving.
+5. Add a process-wide projection cache.

@@ -305,7 +305,7 @@ class _RecordingReporter:
         self.entered = False
         self.exited = False
 
-    def __enter__(self) -> _RecordingReporter:
+    def __enter__(self) -> "_RecordingReporter":
         self.entered = True
         return self
 
