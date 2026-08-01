@@ -2186,14 +2186,14 @@ class TestJoblibParallel:
         ("n_jobs", "effective_workers"),
         [(3, 3), (-2, 8)],
     )
-    def test_task_decomposition_obeys_exact_partition_formula(
+    def test_task_decomposition_obeys_partition_bounds(
         self,
         monkeypatch: pytest.MonkeyPatch,
         n_jobs: int,
         n_centers: int,
         effective_workers: int,
     ) -> None:
-        from pypbasex.basis_model import _build_parallel_tasks
+        from pypbasex.basis_model import _build_parallel_tasks, _radial_work_prefix
 
         def fixed_effective_n_jobs(requested_n_jobs: int) -> int:
             assert requested_n_jobs == n_jobs
@@ -2202,46 +2202,77 @@ class TestJoblibParallel:
         monkeypatch.setattr("joblib.effective_n_jobs", fixed_effective_n_jobs)
         orders = [0, 2]
         tasks = _build_parallel_tasks(orders, n_centers, n_jobs)
-        expected_per_order = min(
+        preferred_per_order = min(
             n_centers,
             max(4 * effective_workers, (n_centers + 63) // 64),
         )
 
-        assert len(tasks) == len(orders) * expected_per_order
+        ranges_by_order: dict[int, list[tuple[int, int]]] = {}
         for order in orders:
             ranges = [
                 (start, stop)
                 for task_order, start, stop in tasks
                 if task_order == order
             ]
-            assert len(ranges) == expected_per_order
+            ranges_by_order[order] = ranges
+            assert len(ranges) >= preferred_per_order
             assert all(0 <= start < stop <= n_centers for start, stop in ranges)
             assert all(stop - start <= 64 for start, stop in ranges)
             covered = [
                 center for start, stop in ranges for center in range(start, stop)
             ]
             assert sorted(covered) == list(range(n_centers))
+        assert len(ranges_by_order[0]) == len(ranges_by_order[2])
         assert tasks == sorted(
             tasks,
-            key=lambda task: (-task[2], task[0], task[1]),
+            key=lambda task: (
+                -(_radial_work_prefix(task[2]) - _radial_work_prefix(task[1])),
+                task[0],
+                task[1],
+            ),
         )
 
     @pytest.mark.parametrize("n_jobs", [2, -2])
-    def test_task_decomposition_prioritizes_outer_centers_and_interleaves_orders(
+    def test_task_decomposition_prioritizes_work_and_interleaves_orders(
         self,
         monkeypatch: pytest.MonkeyPatch,
         n_jobs: int,
     ) -> None:
-        from pypbasex.basis_model import _build_parallel_tasks
+        from pypbasex.basis_model import _build_parallel_tasks, _radial_work_prefix
 
         monkeypatch.setattr("joblib.effective_n_jobs", lambda n_jobs: 2)
         tasks = _build_parallel_tasks([2, 0], n_centers=10, n_jobs=n_jobs)
 
         assert tasks == sorted(
             tasks,
-            key=lambda task: (-task[2], task[0], task[1]),
+            key=lambda task: (
+                -(_radial_work_prefix(task[2]) - _radial_work_prefix(task[1])),
+                task[0],
+                task[1],
+            ),
         )
-        assert tasks[:2] == [(0, 8, 10), (2, 8, 10)]
+        assert tasks[:2] == [(0, 9, 10), (2, 9, 10)]
+
+    def test_task_decomposition_balances_estimated_radial_work(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pypbasex.basis_model import _build_parallel_tasks
+
+        n_centers = 512
+        preferred_task_count = 28
+        monkeypatch.setattr("joblib.effective_n_jobs", lambda n_jobs: 7)
+
+        tasks = _build_parallel_tasks([0], n_centers=n_centers, n_jobs=-2)
+
+        def cumulative_cost(stop: int) -> int:
+            return stop * (stop + 1) * (2 * stop + 1) // 6
+
+        task_costs = [
+            cumulative_cost(stop) - cumulative_cost(start) for _, start, stop in tasks
+        ]
+        target_cost = cumulative_cost(n_centers) / preferred_task_count
+        assert max(task_costs) <= 1.25 * target_cost
 
     def test_parallel_prepare_preallocates_all_orders_without_zero_fill(
         self,

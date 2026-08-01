@@ -82,7 +82,7 @@ dispatches all orders through a single generator; tasks are interleaved.
 | global-smoke | 2 | 2 | 32 | 2.64 | 0.005 |
 | global-smoke | -2 | 7 | 96 | 3.43 | 0.03 |
 
-## Task-Count Formula
+## Task Partition Used for the Recorded Benchmark
 
 For effective worker count W and center count N, the number of tasks
 per Legendre order is:
@@ -91,7 +91,8 @@ per Legendre order is:
 Q = min(N, max(4W, ⌈N / 64⌉))
 ```
 
-The total queue length is L × Q for L Legendre orders. Every task is
+The recorded benchmark used a total queue length of L × Q for L Legendre
+orders. Every task was
 a 3-tuple `(order, col_start, col_stop)` with half-open boundaries:
 
 ```
@@ -99,8 +100,31 @@ col_start = ⌊jN / Q⌋
 col_stop  = ⌊(j + 1)N / Q⌋
 ```
 
-The queue is sorted by `(-col_stop, order, col_start)`, placing
-larger-radius blocks (with longer line-of-sight integration) first.
+The recorded queue was sorted by `(-col_stop, order, col_start)`, placing
+larger-radius blocks first.
+
+## Cost-Balanced Refinement
+
+The subsequent 1024 by 1024 notebook reproduction exposed excessive
+first-completion latency in those equal-width blocks. The current scheduler
+retains Q as the preferred task count, but selects boundaries by equal shares
+of the cumulative radial work estimate
+
+```
+S(k) = k(k + 1)(2k + 1) / 6
+```
+
+which corresponds to per-center weight `(center_index + 1) ** 2`. Ranges wider
+than 64 centers are split, so the actual per-order task count can exceed Q.
+Tasks are sorted by decreasing `S(col_stop) - S(col_start)`.
+
+For the notebook configuration with N = 512 and W = 7, this produces 30 tasks
+per order instead of the preferred 28. The maximum estimated task cost changed
+from 3.000 times the preferred mean to 1.105 times the preferred mean. A direct
+seven-worker reproduction produced its first completed 10-column block after
+30.08 seconds. The earlier notebook run still displayed 0 completed columns
+after 61 seconds. These measurements were not interleaved and do not establish
+an absolute speedup.
 
 ## Worker-Finish Spread
 
@@ -111,8 +135,9 @@ the benchmark reports the median of the independently computed spreads.
 
 ## Observations
 
-1. **Task count**: Matches the design formula exactly for both smoke
-   (N = 24) and evaluation (N = 128) configurations.
+1. **Task count**: At the time of the recorded benchmark, task count matched
+   the equal-width formula exactly for both smoke (N = 24) and evaluation
+   (N = 128) configurations.
 
 2. **Worker-finish spread**: The single recorded runs changed from 2.17 s
    to 0.21 s for 2 workers and from 1.12 s to 0.22 s for 7 workers. Relative

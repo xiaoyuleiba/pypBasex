@@ -282,6 +282,50 @@ def _effective_n_jobs(n_jobs: int) -> int:
     return effective_n_jobs(n_jobs)
 
 
+def _radial_work_prefix(stop: int) -> int:
+    """Return the estimated work for center indices in ``[0, stop)``."""
+    return stop * (stop + 1) * (2 * stop + 1) // 6
+
+
+def _cost_balanced_center_ranges(
+    n_centers: int,
+    preferred_task_count: int,
+) -> list[tuple[int, int]]:
+    """Partition centers by estimated radial work, then enforce the size cap."""
+    total_cost = _radial_work_prefix(n_centers)
+    boundaries = [0]
+    for task_index in range(1, preferred_task_count):
+        minimum = boundaries[-1] + 1
+        maximum = n_centers - (preferred_task_count - task_index)
+        target = task_index * total_cost
+
+        lower = minimum
+        upper = maximum
+        while lower < upper:
+            middle = (lower + upper) // 2
+            if preferred_task_count * _radial_work_prefix(middle) < target:
+                lower = middle + 1
+            else:
+                upper = middle
+
+        candidates = {lower, max(minimum, lower - 1)}
+        boundary = min(
+            candidates,
+            key=lambda candidate: (
+                abs(preferred_task_count * _radial_work_prefix(candidate) - target),
+                candidate,
+            ),
+        )
+        boundaries.append(boundary)
+    boundaries.append(n_centers)
+
+    return [
+        (chunk_start, min(chunk_start + _PARALLEL_MAX_CENTERS_PER_TASK, stop))
+        for start, stop in zip(boundaries, boundaries[1:], strict=False)
+        for chunk_start in range(start, stop, _PARALLEL_MAX_CENTERS_PER_TASK)
+    ]
+
+
 def _build_parallel_tasks(
     legendre_orders: NDArray[np.integer] | Sequence[int],
     n_centers: int,
@@ -291,11 +335,13 @@ def _build_parallel_tasks(
 
     Each descriptor owns the half-open radial-center column range
     ``[col_start, col_stop)`` for one Legendre order. The ranges cover every
-    center exactly once per order. Tasks are ordered by decreasing
-    ``col_stop``, then increasing order and ``col_start``.
+    center exactly once per order. Boundaries balance the radial work estimate
+    ``sum((center_index + 1) ** 2)`` and keep every range at most 64 centers.
+    Tasks are ordered by decreasing estimated work, then increasing order and
+    ``col_start``.
     """
     n_workers = _effective_n_jobs(n_jobs)
-    task_count = min(
+    preferred_task_count = min(
         n_centers,
         max(
             _PARALLEL_TASKS_PER_WORKER * n_workers,
@@ -303,16 +349,18 @@ def _build_parallel_tasks(
             // _PARALLEL_MAX_CENTERS_PER_TASK,
         ),
     )
+    ranges = _cost_balanced_center_ranges(n_centers, preferred_task_count)
     tasks = [
-        (
-            int(order),
-            task_index * n_centers // task_count,
-            (task_index + 1) * n_centers // task_count,
-        )
-        for order in legendre_orders
-        for task_index in range(task_count)
+        (int(order), start, stop) for order in legendre_orders for start, stop in ranges
     ]
-    return sorted(tasks, key=lambda task: (-task[2], task[0], task[1]))
+    return sorted(
+        tasks,
+        key=lambda task: (
+            -(_radial_work_prefix(task[2]) - _radial_work_prefix(task[1])),
+            task[0],
+            task[1],
+        ),
+    )
 
 
 def _parallel_worker(

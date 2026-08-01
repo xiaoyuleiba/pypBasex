@@ -65,7 +65,7 @@ q = 4.
 
 The preferred task count per order is \(qW\). A task must contain at most 64
 radial centers, matching the projection kernel's bounded center-vectorization
-scale. The exact number of tasks per order is
+scale. The preferred number of tasks per order is
 
 \[
 Q = \min\left(
@@ -74,17 +74,28 @@ Q = \min\left(
 \right).
 \]
 
-For task index \(j \in [0,Q)\), its half-open center range is
+Equal-width ranges have unacceptable first-completion latency at large radii.
+The projection work for center index \(i\) is approximated by
 
 \[
-c_{\mathrm{start}} = \left\lfloor\frac{jN}{Q}\right\rfloor,
+w_i = (i + 1)^2,
 \qquad
-c_{\mathrm{stop}} = \left\lfloor\frac{(j+1)N}{Q}\right\rfloor.
+S(k) = \sum_{i=0}^{k-1} w_i
+     = \frac{k(k+1)(2k+1)}{6}.
 \]
 
-This construction produces exactly \(Q\) nonempty blocks, covers every center
-once, differs by at most one center between blocks, and limits every block to at
-most 64 centers.
+For each internal boundary \(j \in [1,Q)\), the scheduler selects the valid
+integer boundary nearest to
+
+\[
+S(c_j) = \frac{jS(N)}{Q},
+\]
+
+while reserving at least one center for every remaining preferred range. Any
+resulting range wider than 64 centers is split into consecutive ranges of at
+most 64 centers. Therefore the actual task count \(Q'\) can exceed \(Q\), but
+all ranges remain nonempty, disjoint, bounded, and cover every center exactly
+once.
 
 The pure scheduling descriptor is
 
@@ -97,22 +108,24 @@ dispatch, the coordinator resolves \(f_\ell\), the path to order \(\ell\)'s
 preallocated dense memmap, from an order-to-path mapping and passes it to the
 worker with the descriptor.
 
-The task builder returns one flat list containing all \(LQ\) tasks. It no longer
-serves as a per-order helper.
+The task builder returns one flat list containing all \(LQ'\) tasks. It no
+longer serves as a per-order helper.
 
 ## Deterministic Scheduling Order
 
-The queue prioritizes larger radial centers because they have longer
-line-of-sight integration ranges. Tasks are sorted by
+The queue prioritizes estimated work. Tasks are sorted by
 
 \[
-(-c_{\mathrm{stop}}, \ell, c_{\mathrm{start}}).
+(-(S(c_{\mathrm{stop}})-S(c_{\mathrm{start}})),
+  \ell,
+  c_{\mathrm{start}}).
 \]
 
 For a fixed radial block, canonical Legendre order breaks ties. This interleaves
-orders at the same radial extent and starts the expected expensive outer blocks
-before inner blocks. The heuristic intentionally excludes measured runtime
-history, device-specific calibration, and Legendre-order cost weights.
+orders at the same estimated cost and preserves longest-processing-time-first
+dispatch without making the first outer-radius blocks disproportionately large.
+The heuristic intentionally excludes measured runtime history, device-specific
+calibration, and Legendre-order cost weights.
 
 Scheduling order does not affect numerical output. Every task writes to fixed,
 disjoint coordinates, and final assembly follows canonical Legendre order.
