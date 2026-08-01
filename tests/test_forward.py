@@ -119,7 +119,7 @@ def test_calc_projection_parallel_config_and_memory_bound(
         def __init__(self, **keywords: object) -> None:
             config_calls.append(keywords)
 
-        def __enter__(self) -> RecordingConfig:
+        def __enter__(self) -> "RecordingConfig":
             return self
 
         def __exit__(self, *args: object) -> bool:
