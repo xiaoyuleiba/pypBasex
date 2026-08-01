@@ -2092,11 +2092,15 @@ class TestPBasexBasisPersistence:
 class TestJoblibParallel:
     """Tests for joblib parallel basis generation."""
 
-    def test_parallel_prepare_generates_one_order_at_a_time(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-        """Parallel center tasks must preserve the per-order memory lifecycle."""
+    def test_parallel_prepare_builds_and_dispatches_one_global_queue(
+        self, monkeypatch
+    ) -> None:  # type: ignore[no-untyped-def]
+        """Global queue builds tasks once and dispatches one Parallel call."""
+        import joblib
+
         import pypbasex.basis_model as basis_module
 
-        original = basis_module._build_parallel_tasks
+        original_build = basis_module._build_parallel_tasks
         submitted_orders: list[tuple[int, ...]] = []
 
         def recording_build_tasks(
@@ -2106,13 +2110,36 @@ class TestJoblibParallel:
         ) -> list[tuple[int, int, int]]:
             order_tuple = tuple(int(order) for order in legendre_orders)
             submitted_orders.append(order_tuple)
-            return original(order_tuple, n_centers, n_jobs)
+            return original_build(order_tuple, n_centers, n_jobs)
 
         monkeypatch.setattr(
             basis_module,
             "_build_parallel_tasks",
             recording_build_tasks,
         )
+
+        parallel_constructor_calls: list[dict[str, object]] = []
+        parallel_invocation_count = 0
+        original_parallel = joblib.Parallel
+
+        class _InstrumentedParallel:
+            def __init__(self, **kwargs: object) -> None:
+                parallel_constructor_calls.append(kwargs)
+                self._real = original_parallel(**kwargs)
+
+            def __enter__(self) -> object:
+                return self
+
+            def __exit__(self, *args: object) -> object:
+                return self._real.__exit__(*args)
+
+            def __call__(self, tasks: object) -> object:
+                nonlocal parallel_invocation_count
+                parallel_invocation_count += 1
+                return self._real.__call__(tasks)
+
+        monkeypatch.setattr(joblib, "Parallel", _InstrumentedParallel)
+
         PBasexBasis(
             (10, 10),
             legendre_orders=[0, 2],
@@ -2121,7 +2148,15 @@ class TestJoblibParallel:
             radial_step=2,
         ).prepare(n_jobs=2)
 
-        assert submitted_orders == [(0,), (2,)]
+        assert submitted_orders == [(0, 2)]
+        assert parallel_constructor_calls == [
+            {
+                "n_jobs": 2,
+                "return_as": "generator_unordered",
+                "batch_size": 1,
+            }
+        ]
+        assert parallel_invocation_count == 1
 
     @pytest.mark.parametrize(
         ("n_centers", "effective_workers"),
@@ -2175,6 +2210,103 @@ class TestJoblibParallel:
             key=lambda task: (-task[2], task[0], task[1]),
         )
         assert tasks[:2] == [(0, 8, 10), (2, 8, 10)]
+
+    def test_parallel_prepare_preallocates_all_orders_without_zero_fill(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Memmaps for all orders must exist before any worker task starts."""
+        from pathlib import Path
+
+        import joblib
+        import numpy as np
+
+        # Wrap open_memmap to forbid coordinator zero-fill (arr[:] = 0.0)
+        original_open_memmap = np.lib.format.open_memmap
+        zero_fill_detected = [False]
+
+        class _NoZeroFillMemmap(np.ndarray):  # type: ignore[type-misc]
+            def flush(self) -> None:
+                return None
+
+            def __setitem__(self, key: object, value: object) -> None:
+                if key == slice(None):
+                    zero_fill_detected[0] = True
+                    raise AssertionError("coordinator zero-fill detected")
+                super().__setitem__(key, value)
+
+        _coordinator_calls = 0
+
+        def guarded_open_memmap(
+            filename: object,
+            mode: object = "r+",
+            dtype: object = None,
+            shape: object = None,
+            **kwargs: object,
+        ) -> object:
+            nonlocal _coordinator_calls
+            arr = original_open_memmap(
+                filename, mode=mode, dtype=dtype, shape=shape, **kwargs
+            )
+            if mode == "w+":
+                _coordinator_calls += 1
+                guarded = arr.view(_NoZeroFillMemmap)
+                guarded.flush = arr.flush
+                return guarded
+            return arr
+
+        monkeypatch.setattr(np.lib.format, "open_memmap", guarded_open_memmap)
+
+        # Use an immediate context-manager executor to run delayed tuples
+        # in the coordinator process while still testing the real codepath.
+        submitted_tasks: list[tuple] = []
+
+        class _ImmediateParallel:
+            def __init__(self, **kwargs: object) -> None:
+                self._kwargs = kwargs
+
+            def __enter__(self) -> "_ImmediateParallel":
+                return self
+
+            def __exit__(self, *args: object) -> object:
+                return None
+
+            def __call__(self, delayed_calls: object) -> object:
+                # Materialize the delayed tuples
+
+                tasks = list(delayed_calls)
+                submitted_tasks.extend(tasks)
+                # Assert preallocations before any worker runs
+                paths = {Path(kwargs["fpath"]) for _, _, kwargs in tasks}
+                assert len(paths) == 2
+                assert all(p.exists() for p in paths)
+                shapes = {}
+                for p in paths:
+                    try:
+                        arr = np.load(str(p), mmap_mode="r", allow_pickle=False)
+                        shapes[str(p)] = arr.shape
+                    except Exception:
+                        shapes[str(p)] = None
+                expected_shape = (16, 3)  # 4*4 rows, 3 centers [0,2,3]
+                assert all(s == expected_shape for s in shapes.values()), (
+                    f"unexpected shapes: {shapes}"
+                )
+                # Now execute each task in-process
+                for func, args, kwargs in tasks:
+                    yield func(*args, **kwargs)
+
+        monkeypatch.setattr(joblib, "Parallel", _ImmediateParallel)
+
+        PBasexBasis(
+            (10, 10),
+            legendre_orders=[0, 2],
+            rmax=3,
+            n_theta=4,
+            radial_step=2,
+        ).prepare(n_jobs=2)
+
+        assert not zero_fill_detected[0], "coordinator zero-filled memmaps"
+        assert len(submitted_tasks) > 0
 
     def test_negative_n_jobs_accepted(self) -> None:
         """Negative n_jobs (e.g., -1) is a valid joblib value."""

@@ -593,9 +593,11 @@ class PBasexBasis:
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid | CartesianSamplingGrid]:
         """Generate projected basis using joblib parallel workers.
 
-        Each worker writes disjoint center columns into a preallocated
-        memmap.  The coordinator reads every memmap in canonical order,
-        converts to CSR, and cleans up.
+        All Legendre orders are dispatched through one global queue of
+        disjoint center-column tasks.  Each worker writes exclusively owned
+        columns into a preallocated per-order memmap.  The coordinator
+        converts finished memmaps to CSR in canonical Legendre order and
+        cleans up.
         """
         import tempfile
 
@@ -621,52 +623,62 @@ class PBasexBasis:
         try:
             from joblib import Parallel, delayed, parallel_config
 
+            # Create one memmap per Legendre order before any worker starts.
+            order_paths: dict[int, str] = {}
+            for order in self.legendre_orders:
+                order_int = int(order)
+                fpath = os.path.join(tmp_dir, f"block_order_{order_int}.npy")
+                arr = np.lib.format.open_memmap(
+                    fpath,
+                    mode="w+",
+                    dtype=resolved_dtype,
+                    shape=(n_rows, n_centers),
+                )
+                arr.flush()
+                del arr
+                order_paths[order_int] = fpath
+
+            # Build one global task list spanning all Legendre orders.
+            tasks = _build_parallel_tasks(
+                self.legendre_orders,
+                n_centers,
+                n_jobs,
+            )
+
             projected: dict[int, csr_array] = {}
             with parallel_config(backend="loky", inner_max_num_threads=1):
                 with Parallel(
                     n_jobs=n_jobs,
                     return_as="generator_unordered",
+                    batch_size=1,
                 ) as parallel:
-                    for order in self.legendre_orders:
-                        order_int = int(order)
-                        fpath = os.path.join(tmp_dir, f"block_order_{order_int}.npy")
-                        arr = np.lib.format.open_memmap(
-                            fpath,
-                            mode="w+",
+                    completed_chunks = parallel(
+                        delayed(_parallel_worker)(
+                            task_order=task_order,
+                            col_start=start,
+                            col_stop=stop,
+                            fpath=order_paths[task_order],
+                            sampling=self.sampling,
+                            grid=grid,
+                            centers=self.radial_centers,
+                            fwhm=self.fwhm,
+                            projection_step=self.projection_step,
+                            projection_cutoff=self.projection_cutoff,
                             dtype=resolved_dtype,
-                            shape=(n_rows, n_centers),
                         )
-                        arr[:] = 0.0
-                        arr.flush()
-                        del arr
+                        for task_order, start, stop in tasks
+                    )
+                    for completed in completed_chunks:
+                        on_columns_completed(completed)
 
-                        tasks = _build_parallel_tasks(
-                            [order_int],
-                            n_centers,
-                            n_jobs,
-                        )
-                        completed_chunks = parallel(
-                            delayed(_parallel_worker)(
-                                task_order=task_order,
-                                col_start=start,
-                                col_stop=stop,
-                                fpath=fpath,
-                                sampling=self.sampling,
-                                grid=grid,
-                                centers=self.radial_centers,
-                                fwhm=self.fwhm,
-                                projection_step=self.projection_step,
-                                projection_cutoff=self.projection_cutoff,
-                                dtype=resolved_dtype,
-                            )
-                            for task_order, start, stop in tasks
-                        )
-                        for completed in completed_chunks:
-                            on_columns_completed(completed)
-                        dense = np.load(fpath, mmap_mode="r", allow_pickle=False)
-                        projected[order_int] = csr_array(np.asarray(dense))
-                        del dense
-                        os.unlink(fpath)
+            # Assemble CSR arrays in canonical Legendre order.
+            for order in self.legendre_orders:
+                order_int = int(order)
+                fpath = order_paths[order_int]
+                dense = np.load(fpath, mmap_mode="r", allow_pickle=False)
+                projected[order_int] = csr_array(np.asarray(dense))
+                del dense
+                os.unlink(fpath)
         finally:
             # Clean up private temp directory
             import shutil
