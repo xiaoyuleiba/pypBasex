@@ -29,6 +29,7 @@ from pypbasex._progress import (
     _validate_progress,
 )
 from pypbasex._validation import floating_dtype as _floating_dtype
+from pypbasex._validation import validate_n_jobs
 from pypbasex.errors import PBasexArtifactFormatError
 from pypbasex.forward import build_calc_projection, build_fitted_input
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
@@ -378,10 +379,12 @@ class PBasex:
         self,
         result: PBasexResult,
         *,
+        n_jobs: int | None = None,
         progress: ProgressSetting = "auto",
     ) -> NDArray[np.floating]:
         """Evaluate the fitted forward projection on the full detector grid."""
         resolved_progress = _validate_progress(progress)
+        resolved_n_jobs = validate_n_jobs(n_jobs)
         resolved_result = self._validate_project_result(result)
         rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
         radius = np.hypot(
@@ -430,6 +433,7 @@ class PBasex:
                 projection_step=self.projection_step,
                 projection_cutoff=self.projection_cutoff,
                 dtype=self.dtype,
+                n_jobs=resolved_n_jobs,
                 advance=reporter.advance,
             )
         projected = np.array(projected, dtype=self.dtype, copy=True)

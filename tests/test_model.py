@@ -2169,6 +2169,85 @@ class TestProjectOutputProperties:
         assert projection.flags.owndata
 
 
+class TestProjectParallelInterface:
+    """Project worker allocation is explicit and serial by default."""
+
+    @pytest.mark.parametrize("n_jobs", [None, 1, 2, -1])
+    def test_project_accepts_worker_count(self, n_jobs: int | None) -> None:
+        model = _prepare_basis(
+            sampling="cartesian",
+            origin=(4.0, 4.25),
+            image_shape=(10, 10),
+        ).factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+        projection = model.project(result, n_jobs=n_jobs, progress=False)
+        assert projection.shape == (10, 10)
+
+    @pytest.mark.parametrize(
+        "n_jobs, exception",
+        [(0, ValueError), (True, TypeError), (2.5, TypeError)],
+    )
+    def test_project_rejects_invalid_worker_count(
+        self,
+        n_jobs: object,
+        exception: type[Exception],
+    ) -> None:
+        model = _prepare_basis().factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+        with pytest.raises(exception, match="n_jobs"):
+            model.project(result, n_jobs=n_jobs)  # type: ignore[arg-type]
+
+    def test_project_parallel_matches_serial_for_subpixel_cartesian(self) -> None:
+        model = _prepare_basis(
+            sampling="cartesian",
+            origin=(4.0, 4.25),
+            image_shape=(10, 10),
+        ).factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+        serial = model.project(result, n_jobs=1, progress=False)
+        parallel = model.project(result, n_jobs=2, progress=False)
+        np.testing.assert_allclose(parallel, serial, rtol=1e-13, atol=1e-13)
+
+    def test_project_forwards_worker_count_to_forward_builder(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import pypbasex.model as model_module
+
+        model = _prepare_basis(
+            sampling="cartesian",
+            origin=(4.0, 4.25),
+            image_shape=(10, 10),
+        ).factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+        recorded: list[int | None] = []
+        original = model_module.build_calc_projection
+
+        def recording_builder(**keywords: object) -> np.ndarray:
+            recorded.append(keywords["n_jobs"])  # type: ignore[arg-type]
+            return original(**keywords)
+
+        monkeypatch.setattr(model_module, "build_calc_projection", recording_builder)
+        model.project(result, n_jobs=2, progress=False)
+        assert recorded == [2]
+
+    def test_project_parallel_worker_count_is_ignored_by_reflection_fast_path(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import pypbasex.model as model_module
+
+        model = _prepare_basis(sampling="cartesian").factorize()
+        result = model.transform(np.ones((10, 10)), progress=False)
+
+        def fail_builder(**keywords: object) -> np.ndarray:
+            raise AssertionError("reflection fast path must not call direct builder")
+
+        monkeypatch.setattr(model_module, "build_calc_projection", fail_builder)
+        projection = model.project(result, n_jobs=2, progress=False)
+        assert projection.shape == (10, 10)
+
+
 class TestProjectCompatibilityValidation:
     """Compatibility must reject every listed mismatch before numerical work."""
 
