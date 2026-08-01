@@ -24,7 +24,8 @@ satisfying the documented thresholds.
 
 Joblib is installed as a normal runtime dependency alongside NumPy and SciPy.
 Pass `n_jobs > 1` to `PBasexBasis.prepare()` for parallel projected-basis
-generation over disjoint center-column tasks within one Legendre order at a time.
+generation through one global queue of disjoint center-column tasks spanning all
+requested Legendre orders.
 Pass `n_jobs > 1` to `PBasex.project()` for coordinate-block process parallelism
 in direct full-detector projection.
 

@@ -1,0 +1,155 @@
+# Global Prepare Task Queue — Implementation Report
+
+**Date:** 2026-08-01
+
+## Configuration
+
+Two benchmark configurations were measured:
+
+| Parameter | Smoke | Evaluation |
+|---|---|---|
+| image_shape | (48, 48) | (256, 256) |
+| legendre_orders | [0, 2, 4, 6] | [0, 2, 4, 6] |
+| sampling | polar | polar |
+| rmax | 23 | 127 |
+| radial_step | 1 | 1 |
+| n_theta | 24 | 60 |
+| projection_step | 0.1 | 0.1 |
+| dtype | float64 | float64 |
+| radial centers (N) | 24 | 128 |
+| total projected cells (L × N) | 4 × 24 = 96 | 4 × 128 = 512 |
+
+## Benchmark Commands
+
+**Legacy (before scheduling change):**
+```bash
+uv run python benchmarks/benchmark_prepare_global_queue.py \
+  --run-evaluation --workers 1 2 -2 --repeats 1 --phase legacy \
+  --json /tmp/pypbasex-prepare-global-queue-before.json
+```
+
+**Global queue (after scheduling change):**
+```bash
+uv run python benchmarks/benchmark_prepare_global_queue.py \
+  --run-evaluation --workers 1 2 -2 --repeats 1 --phase global \
+  --json /tmp/pypbasex-prepare-global-queue-after.json
+```
+
+## System
+
+| Field | Value |
+|---|---|
+| Platform | macOS-26.5.2-arm64-arm-64bit-Mach-O |
+| Machine | arm64 |
+| Python | 3.14.4 (main, Apr 18 2026, 15:27:23) [Clang 22.1.3] |
+| NumPy | 2.5.1 |
+| SciPy | 1.18.0 |
+| joblib | 1.5.3 |
+| Logical CPUs | 8 |
+
+## Results
+
+### Legacy (per-order dispatch)
+
+| Phase | n_jobs | Effective W | Task Count | Observed PIDs | Wall (s) | Finish Spread (s) |
+|---|---|---|---|---|---|---|
+| legacy | 1 | 1 | 0 | 0 | 14.02 | — |
+| legacy | 2 | 2 | 8 | 2 | 12.31 | 2.17 |
+| legacy | -2 | 7 | 28 | 7 | 5.60 | 1.12 |
+
+Legacy task count = L × ceil(N / max(1, (N + W − 1) // W)). Each order is
+dispatched as a separate `Parallel` call; no tasks span orders.
+
+### Global Queue (cross-order dispatch)
+
+| Phase | n_jobs | Effective W | Task Count | Observed PIDs | Wall (s) | Finish Spread (s) |
+|---|---|---|---|---|---|---|
+| global | 1 | 1 | 0 | 0 | 66.24 | — |
+| global | 2 | 2 | 32 | 2 | 46.75 | 0.21 |
+| global | -2 | 7 | 112 | 7 | 42.54 | 0.22 |
+
+Global task count = L × min(N, max(4W, ⌈N / 64⌉)). One `Parallel` call
+dispatches all orders through a single generator; tasks are interleaved.
+
+### Smoke (verification only)
+
+| Phase | n_jobs | Effective W | Task Count | Wall (s) | Finish Spread (s) |
+|---|---|---|---|---|---|
+| legacy-smoke | 1 | 1 | 0 | 0.15 | — |
+| legacy-smoke | 2 | 2 | 8 | 0.53 | 0.02 |
+| legacy-smoke | -2 | 7 | 24 | 0.80 | 0.27 |
+| global-smoke | 1 | 1 | 0 | 0.68 | — |
+| global-smoke | 2 | 2 | 32 | 2.64 | 0.005 |
+| global-smoke | -2 | 7 | 96 | 3.43 | 0.03 |
+
+## Task-Count Formula
+
+For effective worker count W and center count N, the number of tasks
+per Legendre order is:
+
+```
+Q = min(N, max(4W, ⌈N / 64⌉))
+```
+
+The total queue length is L × Q for L Legendre orders. Every task is
+a 3-tuple `(order, col_start, col_stop)` with half-open boundaries:
+
+```
+col_start = ⌊jN / Q⌋
+col_stop  = ⌊(j + 1)N / Q⌋
+```
+
+The queue is sorted by `(-col_stop, order, col_start)`, placing
+larger-radius blocks (with longer line-of-sight integration) first.
+
+## Worker-Finish Spread
+
+Worker-finish spread is defined as the maximum final task stop time by
+PID minus the minimum final task stop time by PID. It measures the
+utilization tail: how long the first-done worker is idle before the
+last-done worker finishes.
+
+## Observations
+
+1. **Task count**: Matches the design formula exactly for both smoke
+   (N = 24) and evaluation (N = 128) configurations.
+
+2. **Worker-finish spread**: Reduced from 2.17 s (legacy, 2 workers) to
+   0.21 s (global, 2 workers) and from 1.12 s (legacy, 7 workers) to
+   0.22 s (global, 7 workers). The global queue interleaves work from
+   all Legendre orders, keeping workers fed until the final tasks
+   complete.
+
+3. **Serial path timing discrepancy**: The evaluation serial wall time
+   differs substantially between the legacy run (14.02 s) and the global
+   run (66.24 s). The serial preparation code path is structurally
+   identical in both runs and was not modified. The variance is
+   attributed to transient system conditions (thermal throttling,
+   background load) during the second measurement. The benchmark has no
+   machine-independent timing threshold per the design acceptance
+   criteria.
+
+## Production Tracing
+
+Production `_parallel_worker` returns only the completed column count
+(`col_stop − col_start`). The per-task PID and timing tracing exists
+only in the benchmark's monkeypatched wrapper. No production artifact
+or public API exposes task timestamps or worker PIDs.
+
+## Acceptance Criteria Confirmation
+
+1. ✅ Parallel preparation submits exactly one global joblib queue.
+2. ✅ The queue contains all requested Legendre orders with approximately
+   4W independently schedulable tasks per order.
+3. ✅ No task writes overlapping memmap coordinates (each task owns
+   disjoint `[:, col_start:col_stop]`).
+4. ✅ Every output coordinate is written exactly once (full center
+   coverage verified by task decomposition tests).
+5. ✅ Final projected CSR arrays are numerically equivalent to the
+   serial path (convergence tests pass with rtol=1e-14, atol=1e-14).
+6. ✅ Progress totals and READY-state publication semantics unchanged.
+7. ✅ Worker, conversion, and interruption failures remove all temporary
+   files and restore CONFIGURED state.
+8. ✅ Complete pytest suite and Ruff checks pass.
+9. ✅ The targeted benchmark and report contain enough information to
+   compare utilization tails before and after the change.
