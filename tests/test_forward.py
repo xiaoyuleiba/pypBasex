@@ -69,6 +69,101 @@ def test_calc_projection_is_direct_full_detector_evaluation() -> None:
     assert np.count_nonzero(actual) > 0
 
 
+def test_calc_projection_parallel_matches_serial() -> None:
+    geometry = DetectorGeometry.create(
+        (9, 9),
+        origin=(4.0, 4.25),
+        rmax=3,
+    )
+    keywords = dict(
+        geometry=geometry,
+        radial_centers=np.array([0.0, 1.5, 3.0]),
+        legendre_orders=np.array([0, 1, 2], dtype=np.int64),
+        coefficients=np.array(
+            [[1.0, 0.25, -0.1], [0.5, -0.2, 0.3], [-0.4, 0.1, 0.6]],
+        ),
+        fwhm=2.0,
+        projection_step=0.1,
+        projection_cutoff=10.0,
+    )
+    serial = build_calc_projection(**keywords, n_jobs=1)
+    parallel = build_calc_projection(**keywords, n_jobs=2)
+    np.testing.assert_allclose(parallel, serial, rtol=1e-13, atol=1e-13)
+
+
+def test_calc_projection_parallel_progress_covers_all_order_pixel_pairs() -> None:
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    increments: list[int] = []
+    build_calc_projection(
+        geometry=geometry,
+        radial_centers=np.array([1.0]),
+        legendre_orders=np.array([0, 1]),
+        coefficients=np.array([[1.0], [2.0]]),
+        fwhm=2.0,
+        projection_step=0.1,
+        projection_cutoff=10.0,
+        n_jobs=2,
+        advance=increments.append,
+    )
+    assert sum(increments) == 2 * 13
+
+
+def test_calc_projection_parallel_config_and_memory_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_calls: list[dict[str, object]] = []
+    parallel_calls: list[dict[str, object]] = []
+    block_sizes: list[int] = []
+
+    class RecordingConfig:
+        def __init__(self, **keywords: object) -> None:
+            config_calls.append(keywords)
+
+        def __enter__(self) -> RecordingConfig:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    original_parallel = forward_module.Parallel
+
+    def recording_parallel(*args: object, **keywords: object) -> object:
+        parallel_calls.append(dict(keywords))
+        serial_keywords = dict(keywords)
+        serial_keywords["n_jobs"] = 1
+        return original_parallel(*args, **serial_keywords)
+
+    original_block = forward_module.project_cartesian_block
+
+    def recording_block(*args: object, **keywords: object) -> np.ndarray:
+        radii = np.asarray(args[0])
+        centers = np.asarray(args[2])
+        block_sizes.append(int(radii.size * centers.size))
+        return original_block(*args, **keywords)
+
+    monkeypatch.setattr(forward_module, "parallel_config", RecordingConfig)
+    monkeypatch.setattr(forward_module, "Parallel", recording_parallel)
+    monkeypatch.setattr(forward_module, "project_cartesian_block", recording_block)
+    monkeypatch.setattr(forward_module, "_FORWARD_BASIS_ELEMENTS", 4)
+
+    geometry = DetectorGeometry.create((5, 5), rmax=2)
+    build_calc_projection(
+        geometry=geometry,
+        radial_centers=np.array([1.0, 2.0]),
+        legendre_orders=np.array([0, 1]),
+        coefficients=np.array([[1.0, 0.5], [2.0, -0.25]]),
+        fwhm=2.0,
+        projection_step=0.1,
+        projection_cutoff=10.0,
+        n_jobs=2,
+    )
+
+    assert config_calls == [{"backend": "loky", "inner_max_num_threads": 1}]
+    assert parallel_calls[0]["n_jobs"] == 2
+    assert parallel_calls[0]["return_as"] == "generator_unordered"
+    assert max(block_sizes) <= 4
+
+
 def test_polar_fitted_input_is_direct_projected_basis_combination() -> None:
     geometry = DetectorGeometry.create((7, 7), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=4)

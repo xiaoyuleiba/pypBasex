@@ -7,10 +7,12 @@ from numbers import Real
 from typing import TypeAlias
 
 import numpy as np
+from joblib import Parallel, delayed, parallel_config
 from numpy.typing import ArrayLike, NDArray
 from scipy.sparse import csr_array
 
 from pypbasex._validation import floating_dtype as _floating_dtype
+from pypbasex._validation import validate_n_jobs
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
 from pypbasex.projection import project_cartesian_block
 from pypbasex.sampling import CartesianSamplingGrid
@@ -66,6 +68,38 @@ def build_fitted_input(
     return fitted
 
 
+def _project_coordinate_block(
+    *,
+    radii: NDArray[np.floating],
+    cosine: NDArray[np.floating],
+    centers: NDArray[np.floating],
+    orders: NDArray[np.integer],
+    coefficients: NDArray[np.floating],
+    start: int,
+    stop: int,
+    fwhm: Real,
+    projection_step: Real,
+    projection_cutoff: Real,
+    dtype: object,
+) -> tuple[int, int, NDArray[np.floating]]:
+    """Evaluate one canonical coordinate block for process parallelism."""
+    resolved_dtype = _floating_dtype(dtype)
+    values = np.zeros(stop - start, dtype=resolved_dtype)
+    for order_index, order in enumerate(orders):
+        block = project_cartesian_block(
+            radii[start:stop],
+            cosine[start:stop],
+            centers,
+            int(order),
+            fwhm=fwhm,
+            projection_step=projection_step,
+            projection_cutoff=projection_cutoff,
+            dtype=resolved_dtype,
+        )
+        values += block @ coefficients[order_index]
+    return start, stop, values
+
+
 def build_calc_projection(
     *,
     geometry: DetectorGeometry,
@@ -76,6 +110,7 @@ def build_calc_projection(
     projection_step: Real,
     projection_cutoff: Real,
     dtype: object = np.float64,
+    n_jobs: int | None = None,
     advance: ProgressAdvance | None = None,
 ) -> NDArray[np.floating]:
     """Evaluate fitted model on the full detector grid.
@@ -84,6 +119,7 @@ def build_calc_projection(
     evaluated directly on every detector pixel satisfying ``radius <= rmax``.
     """
     resolved_dtype = _floating_dtype(dtype)
+    resolved_n_jobs = validate_n_jobs(n_jobs)
     centers = np.asarray(radial_centers, dtype=resolved_dtype)
     orders = np.asarray(legendre_orders, dtype=np.int64)
     coefficient_values = np.asarray(coefficients, dtype=resolved_dtype)
@@ -112,19 +148,49 @@ def build_calc_projection(
     calc_flat = np.zeros(radii.size, dtype=resolved_dtype)
     inside = np.flatnonzero(radii.ravel() <= geometry.rmax)
     full_block_size = max(1, _FORWARD_BASIS_ELEMENTS // max(centers.size, 1))
-    for order_index, order in enumerate(orders):
-        for start in range(0, inside.size, full_block_size):
-            selected = inside[start : start + full_block_size]
-            projected = project_cartesian_block(
-                radii.ravel()[selected],
-                cosine.ravel()[selected],
-                centers,
-                int(order),
+    if resolved_n_jobs == 1:
+        for order_index, order in enumerate(orders):
+            for start in range(0, inside.size, full_block_size):
+                selected = inside[start : start + full_block_size]
+                projected = project_cartesian_block(
+                    radii.ravel()[selected],
+                    cosine.ravel()[selected],
+                    centers,
+                    int(order),
+                    fwhm=fwhm,
+                    projection_step=projection_step,
+                    projection_cutoff=projection_cutoff,
+                    dtype=resolved_dtype,
+                )
+                calc_flat[selected] += projected @ coefficient_values[order_index]
+                update(int(selected.size))
+    else:
+        inside_radii = radii.ravel()[inside]
+        inside_cosine = cosine.ravel()[inside]
+        inside_values = np.zeros(inside.size, dtype=resolved_dtype)
+        tasks = (
+            delayed(_project_coordinate_block)(
+                radii=inside_radii,
+                cosine=inside_cosine,
+                centers=centers,
+                orders=orders,
+                coefficients=coefficient_values,
+                start=start,
+                stop=min(start + full_block_size, inside.size),
                 fwhm=fwhm,
                 projection_step=projection_step,
                 projection_cutoff=projection_cutoff,
                 dtype=resolved_dtype,
             )
-            calc_flat[selected] += projected @ coefficient_values[order_index]
-            update(int(selected.size))
+            for start in range(0, inside.size, full_block_size)
+        )
+        with parallel_config(backend="loky", inner_max_num_threads=1):
+            completed = Parallel(
+                n_jobs=resolved_n_jobs,
+                return_as="generator_unordered",
+            )(tasks)
+            for start, stop, values in completed:
+                inside_values[start:stop] = values
+                update((stop - start) * orders.size)
+        calc_flat[inside] = inside_values
     return calc_flat.reshape(geometry.image_shape)
