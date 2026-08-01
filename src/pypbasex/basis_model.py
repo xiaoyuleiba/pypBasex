@@ -265,6 +265,10 @@ def _write_basis_artifact_from_disk(
     write_metadata_json(target_dir / "metadata.json", metadata)
 
 
+_PARALLEL_TASKS_PER_WORKER = 4
+_PARALLEL_MAX_CENTERS_PER_TASK = 64
+
+
 def _effective_n_jobs(n_jobs: int) -> int:
     """Return the effective number of workers using ``joblib.effective_n_jobs``.
 
@@ -279,24 +283,30 @@ def _effective_n_jobs(n_jobs: int) -> int:
 
 
 def _build_parallel_tasks(
-    legendre_orders: NDArray[np.integer],
+    legendre_orders: NDArray[np.integer] | Sequence[int],
     n_centers: int,
     n_jobs: int,
 ) -> list[tuple[int, int, int]]:
-    """Return deterministic list of `(order, col_start, col_stop)` tasks.
-
-    All center indices [0, n_centers) are covered exactly once per order.
-    Tasks are sorted canonically.
-    """
+    """Build one deterministic global list of disjoint center tasks."""
     n_workers = _effective_n_jobs(n_jobs)
-    tasks: list[tuple[int, int, int]] = []
-    for order in legendre_orders:
-        order_int = int(order)
-        chunk_size = max(1, (n_centers + n_workers - 1) // n_workers)
-        for start in range(0, n_centers, chunk_size):
-            stop = min(start + chunk_size, n_centers)
-            tasks.append((order_int, start, stop))
-    return sorted(tasks)
+    task_count = min(
+        n_centers,
+        max(
+            _PARALLEL_TASKS_PER_WORKER * n_workers,
+            (n_centers + _PARALLEL_MAX_CENTERS_PER_TASK - 1)
+            // _PARALLEL_MAX_CENTERS_PER_TASK,
+        ),
+    )
+    tasks = [
+        (
+            int(order),
+            task_index * n_centers // task_count,
+            (task_index + 1) * n_centers // task_count,
+        )
+        for order in legendre_orders
+        for task_index in range(task_count)
+    ]
+    return sorted(tasks, key=lambda task: (-task[2], task[0], task[1]))
 
 
 def _parallel_worker(

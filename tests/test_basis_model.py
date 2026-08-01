@@ -2123,29 +2123,58 @@ class TestJoblibParallel:
 
         assert submitted_orders == [(0,), (2,)]
 
-    def test_task_decomposition_covers_all_centers_exactly_once(self) -> None:
-        """Task blocks must partition center indices [0, n_centers) without overlap."""
+    @pytest.mark.parametrize(
+        ("n_centers", "effective_workers"),
+        [(1, 8), (7, 2), (10, 3), (100, 8), (1000, 2)],
+    )
+    def test_task_decomposition_obeys_exact_partition_formula(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        n_centers: int,
+        effective_workers: int,
+    ) -> None:
         from pypbasex.basis_model import _build_parallel_tasks
 
-        tasks = _build_parallel_tasks(
-            legendre_orders=[0, 2],
-            n_centers=10,
-            n_jobs=3,
+        monkeypatch.setattr(
+            "joblib.effective_n_jobs",
+            lambda n_jobs: effective_workers,
         )
-        # All centers [0..9] must appear exactly once per order
-        for order in [0, 2]:
-            seen = set()
-            for task_order, start, stop in tasks:
-                if task_order == order:
-                    for i in range(start, stop):
-                        assert i not in seen, f"center {i} duplicated for order {order}"
-                        seen.add(i)
-            assert seen == set(range(10)), (
-                f"order {order}: missing centers {set(range(10)) - seen}"
-            )
+        orders = [0, 2]
+        tasks = _build_parallel_tasks(orders, n_centers, -2)
+        expected_per_order = min(
+            n_centers,
+            max(4 * effective_workers, (n_centers + 63) // 64),
+        )
 
-        # Tasks must be in deterministic order
-        assert tasks == sorted(tasks)
+        assert len(tasks) == len(orders) * expected_per_order
+        for order in orders:
+            ranges = [
+                (start, stop)
+                for task_order, start, stop in tasks
+                if task_order == order
+            ]
+            assert len(ranges) == expected_per_order
+            assert all(0 <= start < stop <= n_centers for start, stop in ranges)
+            assert all(stop - start <= 64 for start, stop in ranges)
+            covered = [
+                center for start, stop in ranges for center in range(start, stop)
+            ]
+            assert sorted(covered) == list(range(n_centers))
+
+    def test_task_decomposition_prioritizes_outer_centers_and_interleaves_orders(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pypbasex.basis_model import _build_parallel_tasks
+
+        monkeypatch.setattr("joblib.effective_n_jobs", lambda n_jobs: 2)
+        tasks = _build_parallel_tasks([2, 0], n_centers=10, n_jobs=-2)
+
+        assert tasks == sorted(
+            tasks,
+            key=lambda task: (-task[2], task[0], task[1]),
+        )
+        assert tasks[:2] == [(0, 8, 10), (2, 8, 10)]
 
     def test_negative_n_jobs_accepted(self) -> None:
         """Negative n_jobs (e.g., -1) is a valid joblib value."""
@@ -2326,40 +2355,6 @@ class TestJoblibParallel:
         result = _effective_n_jobs(1)
         assert result == 1
         assert not blocked, "joblib was imported for n_jobs=1"
-
-    def test_negative_n_jobs_chunking(self, monkeypatch) -> None:
-        """When effective_n_jobs returns 8 workers, chunking produces 8 tasks."""
-        from pypbasex.basis_model import _build_parallel_tasks
-
-        # Monkeypatch joblib.effective_n_jobs to return a fixed value
-        monkeypatch.setattr("joblib.effective_n_jobs", lambda n: 8 if n == -1 else n)
-        tasks = _build_parallel_tasks([0], n_centers=100, n_jobs=-1)
-        # With 8 effective workers, we get 8 tasks for one order
-        assert len(tasks) == 8, (
-            f"expected 8 tasks for 8 effective workers, got {len(tasks)}"
-        )
-        # All centers still covered exactly once
-        seen: set[int] = set()
-        for _, start, stop in tasks:
-            for i in range(start, stop):
-                assert i not in seen, f"center {i} covered more than once"
-                seen.add(i)
-        assert seen == set(range(100)), (
-            f"not all centers covered: {sorted(set(range(100)) - seen)}"
-        )
-
-    def test_chunking_depends_on_effective_workers(self, monkeypatch) -> None:
-        """More effective workers → more (smaller) chunks."""
-        from pypbasex.basis_model import _build_parallel_tasks
-
-        monkeypatch.setattr("joblib.effective_n_jobs", lambda n: 2 if n else 1)
-        tasks_2 = _build_parallel_tasks([0], n_centers=100, n_jobs=-1)
-        monkeypatch.setattr("joblib.effective_n_jobs", lambda n: 8 if n else 1)
-        tasks_8 = _build_parallel_tasks([0], n_centers=100, n_jobs=-1)
-        assert len(tasks_8) > len(tasks_2), (
-            f"8 workers ({len(tasks_8)} tasks) should produce more tasks "
-            f"than 2 workers ({len(tasks_2)} tasks)"
-        )
 
     def test_parallel_prepare_reports_completed_columns(
         self,
