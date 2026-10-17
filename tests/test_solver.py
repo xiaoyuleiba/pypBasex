@@ -1,6 +1,9 @@
+import time
+
 import numpy as np
 import pytest
 
+from pypbasex._progress import _ProgressReporter
 from pypbasex.solver import (
     assemble_polar_design,
     factorize_weighted,
@@ -40,6 +43,42 @@ def test_economy_factors_reconstruct_weighted_design_matrix() -> None:
         rtol=1e-13,
         atol=1e-13,
     )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_factorization_allows_progress_refreshes_during_svd(
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: type[np.floating],
+) -> None:
+    import pypbasex.solver as solver_module
+
+    refreshes: list[float] = []
+    svd_times: list[float] = []
+    original_svd = solver_module.svd
+
+    class Renderer:
+        def render(self, text: str) -> None:
+            refreshes.append(time.monotonic())
+
+        def close(self) -> None:
+            pass
+
+    def timed_svd(*args: object, **kwargs: object) -> object:
+        svd_times.append(time.monotonic())
+        result = original_svd(*args, **kwargs)
+        svd_times.append(time.monotonic())
+        return result
+
+    monkeypatch.setattr(solver_module, "svd", timed_svd)
+    design = np.random.default_rng(0).normal(size=(1800, 1200)).astype(dtype)
+    interval = 0.01
+    with _ProgressReporter(
+        "factorize", total=None, renderer=Renderer(), interval=interval
+    ):
+        factorize_weighted(design, dtype=dtype)
+
+    started, finished = svd_times
+    assert any(started + interval < tick < finished - interval for tick in refreshes)
 
 
 def test_weighted_solver_recovers_known_coefficients() -> None:

@@ -49,8 +49,8 @@ result = model.transform(image, reconstruct=True, progress="auto")
 ```
 
 Preparation reports completed projected columns; factorization reports elapsed
-time with `remaining time cannot be estimated` because SciPy exposes the SVD as
-one blocking operation; transform reports determinate progress through forward
+time with `remaining time cannot be estimated` because the SVD runs as one
+blocking operation; transform reports determinate progress through forward
 projection evaluation and optional inverse-slice reconstruction.
 
 ## Known Bounded Deferrals

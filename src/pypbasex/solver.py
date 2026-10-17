@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from numbers import Real
 
 import numpy as np
+from numpy.linalg import svd
 from numpy.typing import ArrayLike, NDArray
-from scipy.linalg import svd
 
 from pypbasex._validation import floating_dtype as _floating_dtype
 
@@ -86,10 +86,10 @@ def factorize_weighted(
             raise ValueError("weights must contain at least one positive value")
 
     weighted_design = resolved_weights[:, np.newaxis] * design
+    # NumPy releases the GIL during SVD so the progress monitor can refresh.
     u, singular_values, vh = svd(
         weighted_design,
         full_matrices=False,
-        check_finite=False,
     )
     return SVDFactors(
         u=_readonly_copy(u, dtype=resolved_dtype),
