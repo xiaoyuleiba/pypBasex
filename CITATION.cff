@@ -15,6 +15,14 @@ authors:
 version: 1.0.0
 date-released: "2026-12-14"
 license: MIT
+doi: 10.5281/zenodo.25195082
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25195082
+    description: Concept DOI for all versions of pypBasex (resolves to the latest).
+  - type: doi
+    value: 10.5281/zenodo.25195083
+    description: Version DOI for pypBasex v1.0.0.
 repository-code: "https://github.com/xiaoyuleiba/pypBasex"
 url: "https://github.com/xiaoyuleiba/pypBasex"
 keywords:

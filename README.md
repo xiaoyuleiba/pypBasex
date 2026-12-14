@@ -3,7 +3,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/pypbasex.svg)](https://pypi.org/project/pypbasex/)
 [![Python versions](https://img.shields.io/pypi/pyversions/pypbasex.svg)](https://pypi.org/project/pypbasex/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE)
-[![DOI](https://zenodo.org/badge/1307595512.svg)](https://zenodo.org/badge/latest-doi/1307595512)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25195082.svg)](https://doi.org/10.5281/zenodo.25195082)
 
 `pypBasex` is a research project for a Python implementation of the pBasex
 charged-particle image inversion method described by García, Nahon, and Powis
@@ -175,15 +175,31 @@ latexmk -cd -pdf -interaction=nonstopmode -halt-on-error -outdir=build paper/mai
 
 ## Citation and Archiving
 
-Every GitHub release of pypBasex is archived on
-[Zenodo](https://zenodo.org/badge/latest-doi/1307595512), which assigns a DOI to
-each version and a concept DOI that always resolves to the latest version. The
-DOI badge at the top of this page links to the latest archived release. Citation
+Every GitHub release of pypBasex is archived on Zenodo, which assigns a DOI to
+each version and a concept DOI that always resolves to the latest version:
+
+* All versions (concept DOI):
+  [10.5281/zenodo.25195082](https://doi.org/10.5281/zenodo.25195082)
+* v1.0.0: [10.5281/zenodo.25195083](https://doi.org/10.5281/zenodo.25195083)
+
+The DOI badge at the top of this page links to the latest archived release. Citation
 metadata is provided in [`CITATION.cff`](https://github.com/xiaoyuleiba/pypBasex/blob/main/CITATION.cff); GitHub's
 "Cite this repository" button renders it in APA and BibTeX formats.
 
 If you use pypBasex in published work, please cite both the archived software
 version you used and the original pBasex method paper:
+
+```bibtex
+@software{pypbasex,
+  author    = {xiaoyuleiba},
+  title     = {pypBasex: A Python implementation of the pBasex image inversion method},
+  year      = {2026},
+  publisher = {Zenodo},
+  version   = {v1.0.0},
+  doi       = {10.5281/zenodo.25195083},
+  url       = {https://doi.org/10.5281/zenodo.25195083}
+}
+```
 
 > G. A. García, L. Nahon, and I. Powis, "Two-dimensional charged particle image
 > inversion using a polar basis function expansion," *Rev. Sci. Instrum.* **75**,

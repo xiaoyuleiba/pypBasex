@@ -160,9 +160,9 @@ Python 源码去除注释和空白 token 后比较当前工作树和全历史 Py
 | README 加入安装、引用、许可证、免责声明和 PyPI、Zenodo 徽章 | 完成 |
 | 移除失效 gitlink，统一 Python 3.10+ 表述 | 完成 |
 | 构建 sdist 和 wheel，核对 `LICENSE` 与 `License-Expression` | 完成 |
-| 仓库转为 public，接入 Zenodo GitHub 集成 | 发布时执行 |
-| 以 GitHub Release `v1.0.0` 发布；Zenodo 自动归档并分配 DOI | 发布时执行 |
-| GitHub Actions 通过 PyPI Trusted Publishing 上传 `pypbasex` | 发布时执行 |
+| 仓库转为 public，接入 Zenodo GitHub 集成 | 完成 |
+| 以 GitHub Release `v1.0.0` 发布；Zenodo 自动归档并分配 DOI | 完成（Concept DOI `10.5281/zenodo.25195082`，v1.0.0 DOI `10.5281/zenodo.25195083`） |
+| GitHub Actions 通过 PyPI Trusted Publishing 上传 `pypbasex` | 完成（`pypbasex 1.0.0`） |
 
 ## 后续维护
 
