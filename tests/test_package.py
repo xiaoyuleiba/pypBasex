@@ -8,7 +8,31 @@ import pypbasex
 
 
 def test_package_version() -> None:
-    assert pypbasex.__version__ == "0.1.0"
+    assert pypbasex.__version__ == "1.0.0"
+
+
+def test_package_version_matches_pyproject() -> None:
+    pyproject = Path("pyproject.toml").read_text()
+
+    assert f'version = "{pypbasex.__version__}"' in pyproject
+
+
+def test_mit_license_is_declared_and_shipped() -> None:
+    pyproject = Path("pyproject.toml").read_text()
+    license_text = Path("LICENSE").read_text()
+
+    assert 'license = "MIT"' in pyproject
+    assert 'license-files = ["LICENSE"]' in pyproject
+    assert license_text.startswith("MIT License")
+    assert 'THE SOFTWARE IS PROVIDED "AS IS"' in license_text
+
+
+def test_citation_metadata_matches_package() -> None:
+    citation = Path("CITATION.cff").read_text()
+
+    assert f"version: {pypbasex.__version__}" in citation
+    assert "license: MIT" in citation
+    assert "doi: 10.1063/1.1807578" in citation
 
 
 def test_public_exports() -> None:

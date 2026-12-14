@@ -1,17 +1,37 @@
 [project]
 name = "pypbasex"
-version = "0.1.0"
+version = "1.0.0"
 description = "Python implementation of the pBasex image inversion method"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "xiaoyuleiba", email = "153716309+xiaoyuleiba@users.noreply.github.com" },
 ]
 requires-python = ">=3.10"
+keywords = ["pbasex", "abel inversion", "velocity map imaging", "photoelectron"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 dependencies = [
     "numpy>=2.0",
     "scipy>=1.11",
     "joblib>=1.4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/xiaoyuleiba/pypBasex"
+Source = "https://github.com/xiaoyuleiba/pypBasex"
+Issues = "https://github.com/xiaoyuleiba/pypBasex/issues"
 
 [build-system]
 requires = ["uv_build>=0.12.0,<0.13.0"]

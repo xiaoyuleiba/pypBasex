@@ -1,5 +1,10 @@
 # pypBasex
 
+[![PyPI version](https://img.shields.io/pypi/v/pypbasex.svg)](https://pypi.org/project/pypbasex/)
+[![Python versions](https://img.shields.io/pypi/pyversions/pypbasex.svg)](https://pypi.org/project/pypbasex/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE)
+[![DOI](https://zenodo.org/badge/1307595512.svg)](https://zenodo.org/badge/latest-doi/1307595512)
+
 `pypBasex` is a research project for a Python implementation of the pBasex
 charged-particle image inversion method described by García, Nahon, and Powis
 (2004), DOI [`10.1063/1.1807578`](https://doi.org/10.1063/1.1807578).
@@ -19,6 +24,20 @@ validation.  All published arrays are frozen read-only.  The default model
 compression is `"uncompressed"` (memory-mappable `.npy`); `"compressed"`
 (`.npz`) is available but not yet the default pending a benchmark report
 satisfying the documented thresholds.
+
+## Installation
+
+pypBasex requires Python 3.10 or newer.
+
+```bash
+pip install pypbasex
+```
+
+or, with uv:
+
+```bash
+uv add pypbasex
+```
 
 ## Runtime Dependencies and Parallel Execution
 
@@ -153,3 +172,37 @@ uv run ruff format --check .
 uv build
 latexmk -cd -pdf -interaction=nonstopmode -halt-on-error -outdir=build paper/main.tex
 ```
+
+## Citation and Archiving
+
+Every GitHub release of pypBasex is archived on
+[Zenodo](https://zenodo.org/badge/latest-doi/1307595512), which assigns a DOI to
+each version and a concept DOI that always resolves to the latest version. The
+DOI badge at the top of this page links to the latest archived release. Citation
+metadata is provided in [`CITATION.cff`](https://github.com/xiaoyuleiba/pypBasex/blob/main/CITATION.cff); GitHub's
+"Cite this repository" button renders it in APA and BibTeX formats.
+
+If you use pypBasex in published work, please cite both the archived software
+version you used and the original pBasex method paper:
+
+> G. A. García, L. Nahon, and I. Powis, "Two-dimensional charged particle image
+> inversion using a polar basis function expansion," *Rev. Sci. Instrum.* **75**,
+> 4989–4996 (2004). https://doi.org/10.1063/1.1807578
+
+## License
+
+pypBasex is released under the [MIT License](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE). The license applies to all
+files in this repository, including source code, tests, benchmarks, and
+documentation. Third-party works are referenced by citation only and are not
+redistributed here. Contributions submitted through pull requests are accepted
+under the same MIT License.
+
+## Disclaimer
+
+pypBasex is research software provided free of charge and "as is", without
+warranty of any kind. Numerical results depend on the input data, detector
+geometry, basis configuration, and regularization choices, and may be inaccurate
+or unsuitable for a particular purpose. Users are solely responsible for
+validating all results before relying on them. The authors and copyright holders
+accept no liability for any results obtained with this software or for any
+consequences of its use; see the [LICENSE](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE) for the full terms.

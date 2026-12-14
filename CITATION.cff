@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+message: >-
+  If you use pypBasex in your research, please cite this software and the
+  original pBasex method paper listed under references.
+type: software
+title: "pypBasex: A Python implementation of the pBasex image inversion method"
+abstract: >-
+  pypBasex is a Python implementation of the pBasex charged-particle image
+  inversion method of García, Nahon, and Powis (2004), with explicit projected
+  basis preparation, factorized models, parallel projection, and persistent
+  artifacts.
+authors:
+  - name: xiaoyuleiba
+    website: "https://github.com/xiaoyuleiba"
+version: 1.0.0
+date-released: "2026-12-14"
+license: MIT
+repository-code: "https://github.com/xiaoyuleiba/pypBasex"
+url: "https://github.com/xiaoyuleiba/pypBasex"
+keywords:
+  - pbasex
+  - abel inversion
+  - velocity map imaging
+  - photoelectron imaging
+references:
+  - type: article
+    title: >-
+      Two-dimensional charged particle image inversion using a polar basis
+      function expansion
+    authors:
+      - family-names: García
+        given-names: Gustavo A.
+      - family-names: Nahon
+        given-names: Laurent
+      - family-names: Powis
+        given-names: Ivan
+    journal: Review of Scientific Instruments
+    volume: 75
+    issue: 11
+    start: 4989
+    end: 4996
+    year: 2004
+    doi: 10.1063/1.1807578
