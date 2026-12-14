@@ -1,7 +1,7 @@
 # pypBasex
 
-[![PyPI version](https://img.shields.io/pypi/v/pypbasex.svg)](https://pypi.org/project/pypbasex/)
-[![Python versions](https://img.shields.io/pypi/pyversions/pypbasex.svg)](https://pypi.org/project/pypbasex/)
+[![PyPI version](https://img.shields.io/pypi/v/pypbasex)](https://pypi.org/project/pypbasex/)
+[![Python versions](https://img.shields.io/pypi/pyversions/pypbasex)](https://pypi.org/project/pypbasex/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25195082.svg)](https://doi.org/10.5281/zenodo.25195082)
 
