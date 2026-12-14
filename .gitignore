@@ -19,25 +19,5 @@ htmlcov/
 .vscode/
 *~
 
-# LaTeX
-/paper/build/
-*.aux
-*.bbl
-*.bcf
-*.blg
-*.fdb_latexmk
-*.fls
-*.log
-*.lof
-*.lot
-*.nav
-*.out
-*.run.xml
-*.snm
-*.synctex.gz
-*.toc
-*.vrb
-*.xdv
-
 # Local agent worktrees and settings
 /.claude/

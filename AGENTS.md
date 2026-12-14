@@ -5,9 +5,8 @@
 Python source lives in `src/pypbasex/`; keep public imports in that package and
 place focused modules beside `__init__.py`. Tests live in `tests/` and mirror the
 source module name, for example `src/pypbasex/basis.py` maps to
-`tests/test_basis.py`. The LaTeX manuscript and BibTeX database are in `paper/`.
-Design records are stored under `docs/superpowers/`. Generated environments,
-builds, caches, and LaTeX output must remain untracked.
+`tests/test_basis.py`. Design records are stored under `docs/superpowers/`.
+Generated environments, builds, and caches must remain untracked.
 
 ## Build, Test, and Development Commands
 
@@ -20,8 +19,6 @@ syntax or standard-library features unavailable in Python 3.10.
 * `uv run ruff check .` checks imports and Python lint rules.
 * `uv run ruff format --check .` verifies formatting without changing files.
 * `uv build` produces source and wheel distributions under `dist/`.
-* `latexmk -cd -pdf -interaction=nonstopmode -halt-on-error -outdir=build paper/main.tex`
-  compiles the manuscript into `paper/build/`.
 
 ## Coding Style & Naming Conventions
 

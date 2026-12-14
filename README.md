@@ -159,7 +159,6 @@ blocks rather than materializing the full `(n_centers, N * N)` radial array, whe
 
 * `src/pypbasex/`: Python package
 * `tests/`: pytest suite
-* `paper/`: LaTeX manuscript and bibliography
 * `docs/`: design and implementation records
 
 ## Development
@@ -170,7 +169,6 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv build
-latexmk -cd -pdf -interaction=nonstopmode -halt-on-error -outdir=build paper/main.tex
 ```
 
 ## Citation and Archiving
