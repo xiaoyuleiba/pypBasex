@@ -81,11 +81,10 @@ model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
 
 ## Persistence and Integrity
 
-Basis artifacts use schema version 2 and model artifacts use schema version 3.
-Persistence uses atomic directory publication, canonical JSON (rejecting
-`NaN`/`Inf`), SHA-256 content digests, safe relative paths, and required-file
-validation (unrelated entries such as OS metadata files in the artifact
-directory are ignored). All loaded and published arrays are frozen read-only.
+Saved basis and model artifacts are published atomically and checked for format
+version and SHA-256 content integrity on load, raising explicit errors if files
+are corrupted or incompatible. Unrelated entries in the artifact directory (such
+as OS metadata files) are ignored, and all loaded arrays are read-only.
 
 `PBasex.save()` defaults to `compression="uncompressed"` (memory-mappable
 `.npy` SVD factors); `compression="compressed"` (`.npz`) is also supported when
