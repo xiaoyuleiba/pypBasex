@@ -5,8 +5,9 @@
 Python source lives in `src/pypbasex/`; keep public imports in that package and
 place focused modules beside `__init__.py`. Tests live in `tests/` and mirror the
 source module name, for example `src/pypbasex/basis.py` maps to
-`tests/test_basis.py`. Design records are stored under `docs/superpowers/`.
-Generated environments, builds, and caches must remain untracked.
+`tests/test_basis.py`. Technical research notes are stored under
+`docs/research/`. Generated environments, builds, and caches must remain
+untracked.
 
 ## Build, Test, and Development Commands
 
@@ -34,7 +35,7 @@ Pytest discovers `tests/test_*.py` and functions named `test_*`. Add focused uni
 tests for each numerical primitive and regression tests against analytically known
 or published reference cases. No numeric coverage threshold exists yet; every new
 behavior and bug fix must include a test. Use tolerances deliberately with
-`numpy.testing` once NumPy becomes a dependency.
+`numpy.testing`.
 
 ## Commit & Pull Request Guidelines
 
