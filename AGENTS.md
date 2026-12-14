@@ -11,8 +11,9 @@ builds, caches, and LaTeX output must remain untracked.
 
 ## Build, Test, and Development Commands
 
-Use the Python version selected by `pyenv global`; the project currently requires
-Python 3.14 or newer.
+Use the Python version selected by `pyenv global` for local development. The
+package supports Python 3.10 or newer (`requires-python = ">=3.10"`); do not use
+syntax or standard-library features unavailable in Python 3.10.
 
 * `uv sync --dev` creates `.venv` and installs locked development dependencies.
 * `uv run pytest` runs the complete test suite.
