@@ -38,3 +38,6 @@ htmlcov/
 *.toc
 *.vrb
 *.xdv
+
+# Local agent worktrees and settings
+/.claude/
