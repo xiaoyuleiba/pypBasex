@@ -27,6 +27,7 @@ def _readonly(values: NDArray[np.generic]) -> NDArray[np.generic]:
 def _canonical_orders(
     legendre_orders: Sequence[int] | NDArray[np.integer],
 ) -> NDArray[np.int64]:
+    """Require canonical order without reindexing the associated coefficients."""
     raw = np.asarray(legendre_orders)
     if raw.ndim != 1 or raw.size == 0:
         raise ValueError("legendre_orders must be a nonempty one-dimensional array")
@@ -44,16 +45,45 @@ def _canonical_orders(
 
 @dataclass(frozen=True, slots=True)
 class PBasexResult:
-    """Immutable pBasex output with order-first radial arrays.
+    """Hold an inversion result with read-only arrays produced by transform.
 
-    ``coefficients`` has shape ``(n_orders, n_centers)`` and ``harmonics`` has shape
-    ``(n_orders, rmax + 1)``.  Radii and radial centers are in detector pixels.
-    ``origin`` is ``(row, column)``, and theta is measured from detector ``+y``, where
-    ``x = column - cx`` and ``y = cy - row``.
+    All radii are in pixels. The angle is measured from physical +y,
+    where x = column - cx and y = cy - row.
 
-    ``fitted_input`` is the fitted model evaluated on the solver's native sampling
-    grid.  ``sliced`` is the inverse-reconstructed Cartesian distribution.
-    ``sampling`` is ``"polar"`` or ``"cartesian"``.
+    Attributes
+    ----------
+    radii : ndarray, shape (rmax + 1,)
+        Integer-spaced physical radii from zero to rmax.
+    radial_centers : ndarray, shape (n_centers,)
+        Gaussian centers in coefficient column order.
+    legendre_orders : ndarray of int64, shape (n_orders,)
+        Actual order for each row of coefficients and harmonics.
+    coefficients : ndarray, shape (n_orders, n_centers)
+        Expansion coefficients of the fitted radial basis.
+    harmonics : ndarray, shape (n_orders, rmax + 1)
+        Reconstructed Legendre components H_l(r).
+    intensity : ndarray or None
+        The radial yield 4*pi*r**2*H_0(r), or None if order zero was not fitted.
+    beta_orders, beta : ndarray or None
+        Nonzero orders and their H_l(r)/H_0(r) rows, respectively. Both are
+        None without order zero. Where H_0(r) is exactly zero, beta is zero
+        by convention, not a measured anisotropy.
+    fitted_input : ndarray
+        Fitted forward projection on the native grid; polar shape is
+        (n_theta, rmax + 1), Cartesian uses the right-half rectangle.
+    sliced : ndarray or None
+        Inverse central slice of shape image_shape, zero outside rmax,
+        or None if reconstruction was disabled.
+    sampling : {"polar", "cartesian"}
+        Backend used for the result.
+    image_shape : tuple of int
+        Configured detector shape (rows, columns).
+    origin : tuple of float
+        Zero-based detector center (row, column).
+    rmax : int
+        Largest modeled radius, in pixels.
+    axis_convention : str
+        Identifier of the detector coordinate convention.
     """
 
     radii: NDArray[np.floating]
@@ -86,7 +116,36 @@ def build_result(
     dtype: object = np.float64,
     advance: Callable[[int], None] | None = None,
 ) -> PBasexResult:
-    """Build radial quantities and an optional Cartesian slice from coefficients."""
+    """Reconstruct radial quantities and optionally the Cartesian inverse slice.
+
+    Parameters
+    ----------
+    geometry : DetectorGeometry
+        Output detector geometry and radius limit.
+    radial_centers : array-like
+        Nonempty one-dimensional array of Gaussian centers in pixels.
+    legendre_orders : sequence of int or ndarray
+        Strictly increasing nonnegative orders for coefficient rows.
+    coefficients : array-like
+        Finite array shaped (n_orders, n_centers).
+    fwhm : float
+        Positive Gaussian full width at half maximum in pixels.
+    fitted_input : array-like
+        Finite two-dimensional fitted input on the caller's native grid.
+    sampling : {"polar", "cartesian"}
+        Native solver backend, recorded in the result.
+    reconstruct : bool, optional
+        Produce the Cartesian inverse central slice (default True).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+    advance : callable or None, optional
+        Callback receiving the number of reconstructed pixels in each block.
+
+    Returns
+    -------
+    PBasexResult
+        The result with order-first radial outputs and read-only arrays.
+    """
     if not isinstance(geometry, DetectorGeometry):
         raise TypeError("geometry must be a DetectorGeometry")
     if type(reconstruct) is not bool:

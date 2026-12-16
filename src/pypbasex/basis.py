@@ -25,7 +25,18 @@ _GAUSSIAN_EXPONENT = 4.0 * np.log(2.0)
 def canonicalize_legendre_orders(
     legendre_orders: Sequence[int] | None,
 ) -> NDArray[np.int64]:
-    """Return unique requested orders in strictly increasing order."""
+    """Sort and deduplicate a validated sequence of Legendre orders.
+
+    Parameters
+    ----------
+    legendre_orders : sequence of int or None
+        Nonempty sequence of nonnegative built-in integers; None means (0, 2).
+
+    Returns
+    -------
+    ndarray of int64
+        A read-only one-dimensional array in strictly increasing order.
+    """
     if legendre_orders is None:
         raw_orders: Sequence[int] = (0, 2)
     else:
@@ -48,7 +59,22 @@ def radial_centers(
     radial_step: int = 1,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Return centers from zero through rmax, appending rmax when needed."""
+    """Generate Gaussian radial centers in detector pixels.
+
+    Parameters
+    ----------
+    rmax : int
+        Nonnegative built-in integer indicating the highest center.
+    radial_step : int, optional
+        Positive built-in integer spacing (default 1 for this function).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Centers beginning at zero; rmax is appended when needed.
+    """
     if type(rmax) is not int:
         raise TypeError("rmax must be a built-in integer")
     if rmax < 0:
@@ -71,7 +97,22 @@ def gaussian_radial_basis(
     fwhm: Real = 2.0,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Evaluate Gaussian rows shaped `(n_centers, n_radii)` in pixels."""
+    """Evaluate the radial Gaussian family, with unit peak at each center.
+
+    Parameters
+    ----------
+    radii, centers : array-like
+        Finite nonnegative one-dimensional pixel radii and Gaussian centers.
+    fwhm : float, optional
+        Positive Gaussian full width at half maximum in pixels (default 2.0).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Basis values shaped (n_centers, n_radii).
+    """
     resolved_dtype = _floating_dtype(dtype)
     resolved_fwhm = _positive_real(fwhm, name="fwhm")
     radius_values = _nonnegative_vector(
@@ -99,7 +140,22 @@ def legendre_angular_basis(
     *,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Evaluate Legendre rows shaped `(n_orders, n_points)`."""
+    """Evaluate Legendre polynomials at the supplied angular cosines.
+
+    Parameters
+    ----------
+    cosine : array-like
+        Finite one-dimensional cosines in [-1, 1].
+    legendre_orders : sequence of int
+        Nonempty sequence of nonnegative built-in integer orders.
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Basis shaped (n_distinct_orders, n_points), ordered by increasing order.
+    """
     resolved_dtype = _floating_dtype(dtype)
     orders = canonicalize_legendre_orders(legendre_orders)
     cosine_values = np.asarray(cosine, dtype=resolved_dtype)

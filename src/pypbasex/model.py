@@ -96,10 +96,29 @@ _CONSTRUCTION_TOKEN = _ConstructionToken()
 
 
 class PBasex:
-    """Immutable factorized pBasex model, ready to transform images.
+    """Apply a reusable weighted pBasex inversion with fixed detector geometry.
 
-    Users do not construct ``PBasex`` directly.  It is created by
-    ``PBasexBasis.factorize()`` or ``PBasex.load(path)``.
+    Obtain an instance via ``PBasexBasis.factorize()`` or ``PBasex.load()``.
+    The constructor is not public. A model is immutable after creation.
+
+    Attributes
+    ----------
+    geometry : DetectorGeometry
+        Fixed detector geometry in pixels.
+    legendre_orders : ndarray of int64
+        Selected Legendre orders, in coefficient row order.
+    radial_centers : ndarray
+        Selected Gaussian centers, in coefficient column order, in pixels.
+    dtype : numpy.dtype
+        Computation and storage precision.
+    sampling : str
+        Polar or Cartesian native solver grid.
+    fwhm, projection_step, projection_cutoff : float
+        Gaussian width and projection quadrature settings of the basis.
+    weights : ndarray
+        One-dimensional residual multipliers for the selected solver rows.
+    factors : SVDFactors
+        Economy SVD factors for the selected, residual-weighted design.
     """
 
     __slots__ = (
@@ -195,15 +214,36 @@ class PBasex:
         reconstruct: bool = True,
         progress: ProgressSetting = "auto",
     ) -> PBasexResult:
-        """Invert one image shaped like the configured detector.
+        """Invert a detector image using this model's fixed sampling and weighting.
 
-        ``rcond`` sets a relative cutoff no lower than the dtype-dependent
-        numerical-rank floor.  Returned coefficients have shape
-        ``(n_orders, n_centers)`` and harmonics have shape
-        ``(n_orders, rmax + 1)``.
+        Parameters
+        ----------
+        image : array-like
+            Finite two-dimensional detector image matching the configured shape
+            (rows, columns). No centering or rotation is estimated here.
+        rcond : float, optional
+            Finite nonnegative relative singular-value cutoff (default 0.0).
+            The effective cutoff is at least machine epsilon for the model
+            dtype times the larger dimension of the solver matrix.
+        reconstruct : bool, optional
+            Also produce the Cartesian inverse central slice (default True).
+            False still computes radial outputs and the fitted native projection.
+        progress : {"auto", True, False}, optional
+            Show interactive progress automatically, force it or suppress it.
 
-        ``reconstruct`` controls whether the inverse Cartesian ``sliced`` is
-        built.  ``fitted_input`` is always produced.
+        Returns
+        -------
+        PBasexResult
+            Fitted coefficients, native forward projection, radial quantities
+            and optional inverse slice. Coefficients and harmonics are
+            Legendre-order-first.
+
+        Raises
+        ------
+        TypeError
+            An execution option has the wrong type.
+        ValueError
+            Image dimensions, shape, values or the cutoff are invalid.
         """
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
@@ -351,6 +391,7 @@ class PBasex:
             return block
 
     def _validate_project_result(self, result: object) -> PBasexResult:
+        """Match result geometry, coefficient indexing and dtype before projection."""
         if not isinstance(result, PBasexResult):
             raise TypeError("result must be a PBasexResult")
         expected_fitted_shape = (
@@ -382,7 +423,34 @@ class PBasex:
         n_jobs: int | None = None,
         progress: ProgressSetting = "auto",
     ) -> NDArray[np.floating]:
-        """Evaluate the fitted forward projection on the full detector grid."""
+        """Evaluate a fitted forward projection on the full Cartesian detector grid.
+
+        Parameters
+        ----------
+        result : PBasexResult
+            A result compatible with this model's geometry, backend, dtype,
+            Legendre orders and radial centers.
+        n_jobs : int or None, optional
+            None and 1 run serially. Other nonzero built-in integers use
+            Joblib semantics when the direct-projection path is needed. The
+            Cartesian integer-reflection fast path can remain serial.
+        progress : {"auto", True, False}, optional
+            Show interactive progress automatically, force it or suppress it.
+
+        Returns
+        -------
+        ndarray
+            Forward projection of shape ``geometry.image_shape``, zero outside
+            rmax. This is neither the inverse central slice nor the sampled
+            native-grid array from ``result.fitted_input``.
+
+        Raises
+        ------
+        TypeError
+            Result type or execution option type is invalid.
+        ValueError
+            Result is incompatible with this model or an option is invalid.
+        """
         resolved_progress = _validate_progress(progress)
         resolved_n_jobs = validate_n_jobs(n_jobs)
         resolved_result = self._validate_project_result(result)
@@ -443,10 +511,24 @@ class PBasex:
     _SCHEMA_VERSION = 4
 
     def save(self, path: str, *, compression: str = "uncompressed") -> None:
-        """Persist the model to *path* as a directory artifact.
+        """Atomically save a reusable factorized model as a directory artifact.
 
-        ``compression`` may be ``"compressed"`` (one ``.npz`` per factor) or
-        ``"uncompressed"`` (standalone ``.npy`` files, memory-mappable).
+        Parameters
+        ----------
+        path : str or path-like
+            A new destination path under an existing parent directory.
+        compression : {"uncompressed", "compressed"}, optional
+            The default stores standalone, memory-mappable NPY factors.
+            "compressed" stores one NPZ archive per factor instead.
+
+        Raises
+        ------
+        ValueError
+            The compression setting is not supported.
+        FileNotFoundError
+            The parent directory does not exist.
+        FileExistsError
+            The destination already exists, including directories and symlinks.
         """
         if compression not in ("compressed", "uncompressed"):
             raise ValueError("compression must be 'compressed' or 'uncompressed'")
@@ -460,7 +542,26 @@ class PBasex:
 
     @classmethod
     def load(cls, path: str) -> PBasex:
-        """Load a model artifact from *path*."""
+        """Load a saved factorized model for repeated transforms.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Existing model artifact directory.
+
+        Returns
+        -------
+        PBasex
+            Validated factorized model; no preparation or refactorization needed.
+            Uncompressed factor arrays are memory-mappable.
+
+        Raises
+        ------
+        FileNotFoundError
+            The artifact directory is missing.
+        PBasexArtifactError
+            The saved artifact fails schema, format or integrity checks.
+        """
 
         source = Path(path)
         if not source.is_dir():

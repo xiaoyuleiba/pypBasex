@@ -36,7 +36,33 @@ def project_basis_point(
     projection_cutoff: Real = 10.0,
     dtype: object = np.float64,
 ) -> float:
-    """Project one basis at `(R_prime, cos(theta_prime))` in pixels."""
+    """Integrate Gaussian-Legendre basis values along the line of sight.
+
+    Parameters
+    ----------
+    detector_radius : float
+        Nonnegative detector radius in pixels.
+    detector_cosine : float
+        Cosine from the physical +y symmetry axis in [-1, 1].
+    radial_center : float
+        Nonnegative Gaussian center in pixels.
+    legendre_order : int
+        Nonnegative built-in integer Legendre order.
+    fwhm : float, optional
+        Gaussian radial full width at half maximum in pixels (default 2.0).
+    projection_step : float, optional
+        Positive line-of-sight integration step in pixels (default 0.1).
+    projection_cutoff : float, optional
+        Positive dimensionless exponent cutoff (default 10.0). The outer
+        radius is center + fwhm * sqrt(cutoff / (4 * log(2))).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    float
+        The projected value at one detector coordinate.
+    """
     resolved_dtype = _floating_dtype(dtype)
     radius_prime = _finite_real(detector_radius, name="detector_radius")
     if radius_prime < 0.0:
@@ -251,7 +277,32 @@ def project_polar_block(
     projection_cutoff: Real = 10.0,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Return a projection block shaped `(n_theta, n_radius, n_centers)`."""
+    """Integrate Gaussian-Legendre basis values along the line of sight.
+
+    Parameters
+    ----------
+    radii, detector_cosine : array-like
+        Separate one-dimensional radial pixel and cosine grids; radii
+        are nonnegative and cosines from physical +y lie in [-1, 1].
+    centers : array-like
+        One-dimensional nonnegative Gaussian centers in pixels.
+    legendre_order : int
+        Nonnegative built-in integer Legendre order.
+    fwhm : float, optional
+        Gaussian radial full width at half maximum in pixels (default 2.0).
+    projection_step : float, optional
+        Positive line-of-sight integration step in pixels (default 0.1).
+    projection_cutoff : float, optional
+        Positive dimensionless exponent cutoff (default 10.0). The outer
+        radius is center + fwhm * sqrt(cutoff / (4 * log(2))).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Projected block shaped (n_theta, n_radius, n_centers).
+    """
     # --- Validate fixed parameters once ---
     resolved_dtype = _floating_dtype(dtype)
     if type(legendre_order) is not int:
@@ -318,7 +369,32 @@ def project_cartesian_block(
     projection_cutoff: Real = 10.0,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Return a projection block shaped `(n_points, n_centers)`."""
+    """Integrate Gaussian-Legendre basis values along the line of sight.
+
+    Parameters
+    ----------
+    radii, detector_cosine : array-like
+        Same-length one-dimensional arrays of paired detector coordinates;
+        radii are nonnegative pixels and cosines from +y lie in [-1, 1].
+    centers : array-like
+        One-dimensional nonnegative Gaussian centers in pixels.
+    legendre_order : int
+        Nonnegative built-in integer Legendre order.
+    fwhm : float, optional
+        Gaussian radial full width at half maximum in pixels (default 2.0).
+    projection_step : float, optional
+        Positive line-of-sight integration step in pixels (default 0.1).
+    projection_cutoff : float, optional
+        Positive dimensionless exponent cutoff (default 10.0). The outer
+        radius is center + fwhm * sqrt(cutoff / (4 * log(2))).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Projected block shaped (n_points, n_centers).
+    """
     # --- Validate fixed parameters once ---
     resolved_dtype = _floating_dtype(dtype)
     if type(legendre_order) is not int:

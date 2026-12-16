@@ -24,7 +24,22 @@ def _readonly_copy(
 
 @dataclass(frozen=True, slots=True)
 class SVDFactors:
-    """Immutable factors of the residual-weighted design matrix."""
+    """Hold economy SVD factors of the residual-weighted design matrix.
+
+    Attributes
+    ----------
+    u : ndarray, shape (n_samples, k)
+        Left singular vectors.
+    s : ndarray, shape (k,)
+        Singular values in descending order.
+    vh : ndarray, shape (k, n_basis)
+        Transposed right singular vectors.
+    weights : ndarray, shape (n_samples,)
+        Residual multipliers used to scale the design rows and the data.
+
+    Here k is min(n_samples, n_basis). Arrays produced by
+    ``factorize_weighted()`` are read-only.
+    """
 
     u: NDArray[np.floating]
     s: NDArray[np.floating]
@@ -37,7 +52,22 @@ def assemble_polar_design(
     *,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Flatten order-first polar blocks into solver rows and basis columns."""
+    """Flatten the projected polar basis into a two-dimensional solver design.
+
+    Parameters
+    ----------
+    projected : array-like
+        Finite nonempty array shaped (n_orders, n_theta, n_radius, n_centers).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Design of shape (n_theta*n_radius, n_orders*n_centers), with radius
+        varying fastest within each sample angle, and basis center fastest
+        within each Legendre order.
+    """
     resolved_dtype = _floating_dtype(dtype)
     values = np.asarray(projected, dtype=resolved_dtype)
     if values.ndim != 4:
@@ -59,7 +89,23 @@ def factorize_weighted(
     *,
     dtype: object = np.float64,
 ) -> SVDFactors:
-    """Factor `diag(weights) @ design_matrix` with an economy SVD."""
+    """Compute the economy SVD of the residual-weighted design.
+
+    Parameters
+    ----------
+    design_matrix : array-like
+        Finite nonempty design of shape (n_samples, n_basis).
+    weights : array-like or None, optional
+        One finite nonnegative residual multiplier per sample. None means
+        unit weights; otherwise at least one weight must be positive.
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    SVDFactors
+        Read-only factors and weights for solving with ``solve_weighted()``.
+    """
     resolved_dtype = _floating_dtype(dtype)
     design = np.asarray(design_matrix, dtype=resolved_dtype)
     if design.ndim != 2:
@@ -100,7 +146,15 @@ def factorize_weighted(
 
 
 def validate_rcond(rcond: Real) -> float:
-    """Validate and normalize *rcond* to a finite nonnegative float."""
+    """Convert a non-Boolean real cutoff to a finite nonnegative float.
+
+    Raises
+    ------
+    TypeError
+        The supplied cutoff is not a real number, or is Boolean.
+    ValueError
+        The cutoff is negative or nonfinite.
+    """
     if isinstance(rcond, bool) or not isinstance(rcond, Real):
         raise TypeError("rcond must be a real number")
     resolved = float(rcond)
@@ -115,7 +169,25 @@ def solve_weighted(
     *,
     rcond: Real = 0.0,
 ) -> NDArray[np.floating]:
-    """Apply SVD factors with numerical-rank and transform-time truncation."""
+    """Return the truncated-SVD solution for a single residual-weighted fit.
+
+    Parameters
+    ----------
+    factors : SVDFactors
+        Economy SVD of the weighted design plus its residual weights.
+    data : array-like
+        Finite one-dimensional data with one value per solver row, before
+        weighting. This routine applies the stored weights.
+    rcond : float, optional
+        Finite nonnegative relative cutoff (default 0.0). Only singular
+        values strictly larger than the largest singular value times
+        max(rcond, eps(dtype)*max(n_samples, n_basis)) are retained.
+
+    Returns
+    -------
+    ndarray
+        Minimum-norm coefficient vector for the retained singular subspace.
+    """
     if not isinstance(factors, SVDFactors):
         raise TypeError("factors must be SVDFactors")
     dtype = factors.s.dtype

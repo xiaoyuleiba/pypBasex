@@ -44,6 +44,7 @@ def _sample(
     rows: NDArray[np.floating],
     columns: NDArray[np.floating],
 ) -> NDArray[np.floating]:
+    """Apply cubic interpolation with a constant zero outside the image."""
     coordinates = np.stack((rows, columns))
     return map_coordinates(
         image,
@@ -56,7 +57,20 @@ def _sample(
 
 @dataclass(frozen=True, slots=True)
 class CartesianSamplingGrid:
-    """Right-half Cartesian solver arrays shaped `(n_rows, n_right_columns)`."""
+    """Describe right-half detector pixels and their reflected coordinates.
+
+    Attributes
+    ----------
+    rows, columns, reflected_columns : ndarray
+        Pixel-coordinate arrays of shape (n_rows, n_right_columns).
+        Columns start at ceil(origin column); reflected columns may be fractional.
+    radii : ndarray
+        Distance from the origin in pixels, in the same shape.
+    detector_cosine : ndarray
+        Cosine from physical detector +y, zero at the origin by convention.
+    valid : ndarray of bool
+        Positions no farther than rmax from the origin.
+    """
 
     rows: NDArray[np.floating]
     columns: NDArray[np.floating]
@@ -71,7 +85,20 @@ def cartesian_sampling_grid(
     *,
     dtype: object = np.float64,
 ) -> CartesianSamplingGrid:
-    """Build the right-half Cartesian rectangle and its valid-radius mask."""
+    """Build the right-half Cartesian rectangle and valid-radius mask.
+
+    Parameters
+    ----------
+    geometry : DetectorGeometry
+        Validated square detector geometry.
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    CartesianSamplingGrid
+        Pixel and reflected coordinates, with a mask for radii at most rmax.
+    """
     if not isinstance(geometry, DetectorGeometry):
         raise TypeError("geometry must be a DetectorGeometry")
     resolved_dtype = _floating_dtype(dtype)
@@ -108,7 +135,27 @@ def sample_polar_image(
     *,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Sample and average both detector sides on an angular-first polar grid."""
+    """Average cubic samples across the vertical symmetry axis.
+
+    Parameters
+    ----------
+    image : array-like
+        Finite two-dimensional detector image.
+    grid : PolarSamplingGrid
+        Native grid containing coordinates for both detector sides.
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Equal average of the sampled sides, shape (n_theta, n_radius).
+
+    Notes
+    -----
+    Both sample coordinate sets must lie within the input image.
+    This reflection preserves differences between lower and upper halves.
+    """
     if not isinstance(grid, PolarSamplingGrid):
         raise TypeError("grid must be a PolarSamplingGrid")
     resolved_dtype = _floating_dtype(dtype)
@@ -129,7 +176,28 @@ def sample_cartesian_image(
     *,
     dtype: object = np.float64,
 ) -> NDArray[np.floating]:
-    """Sample and average the stored right side with its reflected coordinates."""
+    """Average cubic samples across the vertical symmetry axis.
+
+    Parameters
+    ----------
+    image : array-like
+        Finite two-dimensional detector image.
+    grid : CartesianSamplingGrid
+        Native grid containing coordinates for both detector sides.
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    ndarray
+        Equal average of the sampled sides, shape (n_rows, n_right_columns).
+
+    Notes
+    -----
+    The stored right-side coordinates must lie within the input image.
+    Reflected coordinates outside the image use the constant boundary mode.
+    This reflection preserves differences between lower and upper halves.
+    """
     if not isinstance(grid, CartesianSamplingGrid):
         raise TypeError("grid must be a CartesianSamplingGrid")
     resolved_dtype = _floating_dtype(dtype)

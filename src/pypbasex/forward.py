@@ -30,12 +30,28 @@ def build_fitted_input(
     dtype: object = np.float64,
     advance: ProgressAdvance | None = None,
 ) -> NDArray[np.floating]:
-    """Return the fitted model evaluated on the native sampling grid.
+    """Apply the projected basis on the solver's unmasked native grid.
 
-    ``fitted_input`` uses the solver's native sampling layout.  For
-    ``sampling="polar"`` its shape is ``(n_theta, rmax + 1)``; for
-    ``sampling="cartesian"`` it is placed into a right-half rectangle
-    array at valid grid positions.
+    Parameters
+    ----------
+    grid : PolarSamplingGrid or CartesianSamplingGrid
+        Sampling geometry and native layout.
+    projected : dict of int to scipy.sparse.csr_array
+        One unmasked design block per order, sample rows by basis centers.
+    legendre_orders : array-like
+        Order values in the same order as the coefficient rows.
+    coefficients : array-like
+        Basis weights shaped (n_orders, n_centers).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+    advance : callable or None, optional
+        Callback receives the number of sample rows evaluated for each order.
+
+    Returns
+    -------
+    ndarray
+        Shape (n_theta, rmax + 1) for polar sampling, or the right-half
+        rectangle for Cartesian sampling, with zero at invalid pixels.
     """
     resolved_dtype = _floating_dtype(dtype)
     orders = np.asarray(legendre_orders, dtype=np.int64)
@@ -113,10 +129,33 @@ def build_calc_projection(
     n_jobs: int | None = None,
     advance: ProgressAdvance | None = None,
 ) -> NDArray[np.floating]:
-    """Evaluate fitted model on the full detector grid.
+    """Evaluate a fitted forward projection directly on full detector pixels.
 
-    ``calc_projection`` always has shape ``geometry.image_shape`` and is
-    evaluated directly on every detector pixel satisfying ``radius <= rmax``.
+    Parameters
+    ----------
+    geometry : DetectorGeometry
+        Full detector shape, origin and maximum radius.
+    radial_centers : array-like
+        Nonempty one-dimensional Gaussian centers in pixels.
+    legendre_orders : array-like
+        Nonempty one-dimensional orders matching coefficient rows.
+    coefficients : array-like
+        Basis weights shaped (n_orders, n_centers).
+    fwhm, projection_step : float
+        Gaussian full width and line-of-sight step, both in pixels.
+    projection_cutoff : float
+        Positive dimensionless Gaussian exponent cutoff.
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+    n_jobs : int or None, optional
+        None and 1 are serial. Other nonzero integers follow Joblib semantics.
+    advance : callable or None, optional
+        Callback receives the number of pixel-order evaluations completed.
+
+    Returns
+    -------
+    ndarray
+        Forward detector image in array order, zero beyond geometry.rmax.
     """
     resolved_dtype = _floating_dtype(dtype)
     resolved_n_jobs = validate_n_jobs(n_jobs)
