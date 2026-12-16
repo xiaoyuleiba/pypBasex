@@ -30,6 +30,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/xiaoyuleiba/pypBasex"
+Documentation = "https://pypbasex.readthedocs.io/"
 Source = "https://github.com/xiaoyuleiba/pypBasex"
 Issues = "https://github.com/xiaoyuleiba/pypBasex/issues"
 

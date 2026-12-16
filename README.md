@@ -2,6 +2,7 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/pypbasex)](https://pypi.org/project/pypbasex/)
 [![Python versions](https://img.shields.io/pypi/pyversions/pypbasex)](https://pypi.org/project/pypbasex/)
+[![Documentation](https://readthedocs.org/projects/pypbasex/badge/)](https://pypbasex.readthedocs.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25195082.svg)](https://doi.org/10.5281/zenodo.25195082)
 
@@ -35,13 +36,16 @@ or, with `uv`:
 uv add pypbasex
 ```
 
-## User manual
+## User Manual
 
-[English](docs/manual/en/index.rst) · [简体中文](docs/manual/zh/index.rst) ·
-[日本語](docs/manual/ja/index.rst) · [Build instructions](docs/manual/README.md)
+Online documentation (HTML and downloadable PDF):
+[English](https://pypbasex.readthedocs.io/en/index.html) ·
+[简体中文](https://pypbasex.readthedocs.io/zh/index.html) ·
+[日本語](https://pypbasex.readthedocs.io/ja/index.html)
 
 Each edition follows a VMI image through sampling, fitting, and reconstruction,
-with a numerical walkthrough and reproducible ordinary VMI and PECD examples.
+with a numerical walkthrough, reproducible ordinary VMI and PECD examples, and
+the full API reference.
 
 ## Quick Start
 
@@ -87,77 +91,34 @@ basis = pypbasex.PBasexBasis.load("artifacts/vmi_1000_polar_basis")
 model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
 ```
 
-## Persistence and Integrity
+## Key Features
 
-Saved basis and model artifacts are published atomically and checked for format
-version and SHA-256 content integrity on load, raising explicit errors if files
-are corrupted or incompatible. Unrelated entries in the artifact directory (such
-as OS metadata files) are ignored, and all loaded arrays are read-only.
-
-`PBasex.save()` defaults to `compression="uncompressed"` (memory-mappable
-`.npy` SVD factors); `compression="compressed"` (`.npz`) is also supported when
-smaller on-disk artifacts are preferred.
-
-## Parallel Execution
-
-Joblib is installed as a runtime dependency alongside NumPy and SciPy.
-
-* Pass `n_jobs > 1` to `PBasexBasis.prepare()` for parallel projected-basis
-  generation through a global queue of cost-balanced center-column tasks
-  spanning all requested Legendre orders.
-* Pass `n_jobs > 1` to `PBasex.project()` for coordinate-block process
-  parallelism in direct full-detector forward projection.
-
-`n_jobs=None` and `n_jobs=1` run serially. Negative values follow Joblib
-semantics, so `n_jobs=-1` uses all available CPUs. The Cartesian
-integer-reflection fast path may stay serial because it only copies indexed
-values.
-
-## Progress Reporting
-
-`prepare()`, `factorize()`, `transform()`, and `project()` default to
-`progress="auto"`. They update a single plain-text status line in interactive
-terminals and Jupyter notebooks, and stay silent when output is redirected.
-Pass `progress=True` to force output or `progress=False` to disable it.
-Progress reporting uses only the Python standard library.
-
-```python
-basis.prepare(progress="auto")
-model = basis.factorize(progress="auto")
-result = model.transform(image, reconstruct=True, progress="auto")
-```
-
-Preparation reports completed projected columns; factorization reports elapsed
-time with `remaining time cannot be estimated` because the SVD runs as one
-blocking operation; transform reports determinate progress through forward
-projection evaluation and optional inverse-slice reconstruction.
-
-## Numerical and Resource Limits
-
-`PBasexBasis` defaults to `radial_step=2`. For the default Legendre orders
-`[0, 2]`, let `n_r = rmax + 1` and let `n_k` be the number of radial centers.
-Each nonzero polar radius supplies at most two projected angular modes, while
-the `r = 0` rows describe a single detector coordinate. With explicit
-`radial_step=1`, `n_k = n_r`, so the design matrix has `2 * n_r` columns but
-rank at most `2 * n_r - 1`; in that case the solver returns the numerical-rank
-minimum-norm solution. Other order sets can span a different number of
-projected angular modes. Use the Cartesian backend or a coarser `radial_step`
-when individually identifiable coefficients are required.
-
-For polar construction, let `n_l` be the number of Legendre orders. The dense
-design matrix has `m = n_theta * n_r` rows and `n = n_l * n_k` columns. One
-matrix occupies `m * n * dtype.itemsize` bytes, and factorization materializes
-several arrays of that scale in addition to SVD workspace. Reuse `PBasex`, and
-reduce `rmax`, `n_theta`, the number of Legendre orders, or the computation
-`dtype` when budgeting memory. Requested Cartesian reconstruction evaluates
-basis functions in bounded pixel blocks rather than materializing the full
-`(n_centers, N * N)` radial array, where `N` is the square image side length.
+* **Atomic persistence and integrity**: `save()` and `load()` publish basis and
+  model artifacts atomically with format-version and SHA-256 verification,
+  ignore unrelated directory entries, and expose loaded arrays as read-only.
+  `PBasex.save()` supports both memory-mappable `compression="uncompressed"`
+  (`.npy`, default) and `compression="compressed"` (`.npz`).
+* **Parallel execution**: `PBasexBasis.prepare()` and `PBasex.project()` accept
+  Joblib `n_jobs` (`1` or `None` for serial execution, `-1` for all available
+  CPUs) for multi-process projected-basis generation and full-detector forward
+  projection.
+* **Zero-dependency progress reporting**: `prepare()`, `factorize()`,
+  `transform()`, and `project()` default to `progress="auto"`, updating a
+  single status line in interactive terminals and Jupyter notebooks while
+  staying silent when output is redirected (`True` or `False` overrides).
+* **Numerical stability and bounded memory**: minimum-norm numerical-rank SVD
+  inversion with configurable `rcond` and `dtype`, sparse CSR basis storage,
+  and blockwise Cartesian slice reconstruction. See the
+  [User Manual](https://pypbasex.readthedocs.io/) for detector geometry, rank
+  identifiability (such as `radial_step=1` under polar sampling), and memory
+  budgeting.
 
 ## Repository Layout
 
 * `src/pypbasex/`: Python package source
 * `tests/`: pytest test suite
 * `benchmarks/`: performance and lifecycle benchmarks
+* `docs/manual/`: trilingual Sphinx user manual and reproducible examples
 * `docs/research/`: technical notes on pBasex representations, resampling, and projection methods
 
 ## Development
