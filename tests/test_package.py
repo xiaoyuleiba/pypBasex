@@ -8,7 +8,7 @@ import pypbasex
 
 
 def test_package_version() -> None:
-    assert pypbasex.__version__ == "1.0.0"
+    assert pypbasex.__version__ == "1.0.1"
 
 
 def test_package_version_matches_pyproject() -> None:
