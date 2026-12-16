@@ -38,10 +38,8 @@ uv add pypbasex
 
 ## User Manual
 
-Online documentation (HTML and downloadable PDF):
-[English](https://pypbasex.readthedocs.io/en/index.html) ·
-[简体中文](https://pypbasex.readthedocs.io/zh/index.html) ·
-[日本語](https://pypbasex.readthedocs.io/ja/index.html)
+Online documentation (English, 简体中文, 日本語 — HTML and downloadable PDF):
+[https://pypbasex.readthedocs.io/](https://pypbasex.readthedocs.io/)
 
 Each edition follows a VMI image through sampling, fitting, and reconstruction,
 with a numerical walkthrough, reproducible ordinary VMI and PECD examples, and
