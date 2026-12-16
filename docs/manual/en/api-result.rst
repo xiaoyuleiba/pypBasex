@@ -1,17 +1,20 @@
 PBasexResult
-========================
+============
 
 .. py:class:: pypbasex.PBasexResult
 
-   Frozen result returned by :py:meth:`pypbasex.PBasex.transform`. Array fields produced by the model are read-only. The first axes of coefficients and harmonics index positions in the order vector, not the order integers themselves.
+   Immutable result returned by :py:meth:`pypbasex.PBasex.transform`. All
+   returned NumPy arrays are read-only. The first axis of ``coefficients``
+   and ``harmonics`` indexes positions in ``legendre_orders`` rather than
+   the Legendre order integers themselves.
 
 .. py:attribute:: pypbasex.PBasexResult.radii
 
-   Sample radii ``0…rmax`` in pixels; shape ``(rmax + 1,)``.
+   Evaluation radii ``0...rmax`` in pixels; shape ``(rmax + 1,)``.
 
 .. py:attribute:: pypbasex.PBasexResult.radial_centers
 
-   Selected basis center radii in pixels; shape ``(n_centers,)``.
+   Selected radial basis-center positions in pixels; shape ``(n_centers,)``.
 
 .. py:attribute:: pypbasex.PBasexResult.legendre_orders
 
@@ -23,27 +26,27 @@ PBasexResult
 
 .. py:attribute:: pypbasex.PBasexResult.harmonics
 
-   Reconstructed radial harmonic values; shape ``(n_orders, rmax + 1)``.
+   Reconstructed radial harmonics; shape ``(n_orders, rmax + 1)``.
 
 .. py:attribute:: pypbasex.PBasexResult.intensity
 
-   Radial yield :math:`4\pi r^2 H_0(r)`; ``None`` if order zero was not fitted.
+   Radial yield :math:`4\pi r^2 H_0(r)`, or ``None`` if order 0 was omitted.
 
 .. py:attribute:: pypbasex.PBasexResult.beta_orders
 
-   Order vector for the rows of ``beta``, excluding zero; ``None`` if order zero was not fitted.
+   Nonzero Legendre orders corresponding to the rows of ``beta``, or ``None`` if order 0 was omitted.
 
 .. py:attribute:: pypbasex.PBasexResult.beta
 
-   Ratios :math:`H_\ell/H_0` with shape ``(n_nonzero_orders, rmax + 1)``; ``None`` without order zero. Exactly zero denominators produce zero by implementation, not a measured zero anisotropy.
+   Ratios :math:`H_\ell / H_0` with shape ``(n_nonzero_orders, rmax + 1)``, or ``None`` if order 0 was omitted. Points with an exact zero denominator are filled with zero rather than raising a division error.
 
 .. py:attribute:: pypbasex.PBasexResult.fitted_input
 
-   Forward fit on the native grid, not the input image. Shape is ``(n_theta, rmax + 1)`` for polar, or the right-hand rectangle with a valid-radius mask for Cartesian.
+   Fitted forward signal on the native solver grid. Shape is ``(n_theta, rmax + 1)`` for ``"polar"`` sampling, or the right-half rectangle masked to valid radii for ``"cartesian"`` sampling.
 
 .. py:attribute:: pypbasex.PBasexResult.sliced
 
-   Inverse Cartesian central slice shaped like the input detector; zero outside ``rmax`` and ``None`` when reconstruction was disabled.
+   Reconstructed Cartesian central slice matching the input detector shape, zero outside ``rmax``, or ``None`` when ``reconstruct=False``.
 
 .. py:attribute:: pypbasex.PBasexResult.sampling
 
@@ -51,16 +54,16 @@ PBasexResult
 
 .. py:attribute:: pypbasex.PBasexResult.image_shape
 
-   Original detector shape.
+   Original detector image shape.
 
 .. py:attribute:: pypbasex.PBasexResult.origin
 
-   Detector center, zero-based ``(row, column)`` in pixels.
+   Detector origin as zero-based ``(row, column)`` in pixels.
 
 .. py:attribute:: pypbasex.PBasexResult.rmax
 
-   Configured maximum radius in pixels.
+   Configured maximum radius, in pixels.
 
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
-   Identifier of the detector-axis convention: ``x`` increases rightward, ``y`` upward, with polar angle measured from ``+y``.
+   Identifier for the detector-axis convention: ``x`` increases rightward, ``y`` increases upward, and polar angle is measured from ``+y``.

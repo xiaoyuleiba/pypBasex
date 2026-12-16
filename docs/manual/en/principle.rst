@@ -1,101 +1,117 @@
 From a 3D distribution to detector traces
 =========================================
 
-1. Projection: what VMI measures
---------------------------------
+Projection: what VMI records
+-------------------------------
 
-Let :math:`w` point along the detector line of sight. The particle speed
-coordinate is represented by :math:`r=\sqrt{x^2+y^2+w^2}` in pixel-equivalent
-units, whereas the detector radius is :math:`\rho=\sqrt{x^2+y^2}`.
-An ideal VMI records the integral of the density :math:`F` along :math:`w`:
-
-.. math::
-
-   I(x,y)=\int_{-\infty}^{\infty}F(x,y,w)\,\mathrm{d}w.
-
-This is a projection, not the central slice :math:`F(x,y,0)`. Even a thin
-3D shell contributes to many detector radii below the shell radius. In the
-isotropic case, substitution :math:`w=\sqrt{r^2-\rho^2}` on the positive
-half-line gives the familiar Abel projection,
+Let :math:`w` run along the detector line of sight. In pixel-equivalent
+units, the three-dimensional radial coordinate (proportional to particle
+speed) is :math:`r = \sqrt{x^2 + y^2 + w^2}`, while the projected radius on
+the detector plane is :math:`\rho = \sqrt{x^2 + y^2}`. An ideal VMI
+detector records the line-of-sight integral of the three-dimensional
+density :math:`F`:
 
 .. math::
 
-   I(\rho)=2\int_{\rho}^{\infty}
-   \frac{rF(r)}{\sqrt{r^2-\rho^2}}\,\mathrm{d}r.
+   I(x, y) = \int_{-\infty}^{\infty} F(x, y, w)\,\mathrm{d}w.
 
-A single view cannot recover an arbitrary 3D distribution. Cylindrical
-symmetry about the in-plane :math:`y` axis reduces the unknown to
-:math:`F(r,u)`, with :math:`u=y/r=\cos\vartheta`. This symmetry allows
-an asymmetry between :math:`+y` and :math:`-y`; it does not imply that
-the two hemispheres are identical.
-
-2. Sampling: turn pixels into curves
-------------------------------------
-
-Imagine a ray on the detector at angle :math:`\theta` measured from
-:math:`+y`. At each detector radius :math:`\rho`, visit the two array
-coordinates
+Because the signal is integrated over :math:`w`, even a thin spherical
+shell contributes across all detector radii :math:`\rho \le r`, rather than
+appearing only as the central slice :math:`F(x, y, 0)`. For an isotropic
+distribution, substituting :math:`w = \sqrt{r^2 - \rho^2}` on the positive
+half-line recovers the standard Abel projection:
 
 .. math::
 
-   (\mathrm{row},\mathrm{column}) =
-   (c_y-\rho\cos\theta,\ c_x\pm\rho\sin\theta).
+   I(\rho) = 2 \int_{\rho}^{\infty}
+   \frac{r F(r)}{\sqrt{r^2 - \rho^2}}\,\mathrm{d}r.
 
-pypBasex interpolates the two pixel values with cubic splines and averages
-them. Each ray then gives one curve :math:`d_\theta(\rho)`; stack those
-curves as rows of an angle-by-radius array. For instance, at center
-:math:`(40,40)`, radius 20 px and angle 60°, the row is 30 and
-the columns are about 57.32 and 22.68. This mirror is **left–right about
-the vertical axis**, not top–bottom. The 60° and 120° rays have opposite
-vertical components and are not averaged together. More angles create
-more interpolated samples, not more independent measurements.
+A single projection cannot uniquely determine an arbitrary
+three-dimensional distribution. Assuming cylindrical symmetry about the
+in-plane :math:`y` axis reduces the density to :math:`F(r, u)`, where
+:math:`u = y / r = \cos\vartheta`. This symmetry allows :math:`+y` and
+:math:`-y` to differ; forward and backward hemispheres need not be equal.
 
-In the polar backend the angular samples are :math:`j\pi/n_\theta`,
-:math:`j=0,\ldots,n_\theta-1`; radii are the integers from 0 through
-``rmax``. In the Cartesian backend the solver instead samples the right
-half of the original Cartesian grid and averages its mirror, fitting
-points in the radial mask. The same physical axis and parity apply.
+Sampling: from pixels to radial curves
+-----------------------------------------
 
-3. Fit projected basis functions, then reconstruct
---------------------------------------------------
-
-Use :math:`P_0(u)=1`, :math:`P_1(u)=u`,
-:math:`P_2(u)=(3u^2-1)/2`, and :math:`P_3(u)=(5u^3-3u)/2`.
-Even orders are unchanged by :math:`u\mapsto-u`; odd orders change
-sign. pBasex writes each harmonic as a sum of overlapping radial
-Gaussians with centers :math:`R_k` and full width at half maximum
-:math:`\Gamma`:
+Consider a ray leaving the detector origin at angle :math:`\theta` from
+:math:`+y`. At each detector radius :math:`\rho`, pypBasex evaluates the
+image at the symmetric left–right pair
 
 .. math::
 
-   G_k(r)=\exp[-4\ln 2\, (r-R_k)^2/\Gamma^2],\qquad
-   H_\ell(r)=\sum_k c_{\ell k}G_k(r),\qquad
-   F(r,u)=\sum_\ell H_\ell(r)P_\ell(u).
+   (\mathrm{row}, \mathrm{column}) =
+   (c_y - \rho\cos\theta,\ c_x \pm \rho\sin\theta),
 
-For each basis function, integrate **forward** along :math:`w`, and
-evaluate the result on the same sampling grid as the data. Its column in
-the design matrix is the flattened array of those traces:
+interpolating both locations with cubic splines and averaging the two
+values. Repeating over :math:`\rho` produces one radial curve
+:math:`d_\theta(\rho)` per angle; stacking these curves as rows forms an
+angle-by-radius array. For example, with origin :math:`(40, 40)`,
+:math:`\rho = 20\,\mathrm{px}`, and :math:`\theta = 60^\circ`, the two
+sample positions lie on row 30 at columns 57.32 and 22.68.
+
+Crucially, this averaging mirrors pixels **left–right across the vertical
+axis**, leaving top and bottom separate. The :math:`60^\circ` and
+:math:`120^\circ` rays have opposite signs of :math:`y` and remain distinct
+rows, preserving forward–backward asymmetry. Increasing the number of
+sampled angles produces finer interpolation without adding independent
+detector measurements.
+
+In ``"polar"`` sampling, angles are :math:`\theta_j = j\pi / n_\theta` for
+:math:`j = 0, \ldots, n_\theta - 1`, and radii are the integers from 0
+through ``rmax``. In ``"cartesian"`` sampling, the solver samples the right
+half of the original pixel grid, averages each point with its horizontal
+mirror across the vertical axis, and fits all points inside the valid
+radial mask. Both modes share the same physical axes and parity convention.
+
+Basis expansion, fitting, and reconstruction
+-----------------------------------------------
+
+Expanding the angular dependence in Legendre polynomials uses
+:math:`P_0(u) = 1`, :math:`P_1(u) = u`, :math:`P_2(u) = (3u^2 - 1)/2`, and
+:math:`P_3(u) = (5u^3 - 3u)/2`. Under :math:`u \mapsto -u`, even orders
+keep their sign and odd orders flip sign. In pBasex, each radial harmonic
+is represented as a sum of overlapping radial Gaussians centered at
+:math:`R_k` with full width at half maximum :math:`\Gamma`:
 
 .. math::
 
-   Q_{\ell k}(\rho,\theta)=
-   2\int_0^\infty G_k\!\left(\sqrt{\rho^2+w^2}\right)
-   P_\ell\!\left(\frac{\rho\cos\theta}{\sqrt{\rho^2+w^2}}\right)
-   \,\mathrm{d}w,\qquad A_{:,\ell k}=\operatorname{vec}(Q_{\ell k}).
+   G_k(r) = \exp\!\left[-4\ln 2\,(r - R_k)^2 / \Gamma^2\right], \qquad
+   H_\ell(r) = \sum_k c_{\ell k} G_k(r), \qquad
+   F(r, u) = \sum_\ell H_\ell(r) P_\ell(u).
 
-The implementation uses numerical quadrature with finite support settings.
-With measured traces flattened to :math:`d`, solve
-:math:`\min_c\|W(Ac-d)\|_2^2`, where :math:`W` is the diagonal matrix
-of residual multipliers (unity by default). A weighted singular-value
-decomposition (SVD) of :math:`WA=U\Sigma V^\mathsf{T}` separates the
-directions in coefficient space by how strongly they affect the data.
-The solution multiplies :math:`U^\mathsf{T}Wd` by retained inverse
-singular values and maps back with :math:`V`. Very small singular values
-would amplify noise and are truncated. Finally evaluate the **unprojected**
-basis with these coefficients to produce the slice and radial harmonics.
-A small residual does not prove that nearby components are individually
-identifiable.
+Each basis function is projected **forward** along :math:`w` and evaluated
+on the same sampling grid as the data. Flattening each projected function
+gives one column of the design matrix :math:`A`:
 
-:doc:`matrix-walkthrough` follows a specific subpixel sample into a
-design-matrix row and checks the reconstruction numerically for both
-ordinary and PECD images.
+.. math::
+
+   Q_{\ell k}(\rho, \theta) =
+   2 \int_0^\infty G_k\!\left(\sqrt{\rho^2 + w^2}\right)
+   P_\ell\!\left(\frac{\rho\cos\theta}{\sqrt{\rho^2 + w^2}}\right)
+   \,\mathrm{d}w, \qquad A_{:,\ell k} = \operatorname{vec}(Q_{\ell k}),
+
+evaluated numerically with finite-support quadrature. With the sampled data
+flattened into :math:`d`, pypBasex solves the weighted least-squares
+problem
+
+.. math::
+
+   \min_c \|W(Ac - d)\|_2^2,
+
+where :math:`W` is the diagonal matrix of residual multipliers (the
+identity by default). Computing the weighted singular-value decomposition
+(SVD) :math:`WA = U\Sigma V^\mathsf{T}` orders directions in coefficient
+space by how strongly they influence the projected signal. pypBasex scales
+:math:`U^\mathsf{T}Wd` by the reciprocals of the retained singular values,
+truncating very small values that would amplify noise, and maps back with
+:math:`V`. Evaluating the **unprojected** basis with the resulting
+coefficients yields the central slice and the radial harmonics
+:math:`H_\ell(r)`. Because overlapping radial functions are correlated, a
+small data residual alone does not guarantee that closely spaced components
+are independently resolved.
+
+The next chapter, :doc:`matrix-walkthrough`, traces a single subpixel
+sample through a design-matrix row and verifies the reconstruction
+numerically for both ordinary VMI and PECD.

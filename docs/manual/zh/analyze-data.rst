@@ -1,7 +1,8 @@
-用于自己的探测器图像
+分析自己的探测器图像
 ====================
 
-以下示例假定中心, 轴向和可用半径已经校准. 请替换文件名和几何参数.
+以下示例假定图像中心, 竖直对称轴与可用半径范围均已校准. 请将文件路径和几何
+参数替换为实际探测器的数据.
 
 .. code-block:: python
 
@@ -10,8 +11,11 @@
 
    image = np.load("detector.npy", allow_pickle=False)
    basis = PBasexBasis(
-       image.shape, origin=(40.0, 40.0), rmax=39,
-       legendre_orders=[0, 2], sampling="polar",
+       image.shape,
+       origin=(40.0, 40.0),
+       rmax=39,
+       legendre_orders=[0, 2],
+       sampling="polar",
    ).prepare(n_jobs=1)
 
    model = basis.factorize(radial_center_range=(0, 38), fit_radius=(0, 39))
@@ -21,33 +25,44 @@
    fitted_detector = model.project(result)
    radial_yield = result.intensity
 
-- ``prepare()`` 生成投影基组. ``factorize()`` 选择掩码, 权重和基组子集,
-  并构造可复用的 SVD 因子. 几何及预处理兼容的图像可共用该模型.
-  ``PBasexBasis.save/load`` 和 ``PBasex.save/load`` 以目录形式保存;
-  使用不同的目标路径, 另外保存采集元数据. 模型可用
-  ``compression="compressed"`` 保存.
-- ``radial_center_range`` 按基中心选择矩阵的 **列** ,
-  ``fit_radius`` 按探测器半径选择拟合的 **行** , 二者均不是能量窗口.
-  ``weights`` 是覆盖整个采样网格的残差乘子, 不是计数; 应恰当估计权重,
-  对配对数据保留同一模型.
-- ``transform()`` 的 ``rcond`` 设置相对奇异值截断, 即使设为 0, 也仍有
-  浮点精度决定的数值秩下限. 改变 dtype 会改变该下限. 建议先用 float64,
-  利用已知输入检查残差和恢复效果, 并检查截断, 径向间距和阶数变化带来的影响.
-  基组虽为稀疏矩阵, SVD 仍会生成稠密数组; 先用小裁切图并复用因子.
-  ``n_jobs`` 可用于基组准备和直接投影, 不是 ``transform()`` 的选项.
-- ``fitted_input`` 是原生求解网格上的拟合数组. ``model.project(result)``
-  生成完整探测器平面上的拟合投影, 可与输入比较. ``sliced`` 是反演所得的
-  笛卡尔中心切片, 不是原图, 也不是投影. ``reconstruct=False`` 可以省略
-  该切片, 但仍会返回 ``fitted_input`` 和径向输出.
-- ``coefficients`` 的两维分别为 Legendre 阶数的 **位置** 及基中心的位置;
-  ``harmonics`` 的第二维改为半径. 用 ``result.legendre_orders`` 和
-  ``result.beta_orders`` 查询阶数, 不能假定阶数就是行号. 如果拟合包含 0 阶,
-  则 ``intensity`` 为 :math:`4\pi r^2H_0(r)`, 而 ``beta`` 存放非零阶
-  的 :math:`H_\ell/H_0`; 否则两者均为 ``None``. 强度接近零时, 即使算出
-  有限的比值也不一定可靠.
+关键参数与流程说明
+------------------
 
-pypBasex 返回以像素为单位的半径, 不直接给出电子动能. 若独立校准得到
-:math:`E=a r^2+b`, 可据此转换横轴. 要报告单位能量的计数, 应将径向分箱
-**边界** 变换到能量轴, 并用对应分箱产额除以能量箱宽; 也可以在远离原点的
-区域乘以 :math:`\mathrm{d}r/\mathrm{d}E`. 只更换横轴标注不会把
-:math:`\mathrm{d}N/\mathrm{d}r` 变成 :math:`\mathrm{d}N/\mathrm{d}E`.
+- **基组准备, 分解与复用.** 调用 ``prepare()`` 计算投影基组, 调用
+  ``factorize()`` 按选定的子集, 半径掩码和可选权重构建可复用的 SVD 因子.
+  几何设置与预处理一致的图像可共用同一模型. ``PBasexBasis.save``/``load``
+  与 ``PBasex.save``/``load`` 均写入独立目录, 且不会覆盖已有路径; 采集
+  元数据请另行保存. 保存模型时也可指定 ``compression="compressed"``.
+- **子集选择与权重.** ``radial_center_range`` 按中心半径筛选 **基函数列**,
+  ``fit_radius`` 按半径筛选 **探测器采样行**; 二者均不直接等同于能量窗口.
+  ``weights`` 指定的是完整原生采样网格上的残差乘子 (而非原始计数). 处理
+  配对数据时, 应使用相同的模型与权重.
+- **正则化, 精度与性能.** ``transform()`` 的 ``rcond`` 用于设置相对奇异值
+  截断阈值; 即使设为 0, 仍会保留由浮点类型决定的数值秩下限. 建议优先使用
+  ``float64``, 在已知输入上检查残差与恢复效果, 并评估 ``rcond``,
+  ``radial_step`` 与 ``legendre_orders`` 变化带来的敏感性. 尽管准备好的
+  基组是稀疏矩阵, 分解过程仍会分配稠密 SVD 数组, 因此建议先用较小裁切图像
+  测试并复用已保存的因子. ``n_jobs`` 仅适用于 ``prepare()`` 与
+  ``project()``.
+- **输出与正向检查.** ``result.fitted_input`` 保存原生求解网格上的拟合
+  信号; ``model.project(result)`` 则在完整笛卡尔探测器网格上计算拟合的
+  正向投影, 便于与输入图像直接比较. ``result.sliced`` 是重建的笛卡尔中心
+  切片; 传入 ``reconstruct=False`` 可跳过该切片的计算, 同时保留
+  ``fitted_input`` 与全部径向输出.
+- **索引与径向物理量.** ``coefficients`` 的形状为 ``(n_orders, n_centers)``,
+  ``harmonics`` 的形状为 ``(n_orders, rmax + 1)``, 二者的第一维均按
+  ``legendre_orders`` 中的位置索引, 而非直接以勒让德阶数作为行号. 请通过
+  ``result.legendre_orders`` 与 ``result.beta_orders`` 查找对应行索引.
+  当拟合包含 0 阶时, ``intensity`` 为 :math:`4\pi r^2 H_0(r)`, ``beta``
+  保存各非零阶的 :math:`H_\ell / H_0`; 否则二者均为 ``None``. 在强度接近
+  零的区域, 应谨慎解读各向异性比值.
+
+将半径换算为动能
+----------------
+
+pypBasex 返回的半径以像素为单位, 而非电子动能. 若已通过独立校准得到
+:math:`E = a r^2 + b`, 可据此转换横轴. 若需报告单位能量内的计数, 应先将
+径向分箱的 **边界** 变换到能量轴, 再将各分箱产额除以对应的能量宽度 (也可
+在远离原点处乘以 :math:`\mathrm{d}r / \mathrm{d}E`). 仅替换横轴刻度标注
+并不能把 :math:`\mathrm{d}N / \mathrm{d}r` 转换为
+:math:`\mathrm{d}N / \mathrm{d}E`.

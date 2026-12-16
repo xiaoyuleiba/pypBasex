@@ -38,10 +38,10 @@ uv add pypbasex
 ## User manual
 
 [English](docs/manual/en/index.rst) · [简体中文](docs/manual/zh/index.rst) ·
-[日本語](docs/manual/ja/index.rst) · [Sphinx build instructions](docs/manual/README.md)
+[日本語](docs/manual/ja/index.rst) · [Build instructions](docs/manual/README.md)
 
-Each edition follows the VMI image through sampling, fitting and reconstruction,
-with reproducible ordinary VMI and PECD examples.
+Each edition follows a VMI image through sampling, fitting, and reconstruction,
+with a numerical walkthrough and reproducible ordinary VMI and PECD examples.
 
 ## Quick Start
 

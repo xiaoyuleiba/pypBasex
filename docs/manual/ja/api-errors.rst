@@ -3,24 +3,20 @@
 
 .. py:exception:: pypbasex.errors.PBasexBasisNotPreparedError
 
-   準備または読み込み前の基底を分解 / 保存しようとしました. ``RuntimeError`` のサブクラスです.
-
+   未準備または未読み込みの基底を分解または保存しようとしたときに送出されます. ``RuntimeError`` のサブクラスです.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactError
 
-   保存データの検証エラーの基底クラス. ``RuntimeError`` を継承し, 下記の三種類をまとめて捕捉できます.
-
+   保存済み基底およびモデルの検証エラーの基底クラス (``RuntimeError`` のサブクラス). このクラスを捕捉すると, 以下の三つの具体的な検証エラーをまとめて処理できます.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   メタデータまたはファイル構造が不正です. :py:exc:`PBasexArtifactError` のサブクラスです.
-
+   保存されたメタデータが不正, またはディレクトリ構造が無効な場合に送出されます. :py:exc:`PBasexArtifactError` のサブクラスです.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   必要ファイルの欠落, ダイジェストの不一致, 配列形状または型の不一致です. :py:exc:`PBasexArtifactError` のサブクラスです.
-
+   必須ファイルの欠落, ダイジェスト検証の失敗, または配列の形状または型が期待と異なる場合に送出されます. :py:exc:`PBasexArtifactError` のサブクラスです.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 
-   保存形式の版がパッケージと互換性を持ちません. :py:exc:`PBasexArtifactError` のサブクラスです.
+   保存データの形式バージョンがインストール済みの pypBasex と互換性を持たない場合に送出されます. :py:exc:`PBasexArtifactError` のサブクラスです.

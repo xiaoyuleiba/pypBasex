@@ -1,26 +1,22 @@
 Exceptions
-====================
+==========
 
 .. py:exception:: pypbasex.errors.PBasexBasisNotPreparedError
 
-   A basis must be prepared or loaded before factorization or saving. Subclass of ``RuntimeError``.
-
+   Raised when attempting to factorize or save a basis that has not yet been prepared or loaded. Subclass of ``RuntimeError``.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactError
 
-   Base class for artifact validation failures. Subclass of ``RuntimeError``; catch it to handle any of the three artifact validation errors below.
-
+   Base class for saved basis and model validation failures (subclass of ``RuntimeError``). Catch this class to handle all three specific validation errors below.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   Metadata is malformed or required file structure is invalid. Subclass of :py:exc:`PBasexArtifactError`.
-
+   Raised when saved metadata is malformed or the directory structure is invalid. Subclass of :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   A required file is missing, fails its digest check, or contains arrays with unexpected shape or dtype. Subclass of :py:exc:`PBasexArtifactError`.
-
+   Raised when a required file is missing, fails its digest check, or contains an array with an unexpected shape or dtype. Subclass of :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 
-   The artifact schema is incompatible with this package version. Subclass of :py:exc:`PBasexArtifactError`.
+   Raised when a saved artifact uses a schema version incompatible with the installed version of pypBasex. Subclass of :py:exc:`PBasexArtifactError`.

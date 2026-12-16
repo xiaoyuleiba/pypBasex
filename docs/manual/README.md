@@ -1,19 +1,19 @@
-# pypBasex documentation
+# pypBasex user manual
 
-| Edition | Sphinx source | Website | Download |
+| Edition | Source | HTML | PDF |
 | --- | --- | --- | --- |
 | English | [en](en/index.rst) | `en/index.html` | `downloads/pypBasex-en.pdf` |
 | 简体中文 | [zh](zh/index.rst) | `zh/index.html` | `downloads/pypBasex-zh.pdf` |
 | 日本語 | [ja](ja/index.rst) | `ja/index.html` | `downloads/pypBasex-ja.pdf` |
 
-English is the source edition. The three editions have the same chapters,
-equations and examples. Language switching opens the equivalent chapter.
-Each PDF contains its entire language edition, including both examples.
+All three editions share the same chapters, equations, and examples. Each PDF
+contains its complete language edition.
 
-## Build the site and PDFs
+## Building locally
 
-Install XeLaTeX, `latexmk`, GNU Make, `rsvg-convert`, and the DejaVu
-and Noto CJK fonts. On Debian or Ubuntu, for example:
+Building the PDF editions requires XeLaTeX, `latexmk`, GNU Make,
+`rsvg-convert`, and the DejaVu and Noto CJK fonts (for example, on
+Debian/Ubuntu):
 
 ```sh
 sudo apt install latexmk make texlive-xetex texlive-latex-extra \
@@ -21,74 +21,41 @@ sudo apt install latexmk make texlive-xetex texlive-latex-extra \
   fonts-dejavu-core fonts-noto-cjk
 ```
 
-Then run the following from the repository root, in a Python 3.12
-virtual environment:
+From the repository root, install the documentation dependencies and run the
+build script:
 
 ```sh
 python -m pip install -r docs/manual/requirements.txt
 python docs/manual/build.py --output _build/manual
 ```
 
-PDFs use Sphinx's native `latexpdf` target: Sphinx writes LaTeX, then its
-generated Makefile compiles it with XeLaTeX via `latexmk`. The figures
-are embedded as vector PDFs; no browser or MathJax is needed for PDF.
-To build all three PDFs without the HTML site, pass `--pdf-only`.
-For just one edition or to retain its generated LaTeX source, for example:
+Useful options:
 
-```sh
-python -m sphinx -M latexpdf docs/manual/zh _build/native/zh -W \
-  -c docs/manual -D language=zh_CN
-```
+- `--pdf-only` builds only the three PDF files.
+- `--mathjax-archive PATH` reuses a local MathJax archive for offline HTML
+  builds.
 
-For English use `en`; for Japanese use `ja`, both as the directory name
-and the value of `language`. The generated LaTeX and PDF are under the
-build directory's `latex/` subdirectory.
+Preview the site locally with `python -m http.server --directory _build/manual`.
 
-HTML uses a pinned, checksum-verified MathJax archive. Specify
-`--mathjax-archive PATH` to reuse a local copy for an offline build.
-Open `_build/manual/index.html` or serve the directory with
-`python -m http.server --directory _build/manual` to test search.
+## Running the examples
 
-## Run the scientific examples
+To reproduce the ordinary VMI and PECD figures using `pypbasex`:
 
 ```sh
 python -m pip install -e . matplotlib
 MPLBACKEND=Agg python docs/manual/examples/workflows.py --output _build/figures
 ```
 
-The standalone script is also downloadable on each edition's examples
-page. It checks ordinary VMI radial-yield recovery and the signs and
-values of both odd PECD orders around two synthetic shells. No experimental
-files or numerical runs are needed to build the documentation itself.
-The API reference imports this checkout and uses its source docstrings for the lower-level modules. The high-level API descriptions are maintained in all three languages.
-
-### Inspect the matrix walkthrough
-
-The matching chapter in each edition traces 199 × 199 detector images (outer ring diameter about 160 px) through
-bilinear sampling, projected basis columns, thin SVD, and signed reconstruction.
-Use the standalone teaching script to save every intermediate array:
+To run the standalone matrix walkthrough (producing its five SVG figures,
+`.npz` array archives, and optional `angle-sweep.csv`):
 
 ```sh
 python -m pip install numpy scipy matplotlib
-MPLBACKEND=Agg python docs/manual/examples/matrix_walkthrough.py --angle-sweep --output _build/audit
+MPLBACKEND=Agg python docs/manual/examples/matrix_walkthrough.py --angle-sweep --output _build/matrix-walkthrough
 ```
 
-The output includes five SVG figures, two NumPy `.npz` archives, and an optional angle-sweep CSV.
-The figures are versioned for reproducible documentation builds; the arrays
-are intermediate outputs and should not be committed.
-The existing `workflows.py` examples exercise the library itself.
+## Read the Docs
 
-## Deploy on Read the Docs
-
-[The repository configuration](../../.readthedocs.yaml) installs the
-documentation dependencies and builds the complete site, including the
-three PDFs at version-relative `downloads/` URLs. The PDFs are linked in
-the documentation sidebar; this does not depend on the platform's
-single-format downloads menu.
-
-After pushing the review branch, import or select this repository in Read
-the Docs, activate the review branch as a version, build it, and verify all
-three editions and downloads from that build. Keep the project default
-version unchanged during review. If this is a new project, do not advertise
-its URL until the review build succeeds. No merge into `main` is needed to
-build a branch. See [Read the Docs version management](https://docs.readthedocs.com/platform/stable/versions.html).
+[`.readthedocs.yaml`](../../.readthedocs.yaml) installs the documentation
+dependencies and runs `docs/manual/build.py` to publish the HTML site and all
+three downloadable PDFs.

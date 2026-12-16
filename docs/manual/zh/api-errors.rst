@@ -3,24 +3,20 @@
 
 .. py:exception:: pypbasex.errors.PBasexBasisNotPreparedError
 
-   基组尚未准备或从磁盘载入, 不能分解或保存. 继承自 ``RuntimeError``.
-
+   对尚未准备或载入的基组执行分解或保存时抛出. 继承自 ``RuntimeError``.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactError
 
-   工件校验异常的基类, 继承自 ``RuntimeError``. 捕获它可统一处理下面三类错误.
-
+   已保存基组与模型校验异常的基类 (继承自 ``RuntimeError``). 捕获该类可统一处理以下三种具体校验错误.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   元数据或文件结构不合法. 继承自 :py:exc:`PBasexArtifactError`.
-
+   当保存的元数据格式错误或目录结构无效时抛出. 继承自 :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   必需文件缺失, 摘要不符, 或数组形状, 数据类型不符. 继承自 :py:exc:`PBasexArtifactError`.
-
+   当必需文件缺失, 摘要校验失败, 或数组形状与数据类型不符合预期时抛出. 继承自 :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 
-   工件格式版本与软件不兼容. 继承自 :py:exc:`PBasexArtifactError`.
+   当保存目录的存储格式版本与当前安装的 pypBasex 不兼容时抛出. 继承自 :py:exc:`PBasexArtifactError`.

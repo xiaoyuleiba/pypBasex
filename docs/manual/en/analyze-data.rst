@@ -1,8 +1,9 @@
-Apply it to your own detector
-=============================
+Analyze your own detector image
+===============================
 
-The following example assumes a calibrated center, axis and useful radial
-range. Replace the file and geometry values with those from your detector.
+The example below assumes a calibrated center, vertical symmetry axis, and
+usable radial range. Replace the file path and geometry parameters with the
+values for your detector.
 
 .. code-block:: python
 
@@ -11,8 +12,11 @@ range. Replace the file and geometry values with those from your detector.
 
    image = np.load("detector.npy", allow_pickle=False)
    basis = PBasexBasis(
-       image.shape, origin=(40.0, 40.0), rmax=39,
-       legendre_orders=[0, 2], sampling="polar",
+       image.shape,
+       origin=(40.0, 40.0),
+       rmax=39,
+       legendre_orders=[0, 2],
+       sampling="polar",
    ).prepare(n_jobs=1)
 
    model = basis.factorize(radial_center_range=(0, 38), fit_radius=(0, 39))
@@ -22,43 +26,54 @@ range. Replace the file and geometry values with those from your detector.
    fitted_detector = model.project(result)
    radial_yield = result.intensity
 
-- ``prepare()`` makes the projected basis. ``factorize()`` chooses a
-  mask/weights and basis subset and makes reusable SVD factors. Use the
-  same model for all inputs with compatible geometry and preprocessing.
-  ``PBasexBasis.save/load`` and ``PBasex.save/load`` use directory
-  artifacts; use distinct destinations and retain acquisition metadata
-  separately. Models support ``compression="compressed"`` at save time.
-- ``radial_center_range`` selects **basis columns** by their center
-  coordinates; ``fit_radius`` selects **detector rows** by radius. Neither
-  is a direct energy-window filter. ``weights`` are full sampling-grid
-  residual multipliers, not counts; estimate them appropriately and keep
-  a common model for paired data.
-- ``rcond`` in ``transform()`` sets a relative SVD cutoff. Even at
-  zero the dtype-dependent numerical floor remains. Changing dtype also
-  changes that floor. Start in float64, inspect residuals and recovery
-  on known data, and check stability against rank cutoff, radial spacing
-  and order selection. Large fits materialize dense SVD arrays even
-  though the prepared basis is sparse. Start with a small crop and reuse
-  the factors. ``n_jobs`` applies to preparation and direct projection;
-  it is not a ``transform()`` option.
-- ``fitted_input`` is the fitted array on the native solver grid.
-  ``model.project(result)`` evaluates the fitted forward detector image
-  for comparison with the input. ``sliced`` is the inverse Cartesian
-  central slice, not the original image and not another projection.
-  ``reconstruct=False`` skips it, but still returns ``fitted_input``
-  and radial outputs.
-- ``coefficients`` is indexed by Legendre order **position** then
-  basis-center position; ``harmonics`` uses order position then
-  radius. Use ``result.legendre_orders`` and ``result.beta_orders``
-  rather than assuming an order number is a row index. If order 0 was
-  fitted, ``intensity`` is :math:`4\pi r^2H_0(r)` and ``beta`` contains
-  :math:`H_\ell/H_0` for nonzero orders; otherwise both are ``None``.
-  A finite ratio near zero intensity is not inherently reliable.
+Key workflow choices
+--------------------
 
-pypBasex returns radii in pixels, not electron kinetic energy. With an
-independent calibration :math:`E=a r^2+b`, transform the horizontal
-axis accordingly. To report counts per unit energy, transform radial
-bin **edges** and divide the corresponding bin yields by the resulting
-energy widths (or apply :math:`\mathrm{d}r/\mathrm{d}E` away from the
-origin). Merely relabeling the horizontal axis does not turn
-:math:`\mathrm{d}N/\mathrm{d}r` into :math:`\mathrm{d}N/\mathrm{d}E`.
+- **Basis preparation, factorization, and reuse.** Calling ``prepare()``
+  computes the projected basis, and ``factorize()`` applies the subset,
+  radial mask, and optional weights to build reusable SVD factors. Reuse
+  the same model across all images sharing the same geometry and
+  preprocessing. Both ``PBasexBasis.save``/``load`` and
+  ``PBasex.save``/``load`` write to dedicated directories without
+  overwriting existing paths; store acquisition metadata separately. Models
+  also accept ``compression="compressed"`` when saving.
+- **Subsets and weights.** ``radial_center_range`` selects **basis
+  columns** by their center radius, whereas ``fit_radius`` selects
+  **detector sampling rows** by radius; neither acts directly as an
+  energy window. The ``weights`` array specifies residual multipliers on
+  the full native sampling grid (rather than raw counts). Use a common
+  model and weighting for paired datasets.
+- **Regularization, precision, and performance.** The ``rcond`` argument to
+  ``transform()`` sets a relative singular-value cutoff; even when set to
+  zero, a dtype-dependent numerical-rank floor remains. Start in
+  ``float64``, inspect residuals and recovery on known inputs, and check
+  sensitivity to ``rcond``, ``radial_step``, and ``legendre_orders``.
+  Although the prepared basis is sparse, factorization allocates dense SVD
+  arrays, so test on a smaller crop first and reuse saved factors. The
+  ``n_jobs`` option applies to ``prepare()`` and ``project()`` only.
+- **Outputs and forward checks.** ``result.fitted_input`` holds the fitted
+  signal on the native solver grid, while ``model.project(result)``
+  evaluates the fitted forward projection across the full Cartesian
+  detector for direct comparison with the input image. ``result.sliced`` is
+  the reconstructed Cartesian central slice; pass ``reconstruct=False`` to
+  skip computing it while keeping ``fitted_input`` and all radial outputs.
+- **Indexing and radial quantities.** ``coefficients`` has shape
+  ``(n_orders, n_centers)`` and ``harmonics`` has shape
+  ``(n_orders, rmax + 1)``, indexed by position in the order list rather
+  than by the Legendre order integer itself. Look up row indices via
+  ``result.legendre_orders`` and ``result.beta_orders``. When order 0 is
+  included, ``intensity`` equals :math:`4\pi r^2 H_0(r)` and ``beta``
+  stores :math:`H_\ell / H_0` for each nonzero order; otherwise both are
+  ``None``. Treat anisotropy ratios cautiously where the intensity is close
+  to zero.
+
+Converting radius to kinetic energy
+-----------------------------------
+
+pypBasex reports radii in pixels rather than electron kinetic energy. Given
+an independent calibration :math:`E = a r^2 + b`, convert the horizontal
+axis accordingly. To express the spectrum as counts per unit energy,
+transform the radial bin **edges** to energy and divide each bin yield by
+its energy width (or multiply by :math:`\mathrm{d}r / \mathrm{d}E` away
+from the origin). Simply relabeling the horizontal axis does not convert
+:math:`\mathrm{d}N / \mathrm{d}r` into :math:`\mathrm{d}N / \mathrm{d}E`.

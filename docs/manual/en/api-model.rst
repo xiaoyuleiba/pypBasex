@@ -1,58 +1,60 @@
 PBasex
-==================
+======
 
 .. py:class:: pypbasex.PBasex
 
-   Immutable factorized model. Obtain it through :py:meth:`pypbasex.PBasexBasis.factorize` or :py:meth:`load`; do not instantiate the internal constructor.
+   Immutable factorized inversion model. Create instances with
+   :py:meth:`pypbasex.PBasexBasis.factorize` or :py:meth:`load` rather than
+   calling the internal constructor directly.
 
 Methods
-----------------------------------------
+-------
 
 .. automethod:: pypbasex.PBasex.transform
 
-   Invert one detector image without altering the model.
+   Invert a single detector image without modifying the model.
 
    :param image: Finite real-valued two-dimensional array-like input matching ``geometry.image_shape``, converted to the model dtype.
-   :param rcond: Finite nonnegative relative cutoff. Singular values at or below ``max(rcond, eps(dtype) * max(m, n)) * s_max`` are discarded, where ``m, n`` are the masked design dimensions.
-   :param reconstruct: Boolean; ``False`` skips the inverse Cartesian central slice. Radial outputs and ``fitted_input`` are still produced.
-   :param progress: ``"auto"``, ``True`` or ``False``.
+   :param rcond: Finite nonnegative relative singular-value cutoff. Singular values at or below ``max(rcond, eps(dtype) * max(m, n)) * s_max`` are discarded, where ``(m, n)`` is the shape of the masked design matrix.
+   :param reconstruct: Boolean controlling whether to compute the reconstructed Cartesian central slice. Setting ``False`` skips ``sliced`` while still returning radial outputs and ``fitted_input``.
+   :param progress: ``"auto"``, ``True``, or ``False``.
    :return: :py:class:`pypbasex.PBasexResult`.
-   :raises TypeError: Invalid argument types.
-   :raises ValueError: Wrong image shape, nonfinite data, or invalid cutoff or progress setting.
+   :raises TypeError: If an argument has an invalid type.
+   :raises ValueError: If the image shape mismatches, contains nonfinite values, or if ``rcond`` or ``progress`` is invalid.
 
 .. automethod:: pypbasex.PBasex.project
 
-   Calculate the fitted forward projection on the full Cartesian detector, not the inverse slice. Output is zero outside ``rmax``.
+   Evaluate the fitted forward projection on the full Cartesian detector grid. Pixels outside ``rmax`` are zero.
 
-   :param result: A :py:class:`pypbasex.PBasexResult` with compatible geometry, sampling, basis orders, center radii, dimensions and dtype.
-   :param n_jobs: As in :py:meth:`pypbasex.PBasexBasis.prepare`; the Cartesian integer-reflection fast path may not need parallel execution.
-   :param progress: ``"auto"``, ``True`` or ``False``.
-   :return: Floating array shaped like the detector image.
-   :raises TypeError: Invalid argument type.
-   :raises ValueError: Incompatible result, worker count or progress value.
+   :param result: A :py:class:`pypbasex.PBasexResult` with matching geometry, sampling, Legendre orders, radial centers, dimensions, and dtype.
+   :param n_jobs: Worker setting, as in :py:meth:`pypbasex.PBasexBasis.prepare`. The Cartesian integer-reflection fast path may run serially.
+   :param progress: ``"auto"``, ``True``, or ``False``.
+   :return: Floating-point array matching the detector image shape.
+   :raises TypeError: If an argument has an invalid type.
+   :raises ValueError: If ``result`` is incompatible or if ``n_jobs`` or ``progress`` is invalid.
 
 .. automethod:: pypbasex.PBasex.save
 
-   Write the model as an atomic directory artifact. Does not save the last image or result.
+   Write the factorized model atomically to a new directory. Input images and transform results are not stored.
 
-   :param path: Destination directory with an existing parent and no existing destination.
-   :param compression: ``"uncompressed"`` for memory-mappable ``.npy`` factors or ``"compressed"`` for ``.npz``.
+   :param path: Destination directory whose parent exists and which does not yet exist.
+   :param compression: ``"uncompressed"`` writes memory-mappable ``.npy`` factors; ``"compressed"`` writes ``.npz`` archives.
    :returns: ``None``.
-   :raises ValueError: Unsupported compression value.
-   :raises FileExistsError: Destination already exists.
-   :raises FileNotFoundError: Destination parent is absent.
+   :raises ValueError: If ``compression`` is unsupported.
+   :raises FileExistsError: If ``path`` already exists.
+   :raises FileNotFoundError: If the parent directory does not exist.
 
 .. automethod:: pypbasex.PBasex.load
 
-   Restore a reusable model and its factors; no refactorization is needed.
+   Restore a saved model and its SVD factors without refactorizing.
 
-   :param path: Existing model artifact directory.
-   :return: A ready-to-use model.
-   :raises FileNotFoundError: Artifact directory is absent.
-   :raises pypbasex.errors.PBasexArtifactError: Validation detects a format, integrity or version problem.
+   :param path: Path to an existing saved model directory.
+   :return: A ready-to-use :py:class:`PBasex` model.
+   :raises FileNotFoundError: If ``path`` does not exist.
+   :raises pypbasex.errors.PBasexArtifactError: If format, integrity, or schema-version validation fails.
 
 Attributes
-----------------------------------------
+----------
 
 .. py:attribute:: pypbasex.PBasex.geometry
 
@@ -60,11 +62,11 @@ Attributes
 
 .. py:attribute:: pypbasex.PBasex.legendre_orders
 
-   Selected Legendre orders, sorted.
+   Sorted array of selected Legendre orders.
 
 .. py:attribute:: pypbasex.PBasex.radial_centers
 
-   Selected radial center radii, in pixels.
+   Selected radial basis-center positions, in pixels.
 
 .. py:attribute:: pypbasex.PBasex.sampling
 
@@ -72,15 +74,15 @@ Attributes
 
 .. py:attribute:: pypbasex.PBasex.dtype
 
-   Floating calculation dtype.
+   Floating-point calculation dtype.
 
 .. py:attribute:: pypbasex.PBasex.fwhm
 
-   Radial Gaussian FWHM in pixels.
+   Radial Gaussian FWHM, in pixels.
 
 .. py:attribute:: pypbasex.PBasex.projection_step
 
-   Projection quadrature step in pixels.
+   Line-of-sight quadrature step, in pixels.
 
 .. py:attribute:: pypbasex.PBasex.projection_cutoff
 
@@ -88,8 +90,8 @@ Attributes
 
 .. py:attribute:: pypbasex.PBasex.weights
 
-   One-dimensional residual multipliers for the selected solver rows.
+   One-dimensional array of residual multipliers for the selected solver rows.
 
 .. py:attribute:: pypbasex.PBasex.factors
 
-   Weighted SVD factors. See :py:class:`pypbasex.solver.SVDFactors`.
+   Weighted SVD factors; see :py:class:`pypbasex.solver.SVDFactors`.

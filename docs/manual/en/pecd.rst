@@ -1,59 +1,71 @@
 PECD VMI: preserve and recover the odd signal
 =============================================
 
-For paired helicities, prepare a basis with both even and odd orders.
-The synthetic pair has equal exposure and the same even part. Assign
-a label :math:`h=+1` or :math:`-1` to each input; the toy labels are not
-an assignment of physical LCP/RCP. Define the signed axis and actual
-polarization labels for each experiment. Under ideal reversal our model is
+Analyzing paired helicity measurements requires a basis containing both
+even and odd Legendre orders. In this synthetic example, the two inputs
+share equal exposure and the same even-order structure, labeled
+:math:`h = +1` and :math:`h = -1`. These labels are arbitrary markers and
+do not assign physical LCP or RCP states; always record the signed
+symmetry axis and actual polarization convention for experimental data.
+Under ideal helicity reversal, the three-dimensional distribution is
 
 .. math::
 
-   F_h(r,u)=H_0(r)+H_2(r)P_2(u)
-       +h[H_1(r)P_1(u)+H_3(r)P_3(u)].
+   F_h(r, u) = H_0(r) + H_2(r) P_2(u)
+       + h\left[H_1(r) P_1(u) + H_3(r) P_3(u)\right].
 
-Invert both images with the same model, subtract their odd harmonics and
-add their isotropic harmonics. Write :math:`H_\ell^{(\pm)}` for the
-two individual fits; the odd coefficient of the paired convention here is
+Invert both images with the same factorized model, subtract their odd
+harmonics, and sum their isotropic harmonics. Denoting the individual fits
+by :math:`H_\ell^{(\pm)}`, the paired odd-order coefficients are
 
 .. math::
 
-   b_\ell(r)=
-   \frac{H_\ell^{(+)}(r)-H_\ell^{(-)}(r)}
-        {H_0^{(+)}(r)+H_0^{(-)}(r)},\qquad \ell=1,3.
+   b_\ell(r) =
+   \frac{H_\ell^{(+)}(r) - H_\ell^{(-)}(r)}
+        {H_0^{(+)}(r) + H_0^{(-)}(r)}, \qquad \ell = 1, 3.
 
-This uses the **difference of unnormalized harmonics**, not an average
-of per-image ratios. In a finite band pool the numerator and denominator
-with consistent shell weights :math:`r^2\,\mathrm{d}r` before dividing,
-and handle background and exposures the same way in both. In the toy
-use a 5% isotropic-density floor for display, not a universal cutoff.
-For this ideal full-acceptance angular distribution, the normalized
-single-helicity forward-minus-backward hemisphere imbalance for
-:math:`h=+1` is :math:`b_1/2-b_3/8`. This is not a universally
-defined percentage PECD; report your observable, normalization, sign and
-integration window explicitly.
+Compute this from the **difference of unnormalized harmonics** rather than
+by averaging per-image ratios. Over a finite radial band, integrate the
+numerator and denominator separately with the shell weight
+:math:`r^2\,\mathrm{d}r` before taking the ratio, using consistent
+background subtraction and exposure handling for both helicities. For
+display, the curve below is masked where the isotropic density drops below
+5% of its peak; this threshold is chosen for illustration only.
+
+For this ideal full-acceptance distribution, the normalized single-helicity
+forward-minus-backward hemisphere imbalance for :math:`h = +1` is
+:math:`b_1 / 2 - b_3 / 8`. Because definitions of percentage PECD vary
+across the literature, always state the observable, normalization, sign
+convention, and integration window explicitly.
 
 .. figure:: ../figures/pecd.svg
-   :alt: Six panels show two helicity images, sampled and fitted signed traces, an odd inverse slice and signed b1 and b3 curves.
+   :alt: Six panels show two helicity images, sampled and fitted signed traces, an odd reconstructed slice, and signed b1 and b3 curves.
 
-   **1–2** detector images for the two helicity labels on a common color
-   scale; **3** sampled half-difference; **4** signed radial traces (solid)
-   and fits (dashed) at the marked angles; **5** inverse half-difference
-   slice (red positive and blue negative); **6** reconstructed :math:`b_1`
-   and :math:`b_3` (solid) and input references (dashed). The recovered
-   pairs :math:`(b_1,b_3)` near 45 and 80 px are about
-   :math:`(+0.120,-0.050)` and :math:`(-0.080,+0.070)`, respectively.
+   **1–2** Detector images for the two helicity labels on a shared color
+   scale; **3** sampled polar half-difference; **4** signed radial traces
+   (solid) and fits (dashed) along the marked rays; **5** reconstructed
+   half-difference central slice (red positive, blue negative); **6**
+   recovered :math:`b_1` and :math:`b_3` (solid) with analytic references
+   (dashed). Near 45 and 80 px, the recovered :math:`(b_1, b_3)` pairs are
+   approximately :math:`(+0.120, -0.050)` and :math:`(-0.080, +0.070)`.
 
-Real-data checks: retain the two raw helicity images and time blocks;
-use a common center from a reference or well-justified helicity sum, not
-separate per-helicity intensity centroids that may remove a true odd
-moment. Never top–bottom average or include only even orders when
-recovering PECD. Check even maps, detector support, polarization and
-background, and use matched achiral or racemic reference data if available.
-Helicity relabeling is a convention check, not on its own a proof of
-molecular chirality. Resample paired acquisition blocks for uncertainty
-where possible; interpolated polar samples are correlated. Before
-assigning separate signs to overlapping bands, inject independent odd
-shells and check how signal leaks between the chosen windows.
+Practical checks for experimental data
+--------------------------------------
+
+- Retain raw images and paired acquisition time blocks for both helicities.
+  Use a common center determined from a calibration reference or a
+  well-justified helicity sum; centering each helicity separately by its
+  intensity centroid can remove genuine odd moments.
+- Keep upper and lower hemispheres separate and include odd Legendre orders
+  in the model.
+- Inspect the even-order patterns, detector acceptance, polarization state,
+  and background, and check against matched achiral or racemic references
+  when available. Swapping helicity labels verifies sign conventions only
+  and does not establish molecular chirality by itself.
+- Estimate uncertainties by resampling paired acquisition blocks where
+  possible, since interpolated polar samples are correlated.
+- Before assigning separate signs to overlapping spectral bands, inject
+  independent odd-symmetric test shells to check for crosstalk between
+  integration windows.
 
 :doc:`Run this workflow and download the script <run-examples>`.

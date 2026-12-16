@@ -1,17 +1,17 @@
 Run the examples
 ================
 
-Download the :download:`complete example script <../examples/workflows.py>`.
-In the folder where you saved it, run:
+Download the :download:`complete example script <../examples/workflows.py>`
+and run it from the same directory:
 
 .. code-block:: bash
 
    python -m pip install pypbasex matplotlib
    python workflows.py --output pypbasex-figures
 
-The following excerpt shows where sampling and the solver are applied:
-``transform()`` handles sampling internally. The figure script accesses
-the sampled arrays separately so that the intermediate curves can be seen.
+The excerpt below shows the core inversion workflow. In standard use,
+``transform()`` handles sampling internally; the downloadable script also
+calls the sampling helper directly to plot the intermediate radial curves.
 
 .. literalinclude:: ../examples/workflows.py
    :language: python

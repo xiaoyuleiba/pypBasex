@@ -246,7 +246,7 @@ def run_case(
 
 
 def render(out, ordinary, pecd):
-    """Generate compact figures; full matrix values stay machine-readable."""
+    """Save the walkthrough figures."""
 
     def plots(shape=(2, 3)):
         return plt.subplots(*shape, figsize=(9.4, 3.0 * shape[0]), layout="constrained")

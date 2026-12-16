@@ -1,7 +1,10 @@
 API reference
-==========================
+=============
 
-This reference covers every exported class and its public members, all public exceptions, and the lower-level numerical modules. Use :doc:`analyze-data` for an end-to-end workflow. ``pypbasex.__version__`` is the installed package version (a string), not an artifact schema number.
+This section documents all top-level exported classes and their public
+members, public exceptions, and the lower-level numerical modules. See
+:doc:`analyze-data` for a complete end-to-end workflow. The string
+``pypbasex.__version__`` gives the installed package version.
 
 .. py:data:: pypbasex.__version__
    :type: str

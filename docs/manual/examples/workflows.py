@@ -1,4 +1,4 @@
-"""Generate and check both manual workflows from independent synthetic data."""
+"""Run the synthetic ordinary VMI and PECD examples and save their figures."""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def panel(ax, image, tag, extent=None, signed=False, limit=None):
 
 
 def render(output, basis, ordinary, plus, minus, vmi, a, b):
-    """Write two six-panel workflows; localized captions live in the manuals."""
+    """Save the six-panel ordinary VMI and PECD figures."""
     grid = polar_sampling_grid(basis.geometry, n_theta=N_THETA)
     sampled = sample_polar_image(ordinary, grid)
     difference = sample_polar_image((plus - minus) / 2, grid)

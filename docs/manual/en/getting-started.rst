@@ -1,27 +1,39 @@
 Install and prepare an image
 ============================
 
-Use Python 3.10 or later in a virtual environment:
+Install ``pypbasex`` in a virtual environment with Python 3.10 or newer:
 
 .. code-block:: bash
 
    python -m pip install pypbasex
 
-The input is a finite, two-dimensional square array of detector counts or
-background-corrected signal. Keep the original image and record how you
-subtracted background, normalized exposure, cropped and rotated it. For a
-pair of helicities use the same geometry and independently determined
-exposures. Do not normalize away a physical yield difference without deciding
-which quantity you intend to measure.
+Input format and preprocessing
+------------------------------
 
-The package takes the origin as zero-based **(row, column)**, allowing a
-fractional pixel. In its physical detector coordinates,
-:math:`x=\mathrm{column}-c_x` increases rightward and
-:math:`y=c_y-\mathrm{row}` increases upward; :math:`\theta=0` points
-along :math:`+y`. Rotate or register the images so the **known symmetry
-axis is vertical**. In PECD, define which direction of the light wavevector
-is :math:`+y` and record the helicity convention before assigning a sign.
-The default center is the geometric center, not an estimated impact center.
-The fit radius limit ``rmax`` is in pixels and must fit inside the image
-about that center. Inspect the usable support on both sides of the axis;
-the fact that an image is square does not guarantee full detector acceptance.
+pypBasex accepts a square, two-dimensional array of finite real values
+representing detector counts or background-subtracted signal. Retain the
+raw acquisition image alongside your preprocessing parameters, including
+background subtraction, exposure normalization, cropping, and rotation.
+When analyzing paired helicity measurements, apply identical geometry to
+both images and normalize using independently measured exposures so that
+genuine differences in total yield are not inadvertently removed.
+
+Coordinates and symmetry axis
+-----------------------------
+
+The image origin ``(row, column)`` uses zero-based pixel coordinates and
+may be fractional. Physical detector coordinates are defined as
+:math:`x = \mathrm{column} - c_x` (increasing rightward) and
+:math:`y = c_y - \mathrm{row}` (increasing upward), with polar angle
+:math:`\theta = 0` along :math:`+y`.
+
+Before inversion, rotate or register the image so that the physical
+symmetry axis lies along the vertical :math:`y` axis. For PECD data, record
+both the orientation of the light wavevector relative to :math:`+y` and the
+helicity convention before assigning signs to the odd-order coefficients.
+
+When ``origin`` is omitted, pypBasex defaults to the geometric center of
+the array rather than fitting an impact center. The radial cutoff ``rmax``
+is specified in pixels and must fit inside the image around ``origin``.
+Always verify the usable detector acceptance on both sides of the symmetry
+axis, since a square array can still contain masked or clipped regions.
