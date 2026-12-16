@@ -1,0 +1,10 @@
+div.body {
+    max-width: 60rem;
+}
+div.body img {
+    max-width: 100%;
+    height: auto;
+}
+div.body pre {
+    overflow-x: auto;
+}
