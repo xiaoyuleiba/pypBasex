@@ -1,7 +1,10 @@
 {% extends "!layout.html" %}
 {% block sidebartitle %}
   {{ super() }}
-  <div class="manual-editions">
+  <a class="manual-download" href="{{ pathto('../downloads/pypBasex-' ~ edition ~ '.pdf', 1) }}">{{ download_label }}</a>
+{% endblock %}
+{% block document %}
+  <nav class="manual-editions" aria-label="Language">
   {% for slug, label in editions.items() %}
     {% if slug == edition %}
     <span aria-current="true">{{ label }}</span>
@@ -9,6 +12,6 @@
     <a href="{{ pathto('../' ~ slug ~ '/' ~ pagename ~ '.html', 1) }}">{{ label }}</a>
     {% endif %}
   {% endfor %}
-  </div>
-  <a class="manual-download" href="{{ pathto('../downloads/pypBasex-' ~ edition ~ '.pdf', 1) }}">{{ download_label }}</a>
+  </nav>
+  {{ super() }}
 {% endblock %}
