@@ -1,10 +1,12 @@
-div.body {
-    max-width: 60rem;
+.wy-nav-content { max-width: 960px; }
+.manual-editions { display: flex; justify-content: center; gap: 0.65rem; margin: 0.8rem 0 0.35rem; }
+.manual-editions span { color: white; font-weight: bold; }
+.wy-side-nav-search .manual-download { display: inline-block; margin: 0 0 0.4rem; text-decoration: underline; }
+.rst-content figure img { height: auto; max-width: 100%; }
+
+.rst-content dl.py > dt.sig {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-div.body img {
-    max-width: 100%;
-    height: auto;
-}
-div.body pre {
-    overflow-x: auto;
-}
+.rst-content dl.py .sig-param { white-space: normal; }

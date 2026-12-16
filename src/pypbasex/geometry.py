@@ -21,7 +21,17 @@ def _pair(value: Sequence[object], *, name: str) -> tuple[object, object]:
 
 @dataclass(frozen=True, slots=True)
 class DetectorGeometry:
-    """Validated square detector geometry in row and column coordinates."""
+    """Represent a square detector geometry. Use ``create()`` to validate it.
+
+    Attributes
+    ----------
+    image_shape : tuple of int
+        Positive square detector shape (rows, columns).
+    origin : tuple of float
+        Zero-based origin in pixels, (row, column); fractions are allowed.
+    rmax : int
+        Maximum inscribed radius in pixels used by the model.
+    """
 
     image_shape: tuple[int, int]
     origin: tuple[float, float]
@@ -35,7 +45,24 @@ class DetectorGeometry:
         origin: Sequence[Real] | None = None,
         rmax: int | None = None,
     ) -> DetectorGeometry:
-        """Create geometry with origin `(row, column)` measured in pixels."""
+        """Validate and construct a detector geometry.
+
+        Parameters
+        ----------
+        image_shape : sequence of int
+            Two positive equal built-in integers in array order (rows, columns).
+        origin : sequence of float or None, optional
+            In-bounds zero-based (row, column) in pixels. None selects
+            the geometric center ((N - 1)/2, (N - 1)/2).
+        rmax : int or None, optional
+            Nonnegative integer radius in pixels, at most the floor of the
+            nearest image edge distance. None uses that inscribed limit.
+
+        Returns
+        -------
+        DetectorGeometry
+            Frozen geometry with normalized array shape, origin and radius.
+        """
         raw_rows, raw_columns = _pair(image_shape, name="image_shape")
         if type(raw_rows) is not int or type(raw_columns) is not int:
             raise TypeError("image_shape values must be built-in integers")
@@ -90,7 +117,20 @@ class DetectorGeometry:
 
 @dataclass(frozen=True, slots=True)
 class PolarSamplingGrid:
-    """Polar solver coordinates with arrays shaped `(n_theta, n_radius)`."""
+    """Describe angular-first right-half polar samples and their reflections.
+
+    Attributes
+    ----------
+    radii : ndarray, shape (n_radius,)
+        Radii in pixels, including zero.
+    theta : ndarray, shape (n_theta,)
+        Angles in radians from physical detector +y.
+    rows : ndarray, shape (n_theta, n_radius)
+        Fractional row coordinate shared by each reflected sample pair.
+    columns_positive, columns_negative : ndarray
+        Column locations on opposite sides of the vertical symmetry axis,
+        both of shape (n_theta, n_radius).
+    """
 
     radii: NDArray[np.floating]
     theta: NDArray[np.floating]
@@ -105,7 +145,20 @@ def detector_coordinates(
     *,
     origin: tuple[float, float],
 ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
-    """Return physical `(x, y)` where x is column-right and y is row-up."""
+    """Convert array coordinates to physical detector coordinates in pixels.
+
+    Parameters
+    ----------
+    rows, columns : array-like
+        Zero-based array coordinates, not necessarily integers.
+    origin : tuple of float
+        Detector origin (row, column) in pixels.
+
+    Returns
+    -------
+    x, y : ndarray
+        Column minus origin column, and origin row minus row, respectively.
+    """
     origin_row, origin_column = origin
     row_values = np.asarray(rows)
     column_values = np.asarray(columns)
@@ -118,7 +171,24 @@ def polar_sampling_grid(
     n_theta: int = 180,
     dtype: object = np.float64,
 ) -> PolarSamplingGrid:
-    """Build the right-half grid for `0 <= theta < pi`."""
+    """Build the angular-first polar sampling grid and its left-side reflection.
+
+    Parameters
+    ----------
+    geometry : DetectorGeometry
+        Origin, detector shape and radius limit.
+    n_theta : int, optional
+        Number of equally spaced angles in [0, pi), from detector +y
+        (default 180).
+    dtype : dtype-like, optional
+        Float32 or float64 (default float64).
+
+    Returns
+    -------
+    PolarSamplingGrid
+        Right-half coordinates on unit-spaced radii from 0 through rmax,
+        plus the mirrored column coordinates used for averaging.
+    """
     if type(n_theta) is not int:
         raise TypeError("n_theta must be a built-in integer")
     if n_theta <= 0:

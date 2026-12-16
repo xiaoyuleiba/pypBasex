@@ -2,20 +2,26 @@
 
 
 class PBasexBasisNotPreparedError(RuntimeError):
-    """Raised when factorize() or save() is called on a CONFIGURED basis."""
+    """The basis is not ready for factorization or saving.
+
+    Call prepare() first, or load a saved ready basis.
+    """
 
 
 class PBasexArtifactError(RuntimeError):
-    """Base for all artifact validation failures."""
+    """Base exception for failures validating saved basis or model artifacts."""
 
 
 class PBasexArtifactFormatError(PBasexArtifactError):
-    """Malformed metadata or unexpected file structure."""
+    """Artifact metadata or required file structure is malformed."""
 
 
 class PBasexArtifactIntegrityError(PBasexArtifactError):
-    """Missing files, wrong shape/dtype, digest mismatch."""
+    """A required file or array fails integrity checks.
+
+    Examples include missing files and digest or array metadata mismatches.
+    """
 
 
 class PBasexArtifactVersionError(PBasexArtifactError):
-    """Incompatible schema version."""
+    """The artifact schema is not supported by this package version."""

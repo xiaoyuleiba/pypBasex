@@ -459,14 +459,30 @@ class _BasisState(enum.Enum):
 
 
 class PBasexBasis:
-    """Validated, frozen configuration for one projected pBasex basis.
+    """Configure and prepare a projected pBasex basis for one detector geometry.
 
-    The constructor validates and freezes basis configuration but performs no
-    numerical projection. Call ``prepare()`` to select execution settings,
-    generate the projected basis, and transition to READY state.
+    Construction validates and freezes the configuration without performing
+    numerical projection. Call ``prepare()`` before ``factorize()`` or ``save()``.
+    One prepared basis can produce multiple independent models.
 
-    One basis covers exactly one sampling backend, detector geometry,
-    computation dtype, and set of Legendre orders.
+    Attributes
+    ----------
+    geometry : DetectorGeometry
+        Detector shape, origin and inscribed fit radius, in pixels.
+    image_shape : tuple of int
+        Square detector shape in array order (rows, columns).
+    legendre_orders : ndarray of int64
+        Sorted, distinct Legendre orders used to prepare basis blocks.
+    radial_centers : ndarray
+        Read-only Gaussian centers, in pixels, including 0 and rmax.
+    sampling : str
+        Polar or Cartesian solver backend.
+    dtype : numpy.dtype
+        Precision used for projection and stored arrays.
+    fwhm, projection_step, projection_cutoff : float
+        Validated Gaussian and line-of-sight settings from the constructor.
+    radial_step, n_theta : int
+        Radial center spacing and polar angular sample count.
     """
 
     __slots__ = (
@@ -510,6 +526,47 @@ class PBasexBasis:
         origin: Sequence[Real] | None = None,
         rmax: int | None = None,
     ) -> None:
+        """Validate geometry and basis settings without computing the projection.
+
+        Parameters
+        ----------
+        image_shape : sequence of int
+            Positive square detector dimensions in array order (rows, columns).
+        legendre_orders : sequence of int or None, optional
+            Nonempty sequence of nonnegative built-in integers. Orders are
+            sorted and deduplicated; None selects 0 and 2.
+        sampling : {"polar", "cartesian"}, optional
+            Native solver grid. Both backends fold left and right detector sides,
+            not the forward and backward halves along the symmetry axis.
+        dtype : dtype-like, optional
+            Computation dtype, float32 or float64 (default float64).
+        fwhm : float, optional
+            Gaussian radial full width at half maximum in pixels (default 2.0).
+        radial_step : int, optional
+            Positive center spacing in pixels (default 2). The final center is
+            rmax, even when the regular grid would not include it.
+        n_theta : int, optional
+            Number of angular samples for polar sampling (default 180), over
+            [0, pi) from physical detector +y. Unused by Cartesian sampling.
+        projection_step : float, optional
+            Positive line-of-sight quadrature step in pixels (default 0.1).
+        projection_cutoff : float, optional
+            Positive Gaussian exponent magnitude for the outer truncation
+            radius (default 10.0), not a distance in pixels.
+        origin : sequence of float or None, optional
+            Subpixel detector origin as zero-based (row, column). None uses the
+            geometric center.
+        rmax : int or None, optional
+            Nonnegative radial limit in pixels. None uses the floor of the
+            shortest distance from the origin to a detector edge.
+
+        Raises
+        ------
+        TypeError
+            An integer or real parameter has the wrong type or dtype is unsupported.
+        ValueError
+            The geometry, sampling backend, orders or numerical bounds are invalid.
+        """
         resolved_dtype = _floating_dtype(dtype)
         if sampling not in ("polar", "cartesian"):
             raise ValueError("sampling must be 'polar' or 'cartesian'")
@@ -749,16 +806,27 @@ class PBasexBasis:
         n_jobs: int | None = None,
         progress: ProgressSetting = "auto",
     ) -> PBasexBasis:
-        """Generate the projected basis and transition to READY.
+        """Compute the projected basis and return this instance in the ready state.
 
-        Idempotent: a ready basis validates the call and returns immediately.
-        Concurrent callers share one active preparation. The leader's valid
-        ``n_jobs`` value determines worker allocation for that preparation.
+        Parameters
+        ----------
+        n_jobs : int or None, optional
+            None and 1 run serially. Other nonzero built-in integers use
+            Joblib worker semantics, including negative values.
+        progress : {"auto", True, False}, optional
+            Auto displays progress for interactive output. True forces progress
+            output and False suppresses it.
 
-        *n_jobs* is ``None`` or ``1`` for serial execution. Other nonzero
-        built-in integers use joblib, including its negative worker convention.
-        *progress* controls display: ``"auto"`` (default), ``True``, or
-        ``False``.
+        Returns
+        -------
+        PBasexBasis
+            The same instance, now ready to factorize or save.
+
+        Notes
+        -----
+        Calling this method on a ready basis validates settings and returns
+        without recomputing. Concurrent calls share one preparation with the
+        leader's execution settings. A failed preparation can be retried.
         """
         resolved_progress = _validate_progress(progress)
         resolved_n_jobs = validate_n_jobs(n_jobs)
@@ -841,23 +909,44 @@ class PBasexBasis:
         *,
         progress: ProgressSetting = "auto",
     ) -> PBasex:
-        """Factorize the prepared basis into an independent ``PBasex`` model.
+        """Build an independent reusable model from a ready projected basis.
 
         Parameters
         ----------
-        legendre_orders:
-            Subset of the basis orders, or ``None`` for all.
-        radial_center_range:
-            Closed physical-pixel interval *(R_min, R_max)* for radial
-            center columns, or ``None`` for all.
-        fit_radius:
-            Closed physical-pixel interval *(r_min, r_max)* for detector
-            solver rows, or ``None`` for all.
-        weights:
-            Full-grid residual weights validated before masking, or
-            ``None`` for uniform ones.
-        progress:
-            Controls display: ``"auto"`` (default), ``True``, or ``False``.
+        legendre_orders : sequence of int or None, optional
+            Subset of the prepared basis orders, or None to include all orders.
+        radial_center_range : tuple of float or None, optional
+            Closed interval in pixels selecting Gaussian basis columns by center
+            radius. None selects all available centers.
+        fit_radius : tuple of float or None, optional
+            Closed interval in pixels selecting valid detector solver rows by
+            radius. None retains the entire valid grid.
+        weights : ndarray or None, optional
+            Finite nonnegative residual multipliers on the full native grid
+            before masking: (n_theta, rmax + 1) in polar mode, or the right-half
+            Cartesian rectangle shape. None gives unit weights on valid
+            positions. At least one retained row must have positive weight.
+        progress : {"auto", True, False}, optional
+            Show interactive progress automatically, force it or suppress it.
+
+        Returns
+        -------
+        PBasex
+            Factorized model for repeated inversion with fixed geometry and weights.
+
+        Raises
+        ------
+        PBasexBasisNotPreparedError
+            The basis is not ready.
+        ValueError
+            The selection, weights, or their shapes are invalid.
+
+        Notes
+        -----
+        The objective uses squared weighted residuals, so a weight of zero
+        excludes a sample from fitting. Masking selects rows for the solve,
+        not the domain of the returned fitted image. The SVD materializes a
+        dense design matrix.
         """
         resolved_progress = _validate_progress(progress)
         if self._state is not _BasisState.READY:
@@ -1049,10 +1138,21 @@ class PBasexBasis:
     _SCHEMA_VERSION = 2
 
     def save(self, path: str) -> None:
-        """Persist the ready basis to *path* as a directory artifact.
+        """Atomically save a ready basis as a directory artifact.
 
-        Writes atomically: builds in a private temporary sibling, then
-        renames once all files, digests, and integrity checks pass.
+        Parameters
+        ----------
+        path : str or path-like
+            A new destination path under an existing parent directory.
+
+        Raises
+        ------
+        PBasexBasisNotPreparedError
+            The basis is not ready.
+        FileNotFoundError
+            The parent directory does not exist.
+        FileExistsError
+            The destination already exists, including directories and symlinks.
         """
         if self._state is not _BasisState.READY:
             raise PBasexBasisNotPreparedError("call prepare() before save()")
@@ -1079,11 +1179,25 @@ class PBasexBasis:
 
     @classmethod
     def load(cls, path: str) -> PBasexBasis:
-        """Load a basis artifact from *path*.
+        """Open a validated, disk-supported basis artifact in the ready state.
 
-        Returns a disk-supported ready basis without immediately
-        decompressing projected orders.  Orders are loaded on first
-        ``factorize()`` call that selects them.
+        Parameters
+        ----------
+        path : str or path-like
+            Existing basis artifact directory.
+
+        Returns
+        -------
+        PBasexBasis
+            Ready basis. Projected blocks are decoded when selected by
+            factorization rather than all at once during load.
+
+        Raises
+        ------
+        FileNotFoundError
+            The artifact directory is missing.
+        PBasexArtifactError
+            The saved artifact fails schema, format or integrity checks.
         """
         source = Path(path)
         if not source.is_dir():

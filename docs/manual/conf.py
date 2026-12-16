@@ -1,0 +1,143 @@
+"""Shared Sphinx configuration for the three manual editions."""
+
+import sys
+from pathlib import Path
+
+from sphinx.errors import ConfigError
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "src"))
+project = "pypBasex"
+release = "1.0.0"
+root_doc = "index"
+extensions = [
+    "sphinx.ext.mathjax",
+    "sphinx.ext.autodoc",
+    "sphinx.ext.napoleon",
+    "sphinxcontrib.rsvgconverter",
+]
+latex_engine = "xelatex"
+latex_docclass = {"manual": "report"}
+latex_use_xindy = False
+# Sphinx's report class uses a two-column index; long qualified API names
+# need a full-width column in print.
+LATEX_PREAMBLE = r"""
+\setlength{\emergencystretch}{2em}
+\tracinglostchars=3
+\usepackage{etoolbox}
+\makeatletter
+\patchcmd{\theindex}{\twocolumn[\@makeschapterhead{\indexname}]}%
+  {\clearpage\@makeschapterhead{\indexname}}{}%
+  {\PackageError{pypBasex}{Could not set a single-column index}{}}
+\makeatother
+"""
+LATIN_FONTS = r"""
+\setmainfont{DejaVu Serif}
+\setsansfont{DejaVu Sans}
+\setmonofont{DejaVu Sans Mono}
+"""
+autodoc_member_order = "bysource"
+autodoc_typehints = "signature"
+autodoc_typehints_format = "short"
+autodoc_preserve_defaults = True
+napoleon_use_ivar = True
+html_theme = "sphinx_rtd_theme"
+html_theme_options = {
+    "collapse_navigation": False,
+    "navigation_depth": 3,
+    "style_external_links": True,
+    "version_selector": False,
+    "language_selector": False,
+}
+html_use_index = False
+html_show_sourcelink = False
+html_static_path = [str(HERE / "_static")]
+templates_path = [str(HERE / "_templates")]
+html_css_files = ["manual.css"]
+mathjax_path = "mathjax/tex-svg.js"
+mathjax3_config = {"svg": {"fontCache": "local"}}
+
+
+def select_edition(app, config):
+    """Choose the locale from the source directory; do not mix editions."""
+    editions = {
+        "en": ("en", "Download PDF"),
+        "zh": ("zh_CN", "下载 PDF"),
+        "ja": ("ja", "PDF をダウンロード"),
+    }
+    locale = Path(app.srcdir).name
+    if locale not in editions:
+        raise ConfigError(
+            "Build from docs/manual/en, docs/manual/zh or docs/manual/ja."
+        )
+    expected_language, download_label = editions[locale]
+    if config.language != expected_language:
+        raise ConfigError(
+            f"Use -D language={expected_language} for the {locale} manual."
+        )
+    config.latex_documents = [
+        (
+            "index",
+            f"pypBasex-{locale}.tex",
+            {
+                "en": "pypBasex User Manual",
+                "zh": "pypBasex 使用手册",
+                "ja": "pypBasex ユーザーマニュアル",
+            }[locale],
+            "pypBasex contributors",
+            "manual",
+        )
+    ]
+    config.latex_elements = {
+        "papersize": "a4paper",
+        "extraclassoptions": "oneside,openany",
+        "pointsize": "10pt",
+        "fncychap": "",
+        "fontpkg": LATIN_FONTS,
+        "preamble": LATEX_PREAMBLE,
+    }
+    if locale != "en":
+        region, contents, index = {
+            "zh": ("SC", "目录", "索引"),
+            "ja": ("JP", "目次", "索引"),
+        }[locale]
+        config.latex_elements.update(
+            {
+                "fontenc": r"\usepackage{xeCJK}",
+                "fontpkg": LATIN_FONTS
+                + rf"""
+\setCJKmainfont{{Noto Serif CJK {region}}}
+\setCJKsansfont{{Noto Sans CJK {region}}}
+\setCJKmonofont{{Noto Sans CJK {region}}}
+""",
+                "fvset": r"\fvset{fontsize=\small,formatcom=\xeCJKVerbAddon}",
+                "babel": "",
+                "polyglossia": "",
+                "preamble": LATEX_PREAMBLE
+                + rf"""
+\renewcommand{{\contentsname}}{{{contents}}}
+\renewcommand{{\indexname}}{{{index}}}
+""",
+            }
+        )
+    config.html_context = {
+        **config.html_context,
+        "editions": {"en": "English", "zh": "简体中文", "ja": "日本語"},
+        "edition": locale,
+        "download_label": download_label,
+    }
+
+
+def use_localized_api_text(app, what, name, obj, options, lines):
+    """High-level directives supply translated prose; keep live signatures."""
+    if name == "pypbasex.PBasexBasis" or name.startswith(
+        ("pypbasex.PBasexBasis.", "pypbasex.PBasex.")
+    ):
+        lines.clear()
+
+
+def setup(app):
+    """Register the edition selector."""
+    app.connect("config-inited", select_edition)
+    app.connect("autodoc-process-docstring", use_localized_api_text)
+    return {"parallel_read_safe": True, "parallel_write_safe": True}
