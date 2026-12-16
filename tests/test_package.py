@@ -76,3 +76,11 @@ def test_core_dependencies_do_not_include_tqdm() -> None:
     pyproject = Path("pyproject.toml").read_text()
 
     assert '"tqdm' not in pyproject
+
+
+def test_python_compatibility_metadata_is_declared() -> None:
+    pyproject = Path("pyproject.toml").read_text()
+
+    assert 'requires-python = ">=3.10"' in pyproject
+    for minor in range(10, 16):
+        assert f'"Programming Language :: Python :: 3.{minor}"' in pyproject
