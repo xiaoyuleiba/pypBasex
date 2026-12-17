@@ -9,7 +9,11 @@ from numpy.typing import ArrayLike, NDArray
 
 
 def floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
-    """Return *dtype* as a NumPy dtype, rejecting anything but float32/float64."""
+    """Resolve a NumPy dtype specifier to the supported computation precision.
+
+    All arrays created by numerical kernels use float32 or float64. Raise
+    TypeError for any other dtype.
+    """
     resolved = np.dtype(dtype)
     if resolved not in (np.dtype(np.float32), np.dtype(np.float64)):
         raise TypeError("dtype must be numpy.float32 or numpy.float64")
@@ -17,7 +21,11 @@ def floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]
 
 
 def positive_real(value: object, *, name: str) -> float:
-    """Return *value* as a finite positive ``float``."""
+    """Convert a finite, strictly positive real scalar to a Python float.
+
+    Use ``name`` in error messages. Raise TypeError for Boolean or non-real
+    inputs and ValueError for nonpositive or non-finite values.
+    """
     if isinstance(value, bool) or not isinstance(value, Real):
         raise TypeError(f"{name} must be a real number")
     resolved = float(value)
@@ -27,7 +35,11 @@ def positive_real(value: object, *, name: str) -> float:
 
 
 def finite_real(value: object, *, name: str) -> float:
-    """Return *value* as a finite ``float``."""
+    """Convert a finite real scalar, including a NumPy real, to a Python float.
+
+    Use ``name`` in error messages. Raise TypeError for Boolean or non-real
+    inputs and ValueError for NaN or infinity.
+    """
     if isinstance(value, bool) or not isinstance(value, Real):
         raise TypeError(f"{name} must be a real number")
     resolved = float(value)
@@ -37,7 +49,11 @@ def finite_real(value: object, *, name: str) -> float:
 
 
 def validate_n_jobs(value: object) -> int:
-    """Normalize a Joblib worker count, preserving serial as one worker."""
+    """Normalize a worker count before dispatching to Joblib.
+
+    Map None to the serial count 1. Preserve positive and negative built-in
+    integers. Raise TypeError for other types and ValueError for zero.
+    """
     if value is None:
         return 1
     if isinstance(value, bool) or type(value) is not int:
@@ -53,7 +69,12 @@ def nonnegative_vector(
     name: str,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> NDArray[np.floating]:
-    """Return a 1-D copy of *values* with all elements finite and >= 0."""
+    """Convert array-like values to a one-dimensional array of ``dtype``.
+
+    Raise ValueError if the result has another rank or contains negative or
+    non-finite entries. A matching input ndarray may share the returned storage.
+    Use ``name`` to identify the input in error messages.
+    """
     result = np.asarray(values, dtype=dtype)
     if result.ndim != 1:
         raise ValueError(f"{name} must be one-dimensional")

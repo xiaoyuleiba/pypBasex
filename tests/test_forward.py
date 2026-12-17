@@ -12,6 +12,9 @@ from pypbasex.sampling import cartesian_sampling_grid
 
 
 def test_polar_fitted_input_is_sparse_operator_combination() -> None:
+    """Compare polar fitted input with the sum of sparse projection
+    blocks times their coefficient rows.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=2)
     projected = {
@@ -34,6 +37,7 @@ def test_polar_fitted_input_is_sparse_operator_combination() -> None:
 
 
 def test_cartesian_fitted_input_places_only_valid_rows() -> None:
+    """Check that only valid right-half Cartesian coordinates receive fitted values."""
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     grid = cartesian_sampling_grid(geometry)
     n_valid = int(np.count_nonzero(grid.valid))
@@ -53,6 +57,9 @@ def test_cartesian_fitted_input_places_only_valid_rows() -> None:
 
 
 def test_calc_projection_is_direct_full_detector_evaluation() -> None:
+    """Compare detector projection with direct evaluation at
+    every detector row and column.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     actual = build_calc_projection(
         geometry=geometry,
@@ -70,6 +77,7 @@ def test_calc_projection_is_direct_full_detector_evaluation() -> None:
 
 
 def test_calc_projection_parallel_matches_serial() -> None:
+    """Compare full detector arrays produced with one worker and two workers."""
     geometry = DetectorGeometry.create(
         (9, 9),
         origin=(4.0, 4.25),
@@ -92,6 +100,9 @@ def test_calc_projection_parallel_matches_serial() -> None:
 
 
 def test_calc_projection_parallel_progress_covers_all_order_pixel_pairs() -> None:
+    """Count completion events for every combination of
+    detector pixel and Legendre degree.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     increments: list[int] = []
     build_calc_projection(
@@ -111,23 +122,36 @@ def test_calc_projection_parallel_progress_covers_all_order_pixel_pairs() -> Non
 def test_calc_projection_parallel_config_and_memory_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check the parallel backend configuration and the
+    maximum coordinate block size.
+    """
     config_calls: list[dict[str, object]] = []
     parallel_calls: list[dict[str, object]] = []
     block_sizes: list[int] = []
 
     class RecordingConfig:
+        """Capture Joblib's parallel configuration without
+        changing the test process settings.
+        """
+
         def __init__(self, **keywords: object) -> None:
+            """Record the backend options supplied by the projection builder."""
             config_calls.append(keywords)
 
         def __enter__(self) -> "RecordingConfig":
+            """Return the configuration recorder at the start of
+            the parallel context.
+            """
             return self
 
         def __exit__(self, *args: object) -> bool:
+            """Propagate any exception raised inside the configuration context."""
             return False
 
     original_parallel = forward_module.Parallel
 
     def recording_parallel(*args: object, **keywords: object) -> object:
+        """Capture the Parallel constructor options and return a real dispatcher."""
         parallel_calls.append(dict(keywords))
         serial_keywords = dict(keywords)
         serial_keywords["n_jobs"] = 1
@@ -136,6 +160,9 @@ def test_calc_projection_parallel_config_and_memory_bound(
     original_block = forward_module.project_cartesian_block
 
     def recording_block(*args: object, **keywords: object) -> np.ndarray:
+        """Record the input coordinate count before evaluating
+        the real projection block.
+        """
         radii = np.asarray(args[0])
         centers = np.asarray(args[2])
         block_sizes.append(int(radii.size * centers.size))
@@ -165,6 +192,9 @@ def test_calc_projection_parallel_config_and_memory_bound(
 
 
 def test_polar_fitted_input_is_direct_projected_basis_combination() -> None:
+    """Compare the fitted polar array against independent
+    evaluations of its projected basis.
+    """
     geometry = DetectorGeometry.create((7, 7), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=4)
     centers = np.array([0.0, 2.0])
@@ -217,6 +247,9 @@ def test_polar_fitted_input_is_direct_projected_basis_combination() -> None:
 
 
 def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> None:
+    """Require Cartesian fitted samples to equal the corresponding
+    full-detector projection entries.
+    """
     geometry = DetectorGeometry.create(
         (7, 7),
         origin=(3.0, 2.75),
@@ -277,6 +310,9 @@ def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> Non
 
 
 def test_forward_outputs_preserve_float32() -> None:
+    """Check that the fitted-input and direct full-detector
+    builders keep float32 output.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=4, dtype=np.float32)
     projected = {
@@ -317,6 +353,9 @@ def test_forward_outputs_preserve_float32() -> None:
 
 
 def test_forward_progress_counts_completed_point_order_pairs() -> None:
+    """Verify that forward-model progress counts pixel and order
+    pairs across both output paths.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     grid = polar_sampling_grid(geometry, n_theta=4)
     native_rows = grid.theta.size * grid.radii.size
@@ -351,6 +390,7 @@ def test_forward_progress_counts_completed_point_order_pairs() -> None:
 
 
 def test_forward_odd_only_calculated_projection_antisymmetric() -> None:
+    """Check that an odd-order projection flips sign under detector row reversal."""
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     calc_projection = build_calc_projection(
         geometry=geometry,
@@ -383,6 +423,9 @@ def test_forward_bounded_memory_cartesian(
         order: int,
         **keywords: object,
     ) -> np.ndarray:
+        """Record the number of radii in each Cartesian block before
+        running the original kernel.
+        """
         arr = np.asarray(radii)
         recorded_sizes.append(arr.size * np.asarray(centers).size)
         return original_cartesian(radii, cosine, centers, order, **keywords)

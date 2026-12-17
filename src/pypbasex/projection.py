@@ -104,7 +104,13 @@ def _project_basis_point_kernel(
     cutoff: float,
     resolved_dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> float:
-    """Internal kernel with pre-validated scalar inputs."""
+    """Integrate a single Gaussian-Legendre term with validated scalar inputs.
+
+    At detector radius ``radius_prime`` in pixels and direction ``cosine_prime``
+    relative to +y, integrate along the positive line of sight at spacing ``step``
+    and double the trapezoidal integral. The Gaussian has FWHM ``width`` in pixels
+    and is centered at ``center``. Return zero at or beyond the cutoff radius.
+    """
     cutoff_radius = center + width * np.sqrt(cutoff / _GAUSSIAN_EXPONENT)
     if radius_prime >= cutoff_radius:
         return 0.0

@@ -19,6 +19,10 @@ _RECONSTRUCTION_BASIS_ELEMENTS = 1 << 20
 
 
 def _readonly(values: NDArray[np.generic]) -> NDArray[np.generic]:
+    """Return a read-only copy of an array with the same shape and dtype.
+
+    Use this for result fields that must stay independent of caller-owned arrays.
+    """
     result = np.array(values, copy=True)
     result.setflags(write=False)
     return result
@@ -27,7 +31,12 @@ def _readonly(values: NDArray[np.generic]) -> NDArray[np.generic]:
 def _canonical_orders(
     legendre_orders: Sequence[int] | NDArray[np.integer],
 ) -> NDArray[np.int64]:
-    """Require canonical order without reindexing the associated coefficients."""
+    """Validate Legendre order labels without reindexing coefficient rows.
+
+    Return a nonempty one-dimensional int64 array in strictly increasing order.
+    Raise TypeError for nonintegral dtypes and ValueError for invalid shape,
+    negative values, duplicate degrees or out-of-order labels.
+    """
     raw = np.asarray(legendre_orders)
     if raw.ndim != 1 or raw.size == 0:
         raise ValueError("legendre_orders must be a nonempty one-dimensional array")

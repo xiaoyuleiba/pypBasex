@@ -23,7 +23,10 @@ ANGLES = (0, 60, 120, 165)
 
 
 def analytic_harmonics(r):
-    """Control model: two radial shells and independent odd/even harmonics."""
+    """Return the four reference profiles H0, H1, H2 and H3 at radius ``r``.
+
+    Use radii in pixels and two shells with fixed, independent Legendre amplitudes.
+    """
     inner = np.exp(-(((r - SHELLS[0]) / 7.5) ** 2))
     outer = 0.62 * np.exp(-(((r - SHELLS[1]) / 10.0) ** 2))
     return (
@@ -35,13 +38,21 @@ def analytic_harmonics(r):
 
 
 def coordinates():
-    """Return the horizontal x and upward y detector coordinates in pixels."""
+    """Return detector coordinate arrays (x, y) in pixels with shape SHAPE.
+
+    For pixel (row, column), set ``x = column - ORIGIN[1]`` and
+    ``y = ORIGIN[0] - row``.
+    """
     row, col = np.indices(SHAPE, dtype=float)
     return col - ORIGIN[1], ORIGIN[0] - row
 
 
 def density(x, y, w, helicity):
-    """Independent analytic 3D density; w is along the line of sight."""
+    """Evaluate the analytic three-dimensional density at broadcast coordinates.
+
+    Use detector x and y and line-of-sight w in pixels. Evaluate the Legendre
+    terms about +y, and scale the odd orders by the helicity parameter.
+    """
     r = np.sqrt(x**2 + y**2 + w**2)
     u = np.divide(y, r, out=np.zeros_like(r), where=r > 0)
     h0, h1, h2, h3 = analytic_harmonics(r)
@@ -51,7 +62,11 @@ def density(x, y, w, helicity):
 
 
 def detector_image(helicity):
-    """Project with independent Gauss–Legendre quadrature, not model.project."""
+    """Return the reference detector array for a single helicity.
+
+    Integrate the analytic density over line-of-sight coordinates from -180
+    to +180 pixels using 192-point Gauss-Legendre quadrature.
+    """
     x, y = coordinates()
     nodes, weights = leggauss(192)
     extent = 180
@@ -63,7 +78,12 @@ def detector_image(helicity):
 
 # begin-analysis
 def analyze():
-    """Prepare once, factorize even and odd-enabled models, invert three images."""
+    """Prepare a shared polar basis and invert ordinary and paired-helicity data.
+
+    Return the basis, the three analytic detector images and their inversion
+    results in order (ordinary, positive, negative). The ordinary model uses
+    only degrees 0 and 2, and the helicity model uses degrees 0 through 3.
+    """
     ordinary = detector_image(0)
     plus, minus = detector_image(+1), detector_image(-1)
     basis = PBasexBasis(
@@ -86,7 +106,12 @@ def analyze():
 
 
 def paired_beta(a, b, ell):
-    """Combine odd harmonics before normalization; mark weak rows as NaN."""
+    """Return the normalized odd harmonic for degree 1 or 3 at each radius.
+
+    Divide half the positive-minus-negative harmonic difference by the mean
+    degree-zero harmonic. Set entries with a mean H0 at or below five
+    percent of its maximum to NaN.
+    """
     if ell not in (1, 3):
         raise ValueError("ell must be 1 or 3 in this example")
     h0 = (a.harmonics[0] + b.harmonics[0]) / 2
@@ -98,7 +123,12 @@ def paired_beta(a, b, ell):
 
 
 def check(ordinary, plus, minus, vmi, a, b):
-    """Check independent forward data, recovery, mirror sign and radial scale."""
+    """Verify the synthetic images and their inversions against reference values.
+
+    Assert the detector row-reversal relation for opposite helicities,
+    ordinary spectral recovery within 7 percent relative L2, and the expected
+    normalized odd harmonics at each shell radius within 0.015.
+    """
     np.testing.assert_allclose(ordinary, (plus + minus) / 2, atol=1e-11)
     np.testing.assert_allclose(plus, minus[::-1, :], atol=1e-11)
     assert min(plus.min(), minus.min()) >= 0
@@ -114,7 +144,11 @@ def check(ordinary, plus, minus, vmi, a, b):
 
 
 def panel(ax, image, tag, extent=None, signed=False, limit=None):
-    """Draw an image and label its panel without altering the axis convention."""
+    """Draw a row-major image with the specified panel title and data extent.
+
+    Use the upper origin. For signed data use limits ±``limit`` or the largest
+    absolute sample. If an unsigned limit is supplied, scale from zero to it.
+    """
     kwargs = dict(cmap="RdBu_r" if signed else "viridis")
     if signed:
         limit = np.max(np.abs(image)) if limit is None else limit
@@ -126,7 +160,11 @@ def panel(ax, image, tag, extent=None, signed=False, limit=None):
 
 
 def render(output, basis, ordinary, plus, minus, vmi, a, b):
-    """Save the six-panel ordinary VMI and PECD figures."""
+    """Write the six-panel VMI and PECD SVG figures to ``output``.
+
+    Use the prepared basis to sample the analytic detector arrays and use the
+    three results for fitted input, slices and radial curves.
+    """
     grid = polar_sampling_grid(basis.geometry, n_theta=N_THETA)
     sampled = sample_polar_image(ordinary, grid)
     difference = sample_polar_image((plus - minus) / 2, grid)
@@ -136,9 +174,15 @@ def render(output, basis, ordinary, plus, minus, vmi, a, b):
     r = vmi.radii
 
     def label_image(ax, x="x (px)", y="y (px)"):
+        """Set the image axis labels, defaulting to detector x and y in pixels."""
         ax.set(xlabel=x, ylabel=y)
 
     def rays(ax, curve, *, fit=None, ylabel="I (a.u.)"):
+        """Plot radial rows of the angle-by-radius array at the fixed ray angles.
+
+        Select each row by rounding degrees times N_THETA divided by 180.
+        If a fit array is given, overlay the matching fitted radial curves.
+        """
         for color, degrees in zip(cols, ANGLES):
             idx = round(degrees * N_THETA / 180)
             ax.plot(r, curve[idx], color=color, label=f"{degrees}°")
@@ -148,6 +192,11 @@ def render(output, basis, ordinary, plus, minus, vmi, a, b):
         ax.legend(fontsize=8, ncols=2)
 
     def polar_panel(ax, array, tag, *, signed=False):
+        """Draw an angle-by-radius array on the example's polar coordinate extent.
+
+        Label radii in pixels and angles in degrees. Mark the selected angular
+        rows with horizontal guides.
+        """
         panel(ax, array, tag, polar, signed)
         ax.set(aspect="auto", xlabel="ρ (px)", ylabel="θ (deg)")
         for color, deg in zip(cols, ANGLES):
@@ -201,7 +250,11 @@ def render(output, basis, ordinary, plus, minus, vmi, a, b):
 
 
 def main():
-    """Run the examples and write figures to the selected path."""
+    """Run the VMI and PECD example from the command line.
+
+    Check reference agreement, print numeric comparisons at the shell radii
+    and write both SVG figures below the chosen output directory.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("docs/manual/figures"))
     args = parser.parse_args()

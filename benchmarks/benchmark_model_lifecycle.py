@@ -60,6 +60,11 @@ SMOKE = {
 
 
 def _timed(fn: Any, warmup: int = 0, repeats: int = 5) -> dict[str, object]:
+    """Run a zero-argument callable and summarize its measured wall time.
+
+    Discard ``warmup`` calls before taking ``repeats`` measurements. Return raw,
+    median, minimum and maximum durations in seconds and the sample count.
+    """
     for _ in range(warmup):
         fn()
     raw: list[float] = []
@@ -77,6 +82,10 @@ def _timed(fn: Any, warmup: int = 0, repeats: int = 5) -> dict[str, object]:
 
 
 def _rss_mb() -> float:
+    """Return the current process's peak resident set size in MiB.
+
+    Normalize the OS units reported by getrusage, bytes on macOS and KiB on Linux.
+    """
     import resource
 
     raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -118,6 +127,11 @@ def _measure_load_rss_subprocess(load_target: str) -> float:
 
 
 def _blas_info() -> dict[str, str]:
+    """Collect scalar build and BLAS/LAPACK settings from SciPy and NumPy.
+
+    Return string-valued entries for available settings. Omit sources whose
+    configuration cannot be read.
+    """
     info: dict[str, str] = {}
     try:
         import scipy
@@ -146,6 +160,10 @@ def _blas_info() -> dict[str, str]:
 
 
 def _dir_size(path: str) -> int:
+    """Sum the byte sizes of files under a benchmark artifact directory.
+
+    Traverse subdirectories and return the sum of file lengths.
+    """
     total = 0
     for root, _, files in os.walk(path):
         for f in files:
@@ -154,7 +172,12 @@ def _dir_size(path: str) -> int:
 
 
 def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, object]:
-    """Run one benchmark case and return structured results."""
+    """Benchmark the lifecycle for one detector and basis configuration.
+
+    Use ``tmp_dir`` for scratch artifacts and ``repeats`` for per-operation timing.
+    Return the sampling mode, timings, memory and storage metrics, and checks
+    comparing in-memory results to both persisted model formats.
+    """
     sampling = str(cfg.get("sampling", "polar"))
     results: dict[str, object] = {"sampling": sampling}
 
@@ -181,6 +204,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
     counter = [0]  # mutable counter for unique names
 
     def _unique_target(prefix: str) -> str:
+        """Allocate an unused scratch path named from the
+        supplied prefix and counter.
+        """
         counter[0] += 1
         return os.path.join(
             session_root, f"{prefix}_{counter[0]}_{uuid.uuid4().hex[:8]}"
@@ -191,6 +217,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         basis: pypbasex.PBasexBasis | None = None
 
         def _do_prepare() -> None:
+            """Construct and prepare the basis retained for the
+            memory and sparsity measurements.
+            """
             nonlocal basis
             basis = pypbasex.PBasexBasis(**cfg)  # type: ignore[arg-type]
             basis.prepare()
@@ -205,6 +234,7 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         }
 
         def _prepare_timed() -> None:
+            """Construct and prepare a fresh basis for each duration sample."""
             b = pypbasex.PBasexBasis(**cfg)  # type: ignore[arg-type]
             b.prepare()
 
@@ -238,6 +268,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         # --- 2. Basis save ---
         def _do_basis_save() -> None:
+            """Save the prepared basis to a fresh scratch path for
+            this timing sample.
+            """
             bp = _unique_target("basis")
             basis.save(bp)
 
@@ -253,6 +286,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         # 3a. Metadata-only load
         def _meta_load() -> None:
+            """Load basis metadata from the benchmark artifact
+            without requesting a CSR order.
+            """
             pypbasex.PBasexBasis.load(bp_load)
 
         results["basis_load_meta"] = _timed(_meta_load, warmup=1, repeats=repeats)
@@ -261,6 +297,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         first_order = int(basis.legendre_orders[0])
 
         def _first_order_load() -> None:
+            """Load the basis and request its lowest order once,
+            including physical CSR loading.
+            """
             loaded = pypbasex.PBasexBasis.load(bp_load)
             loaded._load_order(first_order)
 
@@ -270,6 +309,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         # 3c. Repeated same-instance reuse
         def _order_reuse() -> None:
+            """Load a fresh basis and request the same order twice
+            to include cache reuse.
+            """
             loaded2 = pypbasex.PBasexBasis.load(bp_load)
             loaded2._load_order(first_order)
             loaded2._load_order(first_order)  # cached
@@ -298,6 +340,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         for name, orders, centers, fit in factorization_cases:
 
             def _do_fact(o=orders, c=centers, f=fit) -> None:
+                """Factorize with this case's captured orders, center
+                interval and fit radius.
+                """
                 basis.factorize(
                     legendre_orders=o,  # type: ignore[arg-type]
                     radial_center_range=c,  # type: ignore[arg-type]
@@ -341,6 +386,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         for comp in ("compressed", "uncompressed"):
 
             def _do_model_save(c=comp) -> None:
+                """Save the model with this case's compression to an
+                unused scratch path.
+                """
                 target = _unique_target(f"model_{c}")
                 model.save(target, compression=c)
 
@@ -357,6 +405,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
             model.save(load_target, compression=comp)
 
             def _do_model_load(p=load_target) -> None:
+                """Load the saved model at the path captured for this
+                compression case.
+                """
                 pypbasex.PBasex.load(p)
 
             results[f"model_load_{comp}"] = _timed(
@@ -373,6 +424,7 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         image = np.ones(cfg["image_shape"], dtype=cfg["dtype"])  # type: ignore[arg-type]
 
         def _do_transform() -> None:
+            """Apply the fitted model to the fixed unit-valued detector image."""
             model.transform(image)
 
         results["transform"] = _timed(_do_transform, warmup=1, repeats=repeats)
@@ -381,6 +433,7 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         transform_result = model.transform(image, progress=False)
 
         def _do_project() -> None:
+            """Reproject the fixed inversion result with progress reporting disabled."""
             model.project(transform_result, progress=False)
 
         results["project"] = _timed(_do_project, warmup=1, repeats=repeats)
@@ -479,6 +532,11 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
 
 def _print_case(result: dict[str, object]) -> None:
+    """Print selected metrics from a completed benchmark result.
+
+    Include sampling mode, preparation time and peak RSS, sparsity, coefficient
+    equivalence and the artifact size ratio when those fields are present.
+    """
     sampling = result.get("sampling", "?")
     print(f"\n--- {sampling} ---")
     prep = result.get("prepare", {})
@@ -500,6 +558,11 @@ def _print_case(result: dict[str, object]) -> None:
 
 
 def main() -> None:
+    """Run lifecycle benchmarks through the command-line interface.
+
+    Select the smoke or canonical case and the sampling backends. Isolate each
+    backend run in a child process and optionally write aggregate metrics to JSON.
+    """
     parser = argparse.ArgumentParser(description="pypBasex lifecycle benchmark")
     parser.add_argument(
         "--run-large", action="store_true", help="Run canonical multi-GiB benchmark"

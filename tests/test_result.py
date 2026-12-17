@@ -12,10 +12,16 @@ def _fitted_input(
     geometry: DetectorGeometry,
     dtype: object = np.float64,
 ) -> np.ndarray:
+    """Create unit-valued polar fitted input with two angle rows and
+    every integer radius through rmax.
+    """
     return np.ones((2, geometry.rmax + 1), dtype=dtype)
 
 
 def test_result_keeps_fitted_input_without_calc_projection() -> None:
+    """Check that the result retains the solver-grid fit and leaves
+    detector projection to the model.
+    """
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -32,6 +38,9 @@ def test_result_keeps_fitted_input_without_calc_projection() -> None:
 
 
 def test_result_builds_harmonics_intensity_and_beta() -> None:
+    """Compare recovered harmonics, radial intensity and anisotropy
+    with known basis coefficients.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     coefficients = np.array([[2.0], [1.0]])
 
@@ -60,6 +69,7 @@ def test_result_builds_harmonics_intensity_and_beta() -> None:
 
 
 def test_zero_order_denominator_produces_zero_beta() -> None:
+    """Check that beta entries are zero where the degree-zero harmonic vanishes."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -76,6 +86,9 @@ def test_zero_order_denominator_produces_zero_beta() -> None:
 
 
 def test_pure_odd_result_has_no_intensity_or_beta() -> None:
+    """Check that odd-only coefficients still make harmonics but
+    provide no intensity or beta.
+    """
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -93,6 +106,7 @@ def test_pure_odd_result_has_no_intensity_or_beta() -> None:
 
 
 def test_zero_order_only_result_has_empty_beta_rows() -> None:
+    """Check that a degree-zero result has an empty (0, n_radii) anisotropy array."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -111,6 +125,9 @@ def test_zero_order_only_result_has_empty_beta_rows() -> None:
 
 
 def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
+    """Check that odd Legendre reconstruction changes sign
+    under detector row reversal.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     result = build_result(
         geometry=geometry,
@@ -138,6 +155,9 @@ def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
 def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check that Cartesian reconstruction limits the number of radii
+    sent to the Gaussian evaluator.
+    """
     original = result_module.gaussian_radial_basis
     radial_sizes: list[int] = []
 
@@ -146,6 +166,9 @@ def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
         centers: object,
         **keywords: object,
     ) -> np.ndarray:
+        """Record the incoming radius count and then call the
+        original Gaussian evaluator.
+        """
         radial_sizes.append(np.asarray(radii).size)
         return original(radii, centers, **keywords)
 
@@ -180,6 +203,9 @@ def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
 
 
 def test_result_arrays_are_owned_and_read_only() -> None:
+    """Verify that the result arrays own their storage and reject
+    changes through array indexing.
+    """
     centers = np.array([0.0])
     coefficients = np.array([[1.0]])
 
@@ -217,6 +243,7 @@ def test_result_arrays_are_owned_and_read_only() -> None:
 
 
 def test_result_preserves_float32() -> None:
+    """Check that the result retains single precision in its numerical output arrays."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -245,6 +272,7 @@ def test_result_preserves_float32() -> None:
 
 
 def test_result_requires_at_least_one_radial_center() -> None:
+    """Reject an empty radial basis before attempting reconstruction."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     with pytest.raises(ValueError, match="nonempty"):
         build_result(
@@ -259,6 +287,9 @@ def test_result_requires_at_least_one_radial_center() -> None:
 
 
 def test_result_uses_new_fitted_and_slice_field_names() -> None:
+    """Check that the result exposes the fitted-input and sliced
+    field names used by the public API.
+    """
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -277,6 +308,9 @@ def test_result_uses_new_fitted_and_slice_field_names() -> None:
 
 
 def test_slice_progress_counts_only_pixels_inside_rmax() -> None:
+    """Check that reconstruction progress counts only detector
+    pixels inside the radius mask.
+    """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
     increments: list[int] = []
     build_result(
@@ -293,6 +327,9 @@ def test_slice_progress_counts_only_pixels_inside_rmax() -> None:
 
 
 def test_result_protects_fitted_arrays_from_mutation() -> None:
+    """Verify that later modifications to caller-owned fitted
+    arrays leave the result unchanged.
+    """
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     fi = np.ones((2, 2), dtype=np.float64)
     result = build_result(
@@ -309,6 +346,9 @@ def test_result_protects_fitted_arrays_from_mutation() -> None:
 
 
 def test_result_can_skip_slice() -> None:
+    """Check that opting out of reconstruction still returns an
+    inversion result with no slice.
+    """
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -348,6 +388,9 @@ def test_invalid_result_input_is_rejected(
     error: type[Exception],
     message: str,
 ) -> None:
+    """Reject invalid coefficient, order or radial-center data
+    passed to the result builder.
+    """
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     arguments: dict[str, object] = {
         "geometry": geometry,
@@ -377,6 +420,7 @@ def test_invalid_fitted_arrays_rejected(
     error: type[Exception],
     message: str,
 ) -> None:
+    """Reject fitted-input arrays with invalid shape, type or non-finite values."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     arguments: dict[str, object] = {
         "geometry": geometry,

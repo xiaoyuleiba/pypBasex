@@ -14,6 +14,11 @@ from pypbasex._validation import floating_dtype as _floating_dtype
 
 
 def _pair(value: Sequence[object], *, name: str) -> tuple[object, object]:
+    """Return the two elements of a coordinate or shape sequence.
+
+    The caller validates element types. Raise ValueError with ``name`` for strings,
+    bytes and sequences whose length differs from two.
+    """
     if isinstance(value, (str, bytes)) or len(value) != 2:
         raise ValueError(f"{name} must contain exactly two values")
     return value[0], value[1]

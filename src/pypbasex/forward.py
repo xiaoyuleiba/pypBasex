@@ -98,7 +98,12 @@ def _project_coordinate_block(
     projection_cutoff: Real,
     dtype: object,
 ) -> tuple[int, int, NDArray[np.floating]]:
-    """Evaluate one canonical coordinate block for process parallelism."""
+    """Evaluate a contiguous slice of flattened detector coordinates.
+
+    At each point in ``[start, stop)``, combine projected radial columns with
+    the corresponding coefficient row for every Legendre order. Return the
+    slice bounds and one projected value per point in the working dtype.
+    """
     resolved_dtype = _floating_dtype(dtype)
     values = np.zeros(stop - start, dtype=resolved_dtype)
     for order_index, order in enumerate(orders):

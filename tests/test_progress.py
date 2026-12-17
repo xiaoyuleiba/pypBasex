@@ -16,32 +16,44 @@ from pypbasex._progress import (
 
 @pytest.mark.parametrize("value", ["auto", True, False])
 def test_validate_progress_accepts_supported_values(value: object) -> None:
+    """Accept the automatic setting and both Boolean values without coercion."""
     assert _validate_progress(value) == value
 
 
 @pytest.mark.parametrize("value", ["always", "never", "AUTO"])
 def test_validate_progress_rejects_other_strings(value: str) -> None:
+    """Reject string settings other than the automatic literal with ValueError."""
     with pytest.raises(ValueError, match="progress"):
         _validate_progress(value)
 
 
 @pytest.mark.parametrize("value", [None, 1, 0, object()])
 def test_validate_progress_rejects_other_types(value: object) -> None:
+    """Reject non-string, non-Boolean settings with TypeError."""
     with pytest.raises(TypeError, match="progress"):
         _validate_progress(value)
 
 
 class _Stream:
+    """Provide a stream stub with configurable terminal
+    detection for automatic progress.
+    """
+
     def __init__(self, interactive: bool) -> None:
+        """Store the terminal flag used by the stream's isatty method."""
         self.interactive = interactive
 
     def isatty(self) -> bool:
+        """Report whether this test stream should be treated as a terminal."""
         return self.interactive
 
 
 def test_auto_progress_uses_terminal_interactivity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check that automatic progress follows the supplied stream's
+    isatty result outside Jupyter.
+    """
     monkeypatch.delattr(builtins, "get_ipython", raising=False)
     assert _progress_enabled("auto", stream=_Stream(True))
     assert not _progress_enabled("auto", stream=_Stream(False))
@@ -50,6 +62,9 @@ def test_auto_progress_uses_terminal_interactivity(
 def test_auto_progress_detects_jupyter_kernel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Enable automatic progress for a simulated
+    ZMQInteractiveShell on a nonterminal stream.
+    """
     shell_type = type("ZMQInteractiveShell", (), {})
     monkeypatch.setattr(
         builtins,
@@ -61,6 +76,7 @@ def test_auto_progress_detects_jupyter_kernel(
 
 
 def test_boolean_progress_overrides_interactivity() -> None:
+    """Check that explicit True and False override automatic terminal detection."""
     assert _progress_enabled(True, stream=_Stream(False))
     assert not _progress_enabled(False, stream=_Stream(True))
 
@@ -68,6 +84,7 @@ def test_boolean_progress_overrides_interactivity() -> None:
 def test_enabled_reporter_does_not_import_tqdm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Exercise the enabled reporter with all tqdm imports blocked."""
     original_import = builtins.__import__
 
     def guarded_import(
@@ -77,6 +94,9 @@ def test_enabled_reporter_does_not_import_tqdm(
         fromlist: tuple[str, ...] = (),
         level: int = 0,
     ) -> object:
+        """Fail on imports from tqdm and delegate all other
+        imports to the real importer.
+        """
         if name == "tqdm" or name.startswith("tqdm."):
             raise AssertionError("progress reporting imported tqdm")
         return original_import(name, globals, locals, fromlist, level)
@@ -89,16 +109,23 @@ def test_enabled_reporter_does_not_import_tqdm(
 
 
 class _TextStream(io.StringIO):
+    """Capture progress text in memory and count flush requests."""
+
     def __init__(self) -> None:
+        """Create an empty text buffer and initialize the flush counter."""
         super().__init__()
         self.flush_count = 0
 
     def flush(self) -> None:
+        """Count this flush and flush the underlying in-memory stream."""
         self.flush_count += 1
         super().flush()
 
 
 def test_text_renderer_replaces_line_and_flushes() -> None:
+    """Check carriage-return replacement, space padding and
+    flushing for successive render calls.
+    """
     stream = _TextStream()
     renderer = _TextRenderer(stream=stream)
 
@@ -110,6 +137,9 @@ def test_text_renderer_replaces_line_and_flushes() -> None:
 
 
 def test_text_renderer_closes_with_exactly_one_newline() -> None:
+    """Verify that repeated closure appends exactly one
+    trailing newline after rendering.
+    """
     stream = _TextStream()
     renderer = _TextRenderer(stream=stream)
     renderer.render("status")
@@ -122,6 +152,7 @@ def test_text_renderer_closes_with_exactly_one_newline() -> None:
 
 
 def test_empty_text_renderer_closes_without_output() -> None:
+    """Verify that closure before rendering leaves the underlying stream empty."""
     stream = _TextStream()
     renderer = _TextRenderer(stream=stream)
 
@@ -132,26 +163,38 @@ def test_empty_text_renderer_closes_without_output() -> None:
 
 
 class _Clock:
+    """Provide a callable clock whose reading is controlled by the test."""
+
     def __init__(self) -> None:
+        """Initialize the fake monotonic clock to zero seconds."""
         self.now = 0.0
 
     def __call__(self) -> float:
+        """Return the current controlled time in seconds."""
         return self.now
 
 
 class _Renderer:
+    """Capture rendered strings and closure state for progress assertions."""
+
     def __init__(self) -> None:
+        """Create an empty list of rendered lines and mark the renderer open."""
         self.lines: list[str] = []
         self.closed = False
 
     def render(self, text: str) -> None:
+        """Append the supplied status text to the ordered history."""
         self.lines.append(text)
 
     def close(self) -> None:
+        """Record that the progress context closed its output."""
         self.closed = True
 
 
 def test_prepare_reporter_formats_counts_percentage_and_average_eta() -> None:
+    """Compare completed-column counts, percent, elapsed time and
+    average-rate ETA with expected text.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -177,6 +220,9 @@ def test_prepare_reporter_formats_counts_percentage_and_average_eta() -> None:
 
 
 def test_prepare_reporter_uses_unknown_eta_before_completion() -> None:
+    """Check that a fresh determinate status reports an unknown
+    remaining time before any completed work.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -195,6 +241,9 @@ def test_prepare_reporter_uses_unknown_eta_before_completion() -> None:
 
 
 def test_prepare_reporter_rounds_percentage_to_an_integer() -> None:
+    """Verify that a fractional completion ratio renders as a
+    rounded integer percentage.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -213,6 +262,9 @@ def test_prepare_reporter_rounds_percentage_to_an_integer() -> None:
 
 
 def test_factorize_reporter_formats_running_and_completed_text() -> None:
+    """Check that an indeterminate factorization reports elapsed
+    time during work and at success.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -234,6 +286,9 @@ def test_factorize_reporter_formats_running_and_completed_text() -> None:
 
 
 def test_reporter_closes_without_completion_text_on_failure() -> None:
+    """Raise inside the reporter context and check that it
+    closes without a success message.
+    """
     renderer = _Renderer()
     with pytest.raises(RuntimeError, match="failure"):
         with _ProgressReporter(
@@ -248,6 +303,7 @@ def test_reporter_closes_without_completion_text_on_failure() -> None:
 
 
 def test_reporter_closes_on_keyboard_interrupt() -> None:
+    """Check that KeyboardInterrupt propagates after the reporter closes."""
     renderer = _Renderer()
     with pytest.raises(KeyboardInterrupt):
         with _ProgressReporter(
@@ -261,11 +317,21 @@ def test_reporter_closes_on_keyboard_interrupt() -> None:
 
 
 def test_rendering_failure_does_not_escape_reporter() -> None:
+    """Verify that failures from both render and close leave the
+    numerical operation unaffected.
+    """
+
     class _FailingRenderer:
+        """Provide a renderer that raises at either lifecycle
+        callback to exercise recovery.
+        """
+
         def render(self, text: str) -> None:
+            """Inject an output failure on every render attempt."""
             raise RuntimeError("render failed")
 
         def close(self) -> None:
+            """Inject an output failure during cleanup."""
             raise RuntimeError("close failed")
 
     with _ProgressReporter(
@@ -278,11 +344,19 @@ def test_rendering_failure_does_not_escape_reporter() -> None:
 
 
 def test_reporter_monitor_waits_one_second() -> None:
+    """Check that the background monitor passes the default
+    one-second interval to the wait event.
+    """
+
     class _StopAfterOneWait:
+        """Record the monitor's timeout and simulate a stop on its first wait."""
+
         def __init__(self) -> None:
+            """Create the list that records all requested wait intervals."""
             self.intervals: list[float] = []
 
         def wait(self, timeout: float) -> bool:
+            """Record the timeout and return True so the monitor exits immediately."""
             self.intervals.append(timeout)
             return True
 
@@ -300,6 +374,9 @@ def test_reporter_monitor_waits_one_second() -> None:
 
 
 def test_prepare_eta_counts_down_between_completion_events() -> None:
+    """Advance the fake clock between progress events and verify
+    that the remaining time decreases.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -322,6 +399,9 @@ def test_prepare_eta_counts_down_between_completion_events() -> None:
 
 
 def test_prepare_eta_recalibrates_only_on_completion_event() -> None:
+    """Verify that periodic refreshes preserve the estimated
+    finish time until work advances.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -344,6 +424,9 @@ def test_prepare_eta_recalibrates_only_on_completion_event() -> None:
 
 
 def test_transform_reporter_formats_determinate_progress() -> None:
+    """Compare determinate transform progress text with expected
+    count and completion fields.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(
@@ -364,6 +447,9 @@ def test_transform_reporter_formats_determinate_progress() -> None:
 
 
 def test_prepare_eta_clamps_expired_estimate_to_zero() -> None:
+    """Advance beyond a projected finish time and verify that
+    displayed remaining time is zero.
+    """
     clock = _Clock()
     renderer = _Renderer()
     reporter = _ProgressReporter(

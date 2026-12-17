@@ -85,6 +85,7 @@ def test_verify_digests_does_not_walk_artifact_directory(tmp_path, monkeypatch) 
     (tmp_path / ".DS_Store").write_bytes(b"unrelated")
 
     def fail_walk(*args, **kwargs):  # type: ignore[no-untyped-def]
+        """Fail if manifest verification tries to walk the artifact directory."""
         raise AssertionError("artifact directory must not be walked")
 
     monkeypatch.setattr("pypbasex._artifact_io.os.walk", fail_walk)

@@ -22,6 +22,9 @@ def test_default_geometry_uses_geometric_center_and_inscribed_radius(
     expected_origin: tuple[float, float],
     expected_rmax: int,
 ) -> None:
+    """Check that the default origin lies at the midpoint and
+    rmax stays inside the detector.
+    """
     geometry = DetectorGeometry.create(image_shape)
 
     assert geometry.image_shape == image_shape
@@ -30,6 +33,9 @@ def test_default_geometry_uses_geometric_center_and_inscribed_radius(
 
 
 def test_explicit_subpixel_origin_controls_default_rmax() -> None:
+    """Check that a fractional origin reduces the usable radius
+    to the inscribed integer bound.
+    """
     geometry = DetectorGeometry.create((8, 8), origin=(2.25, 4.5))
 
     assert geometry.origin == (2.25, 4.5)
@@ -37,6 +43,7 @@ def test_explicit_subpixel_origin_controls_default_rmax() -> None:
 
 
 def test_detector_coordinates_use_column_right_and_row_up() -> None:
+    """Check detector coordinates against x = column - cx and y = cy - row."""
     rows = np.array([1.0, 2.0, 3.0])
     columns = np.array([1.0, 2.0, 3.0])
 
@@ -47,6 +54,9 @@ def test_detector_coordinates_use_column_right_and_row_up() -> None:
 
 
 def test_polar_sampling_grid_has_angular_first_layout() -> None:
+    """Check the polar grid's angle-first axis order and
+    reflected column coordinates.
+    """
     geometry = DetectorGeometry.create((5, 5))
 
     grid = polar_sampling_grid(geometry, n_theta=4, dtype=np.float64)
@@ -68,6 +78,7 @@ def test_polar_sampling_grid_has_angular_first_layout() -> None:
 
 
 def test_polar_sampling_grid_preserves_selected_dtype() -> None:
+    """Check that every polar coordinate array uses the requested floating dtype."""
     geometry = DetectorGeometry.create((5, 5))
 
     grid = polar_sampling_grid(geometry, n_theta=3, dtype=np.float32)
@@ -97,12 +108,16 @@ def test_invalid_geometry_is_rejected(
     rmax: object,
     message: str,
 ) -> None:
+    """Reject detector shapes, origins and radius values
+    outside the geometry contract.
+    """
     with pytest.raises((TypeError, ValueError), match=message):
         DetectorGeometry.create(image_shape, origin=origin, rmax=rmax)
 
 
 @pytest.mark.parametrize("n_theta", [True, 0, -1, 2.5])
 def test_invalid_polar_grid_count_is_rejected(n_theta: object) -> None:
+    """Reject angular sample counts outside the positive-integer contract."""
     geometry = DetectorGeometry.create((5, 5))
 
     with pytest.raises((TypeError, ValueError), match="n_theta"):
@@ -111,6 +126,7 @@ def test_invalid_polar_grid_count_is_rejected(n_theta: object) -> None:
 
 @pytest.mark.parametrize("dtype", [int, np.float16, np.int64])
 def test_invalid_computation_dtype_is_rejected(dtype: object) -> None:
+    """Reject a dtype outside the supported float32 and float64 precisions."""
     geometry = DetectorGeometry.create((5, 5))
 
     with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):

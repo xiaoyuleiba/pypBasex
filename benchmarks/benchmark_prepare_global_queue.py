@@ -51,6 +51,11 @@ EVALUATION = {
 
 
 def _positive_int(value: str) -> int:
+    """Parse a positive repeat count for the benchmark's argument parser.
+
+    Return the integer value. Raise argparse.ArgumentTypeError for zero or a
+    negative count.
+    """
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("repeats must be positive")
@@ -96,10 +101,21 @@ def _run_one_prepare(
         projection_cutoff: float,
         dtype: object,
     ) -> int:
+        """Time a projected-column task and return its completed column count.
+
+        Forward the supplied basis and slice inputs to the real worker. Record
+        start and finish times and the task identity in the benchmark trace.
+        A failed task records -1 completed columns before propagating the error.
+        """
         started_seconds = time.perf_counter()
         pid = os.getpid()
 
         def write_trace(completed_columns: int) -> None:
+            """Write this task's timing and completed column count as a JSON file.
+
+            Use the process ID, order, half-open column range and a nanosecond timestamp
+            to construct the filename under the trace directory.
+            """
             stopped_seconds = time.perf_counter()
             record = {
                 "pid": pid,
@@ -244,6 +260,10 @@ def _compute_worker_finish_spread(traces: list[dict[str, Any]]) -> float | None:
 
 
 def _system_info() -> dict[str, Any]:
+    """Return platform, machine, dependency versions and logical CPU count.
+
+    Record Joblib as unavailable if it cannot be imported.
+    """
     import numpy as np
     import scipy
 
@@ -266,6 +286,11 @@ def _system_info() -> dict[str, Any]:
 
 
 def main() -> None:
+    """Run the prepare scheduling benchmark and write the requested JSON report.
+
+    Select the smoke or evaluation configuration. Execute repeated subprocess
+    runs for each requested worker count and collect their task traces and timings.
+    """
     from joblib import effective_n_jobs
 
     parser = argparse.ArgumentParser(description="prepare() scheduling benchmark")

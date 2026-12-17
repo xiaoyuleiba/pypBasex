@@ -23,6 +23,9 @@ def adaptive_reference(
     fwhm: float,
     projection_cutoff: float,
 ) -> float:
+    """Compute a scalar projection reference with adaptive quadrature and
+    symmetric line- of-sight integration.
+    """
     cutoff_radius = radial_center + fwhm * np.sqrt(
         projection_cutoff / _GAUSSIAN_EXPONENT
     )
@@ -31,6 +34,9 @@ def adaptive_reference(
     maximum_u = np.sqrt(cutoff_radius**2 - detector_radius**2)
 
     def integrand(line_of_sight: float) -> float:
+        """Evaluate the Gaussian-Legendre reference integrand at a
+        line-of-sight coordinate in pixels.
+        """
         radius = np.hypot(detector_radius, line_of_sight)
         cosine = 0.0 if radius == 0.0 else detector_radius * detector_cosine / radius
         gaussian = np.exp(-_GAUSSIAN_EXPONENT * ((radius - radial_center) / fwhm) ** 2)
@@ -107,6 +113,9 @@ def test_fixed_projection_matches_adaptive_quadrature(
     radial_center: float,
     legendre_order: int,
 ) -> None:
+    """Compare fixed-step projection with an independent
+    adaptive quadrature reference.
+    """
     arguments = {
         "detector_radius": detector_radius,
         "detector_cosine": detector_cosine,
@@ -123,6 +132,9 @@ def test_fixed_projection_matches_adaptive_quadrature(
 
 
 def test_projection_is_zero_beyond_the_gaussian_cutoff() -> None:
+    """Evaluate a point beyond the radial support and require
+    its projection to be zero.
+    """
     value = project_basis_point(
         detector_radius=20.0,
         detector_cosine=0.5,
@@ -152,6 +164,9 @@ def test_float32_projection_preserves_fixed_step_arithmetic() -> None:
 
 @pytest.mark.parametrize("order", [0, 1, 2, 3])
 def test_projection_obeys_top_bottom_legendre_parity(order: int) -> None:
+    """Check top-bottom sign changes for odd degrees and
+    reflection invariance for even degrees.
+    """
     positive = project_basis_point(
         detector_radius=1.5,
         detector_cosine=0.7,
@@ -171,6 +186,9 @@ def test_projection_obeys_top_bottom_legendre_parity(order: int) -> None:
 
 
 def test_polar_block_layout_is_angle_radius_center() -> None:
+    """Compare polar block indices against scalar projections in
+    (angle, radius, center) order.
+    """
     block = project_polar_block(
         radii=np.array([0.0, 1.0]),
         detector_cosine=np.array([1.0, 0.0, -1.0]),
@@ -185,6 +203,9 @@ def test_polar_block_layout_is_angle_radius_center() -> None:
 
 
 def test_cartesian_projection_block_pairs_each_point_with_all_centers() -> None:
+    """Compare each Cartesian point and radial center with the
+    corresponding scalar projection.
+    """
     radii = np.array([1.0, 2.0])
     cosine = np.array([0.5, -0.25])
     centers = np.array([0.0, 2.0, 4.0])
@@ -292,6 +313,9 @@ def test_invalid_cartesian_projection_vectors_are_rejected(
     centers: object,
     message: str,
 ) -> None:
+    """Reject inconsistent point-vector lengths, invalid cosine
+    ranges or invalid radial data.
+    """
     with pytest.raises(ValueError, match=message):
         project_cartesian_block(
             radii=radii,
@@ -320,6 +344,9 @@ def test_invalid_projection_parameter_is_rejected(
     value: object,
     error: type[Exception],
 ) -> None:
+    """Reject unsupported widths, quadrature steps, cutoffs or
+    other projection parameters.
+    """
     arguments: dict[str, object] = {
         "detector_radius": 1.0,
         "detector_cosine": 0.5,
@@ -410,6 +437,9 @@ def test_block_functions_never_call_single_point_kernel(
     original = pmod._project_basis_point_kernel
 
     def counting_kernel(**kwargs: object) -> float:
+        """Count calls to the scalar kernel while allowing it to
+        complete the reference calculation.
+        """
         nonlocal call_count
         call_count += 1
         return original(**kwargs)  # type: ignore[arg-type]
@@ -443,6 +473,9 @@ def test_multi_center_kernel_vectorizes_legendre_evaluation(
     original = pmod.eval_legendre
 
     def counting_eval_legendre(*args: object, **kwargs: object) -> object:
+        """Count Legendre evaluations and delegate to SciPy's
+        actual polynomial implementation.
+        """
         nonlocal call_count
         call_count += 1
         return original(*args, **kwargs)
