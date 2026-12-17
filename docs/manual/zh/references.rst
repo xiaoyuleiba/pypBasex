@@ -8,4 +8,5 @@
   3477-3484 (1997), 速度成像 (VMI),
   `doi:10.1063/1.1148310 <https://doi.org/10.1063/1.1148310>`_.
 - `pypBasex 软件归档 (所有版本) <https://doi.org/10.5281/zenodo.25195082>`_.
+- `pypBasex v1.0.2 软件归档 <https://doi.org/10.5281/zenodo.25324660>`_.
 - `pypBasex v1.0.1 软件归档 <https://doi.org/10.5281/zenodo.25299603>`_.
