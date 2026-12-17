@@ -26,12 +26,20 @@ ROW = 50 * 12 + 22
 
 
 def gaussian(r, center, width):
-    """Evaluate a radial Gaussian in the exp(-1) half-width convention."""
+    """Evaluate ``exp(-((r - center) / width)**2)`` with NumPy broadcasting.
+
+    Use radii, center and positive width in pixels. The amplitude falls to
+    ``exp(-1)`` one width away from the center.
+    """
     return np.exp(-(((r - center) / width) ** 2))
 
 
 def truth(r, helicity):
-    """Return input H0, H1, H2 and H3 in the last axis."""
+    """Evaluate the two-shell reference harmonics at radii ``r`` in pixels.
+
+    Return an array with H0 through H3 in its last axis. The helicity parameter
+    scales the odd orders and leaves the even orders invariant.
+    """
     a = gaussian(r, 45, 7.5)
     b = 0.8 * gaussian(r, 80, 10.0)
     return np.stack(
@@ -46,7 +54,11 @@ def truth(r, helicity):
 
 
 def geometry(x, y, w):
-    """Broadcast coordinates into radii and the cosine from upward +y."""
+    """Convert detector x, upward y and line-of-sight w to radius and cosine.
+
+    Broadcast the coordinates in pixels, returning ``sqrt(x**2 + y**2 + w**2)``
+    and ``y / r``. Define the direction cosine as zero at the origin.
+    """
     r = np.sqrt(x**2 + y**2 + w**2)
     return r, np.divide(y, r, out=np.zeros_like(r), where=r > 0)
 
@@ -68,6 +80,11 @@ def projected_pixels(x, y, n, profiles):
         h = radial(r)
 
         def moment(power):
+            """Integrate the profile times ``(y / r)**power`` along the line of sight.
+
+            Reuse the quadrature results for pixels of equal detector radius and
+            return samples in the detector array shape.
+            """
             return ((h * inv**power) @ w)[index] * y**power
 
         if ell == 0:
@@ -86,7 +103,12 @@ def projected_pixels(x, y, n, profiles):
 
 # begin-sample
 def sample(image, angles=THETA, radii=RHO):
-    """Average bilinear samples on both sides of the same vertical axis."""
+    """Fold bilinear detector samples across the axis at x = 0.
+
+    Angles are measured in radians from +y and radii in pixels. Use row
+    ``CENTER - rho*cos(theta)`` and columns ``CENTER ± rho*sin(theta)``,
+    returning an array indexed by (angle, radius).
+    """
     theta, rho = np.meshgrid(angles, radii, indexing="ij")
     x, y = rho * np.sin(theta), rho * np.cos(theta)
     right = map_coordinates(image, [CENTER - y, CENTER + x], order=1)
@@ -98,7 +120,11 @@ def sample(image, angles=THETA, radii=RHO):
 
 
 def basis_fields(r, u, orders, centers=CENTERS, sigma=SIGMA):
-    """Evaluate each (k, ell) field; k changes slowest."""
+    """Yield the Gaussian-Legendre field at the supplied radii and cosines.
+
+    Iterate radial centers in pixels outside the Legendre degree loop, so
+    degree changes fastest. Each yielded array uses the broadcast shape of r and u.
+    """
     for center in centers:
         for ell in orders:
             yield gaussian(r, center, sigma) * eval_legendre(ell, u)
@@ -106,7 +132,12 @@ def basis_fields(r, u, orders, centers=CENTERS, sigma=SIGMA):
 
 # begin-solve
 def factorize(g):
-    """Construct the thin SVD and its truncated pseudoinverse."""
+    """Compute the thin SVD and truncated pseudoinverse of design matrix ``g``.
+
+    Return ``(u, s, vt, cutoff, gplus)``. The cutoff multiplies the largest
+    singular value by the larger of RCOND and machine epsilon times the largest
+    dimension of g.
+    """
     u, s, vt = np.linalg.svd(g, full_matrices=False)
     cutoff = max(RCOND, np.finfo(g.dtype).eps * max(g.shape)) * s[0]
     inverse = np.divide(1, s, out=np.zeros_like(s), where=s > cutoff)
@@ -114,7 +145,12 @@ def factorize(g):
 
 
 def solve(polar, g, gplus, orders, centers=CENTERS, sigma=SIGMA):
-    """Keep the row and column index maps explicit throughout the fit."""
+    """Recover coefficients and harmonics from a polar sample and pseudoinverse.
+
+    Flatten ``polar`` in angle-major C order. Return measured, coefficient, fitted
+    and residual vectors, the coefficients reshaped to (center, order), the
+    radial Gaussian matrix and reconstructed harmonics indexed by (radius, order).
+    """
     p = polar.ravel(order="C")
     c = gplus @ p
     fitted = g @ c
@@ -137,7 +173,13 @@ def run_case(
     centers=CENTERS,
     sigma=SIGMA,
 ):
-    """Expose full arrays, including dense forward checks and the inverse slice."""
+    """Run the dense walkthrough for the selected Legendre orders and helicities.
+
+    Build the polar design matrix using angles in radians and radial samples
+    and Gaussian centers in pixels. Return a dictionary of intermediate
+    matrices and per-helicity samples, coefficients, harmonics and projections.
+    The paired-helicity case uses signs (1, -1) and degrees (0, 1, 2, 3).
+    """
     j, i = np.indices((SIDE, SIDE))
     x, y = (i - CENTER).astype(float), (CENTER - j).astype(float)
     theta, rho = np.meshgrid(angles, radii, indexing="ij")
@@ -182,6 +224,10 @@ def run_case(
     for sign in helicities:
 
         def density(r, u):
+            """Evaluate the current reference helicity at radius ``r`` and cosine ``u``.
+
+            Combine only the selected Legendre degrees to obtain the reference slice.
+            """
             h = truth(r, sign)
             return sum(h[..., ell] * eval_legendre(ell, u) for ell in orders)
 
@@ -246,12 +292,23 @@ def run_case(
 
 
 def render(out, ordinary, pecd):
-    """Save the walkthrough figures."""
+    """Save matrix walkthrough figures for the ordinary VMI and PECD cases.
+
+    Read array dictionaries from run_case and write the SVG panels beneath ``out``.
+    """
 
     def plots(shape=(2, 3)):
+        """Create a grid of Matplotlib axes from the (rows, columns)
+        shape and return it with its figure.
+        """
         return plt.subplots(*shape, figsize=(9.4, 3.0 * shape[0]), layout="constrained")
 
     def image(ax, data, label, signed=False, limit=None):
+        """Plot the supplied array with a title and colorbar on the given axes.
+
+        Signed data use symmetric limits around zero, determined by ``limit`` or
+        the maximum absolute array entry.
+        """
         opts = {}
         if signed:
             limit = abs(data).max() if limit is None else limit
@@ -261,6 +318,10 @@ def render(out, ordinary, pecd):
         ax.figure.colorbar(m, ax=ax, shrink=0.77)
 
     def save(fig, name):
+        """Write a figure to ``out / "matrix-<name>.svg"`` and close it.
+
+        Suppress the SVG date and remove trailing whitespace from the exported file.
+        """
         target = out / f"matrix-{name}.svg"
         fig.savefig(target, metadata={"Date": None})
         plt.close(fig)
@@ -327,6 +388,11 @@ def render(out, ordinary, pecd):
         a, b, c, e, f, h, i, j, k = axes.flat
 
         def diff(key):
+            """Select the current case array for ``key``.
+
+            Return the helicity-zero array for ordinary VMI or (positive - negative) / 2
+            for PECD.
+            """
             if sign:
                 return (case[f"{key}_1"] - case[f"{key}_-1"]) / 2
             return case[f"{key}_0"]
@@ -381,7 +447,11 @@ def render(out, ordinary, pecd):
 
 
 def detector_pair(ordinary, pecd):
-    """Return (target detector image, full detector fit) for even and odd cases."""
+    """Return (target, fit) array pairs on the full detector grid.
+
+    The first pair uses the helicity-zero data and projection. The second uses
+    half the plus-minus helicity difference for both arrays.
+    """
     return (
         (ordinary["image_0"], ordinary["projection_0"]),
         (
@@ -392,12 +462,20 @@ def detector_pair(ordinary, pecd):
 
 
 def detector_error(y, y_fit):
-    """Relative L2 error over every detector pixel, expressed as a percentage."""
+    """Return full-detector relative L2 error as a percentage.
+
+    Compute ``100 * norm(y - y_fit) / norm(y)``, with matching arrays and a
+    nonzero target norm.
+    """
     return 100 * np.linalg.norm(y - y_fit) / np.linalg.norm(y)
 
 
 def render_projection(out, pairs):
-    """Compare truth, reprojection and residual on explicit color scales."""
+    """Write a detector comparison SVG for ordinary VMI and PECD.
+
+    Each pair supplies a target and fitted detector array. Plot their residual
+    as a percentage of the peak absolute target, with limits of ±0.05 percent.
+    """
     fig, axes = plt.subplots(2, 3, figsize=(10.4, 6.5), layout="constrained")
     for idx, (target, fit) in enumerate(pairs):
         peak = abs(target).max()
@@ -425,7 +503,11 @@ def render_projection(out, pairs):
 
 
 def angle_sweep(out, baseline):
-    """Change only the number of angles and preserve both detector error scales."""
+    """Write VMI and PECD full-detector errors for five angular sample counts.
+
+    For each count, sample uniformly from 0 to pi and keep other fit settings
+    fixed. Reuse the supplied detector pairs when the count matches THETA.
+    """
     with (out / "angle-sweep.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -444,7 +526,11 @@ def angle_sweep(out, baseline):
 
 
 def main():
-    """Run both examples and save figures and full-precision numeric archives."""
+    """Generate the dense VMI and PECD walkthrough and check detector errors.
+
+    Write SVG figures and compressed NumPy archives under the CLI output path.
+    With the angle-sweep flag, also save the angular convergence data as CSV.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("matrix-walkthrough"))
     parser.add_argument("--angle-sweep", action="store_true")

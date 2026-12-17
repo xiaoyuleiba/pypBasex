@@ -10,6 +10,9 @@ from pypbasex.sampling import (
 
 
 def test_polar_sampler_averages_left_and_right_cubic_samples() -> None:
+    """Compare folded polar samples against cubic interpolation at
+    both reflected column coordinates.
+    """
     image = np.zeros((5, 5), dtype=np.float64)
     image[2, 1] = 2.0
     image[2, 3] = 6.0
@@ -23,6 +26,9 @@ def test_polar_sampler_averages_left_and_right_cubic_samples() -> None:
 
 
 def test_cartesian_grid_uses_right_rectangle_and_inscribed_mask() -> None:
+    """Check the Cartesian right-half rectangle and radius mask
+    against integer pixel coordinates.
+    """
     geometry = DetectorGeometry.create((5, 5))
 
     grid = cartesian_sampling_grid(geometry)
@@ -36,6 +42,7 @@ def test_cartesian_grid_uses_right_rectangle_and_inscribed_mask() -> None:
 
 
 def test_cartesian_grid_uses_subpixel_reflection_coordinates() -> None:
+    """Check reflected columns against 2*cx - column for a fractional origin."""
     geometry = DetectorGeometry.create((6, 6), origin=(2.25, 2.25), rmax=2)
 
     grid = cartesian_sampling_grid(geometry)
@@ -45,6 +52,9 @@ def test_cartesian_grid_uses_subpixel_reflection_coordinates() -> None:
 
 
 def test_cartesian_sampler_averages_reflected_detector_values() -> None:
+    """Compare the folded Cartesian samples to the mean of direct
+    and reflected detector values.
+    """
     image = np.arange(25, dtype=np.float64).reshape(5, 5)
     grid = cartesian_sampling_grid(DetectorGeometry.create((5, 5)))
 
@@ -54,6 +64,7 @@ def test_cartesian_sampler_averages_reflected_detector_values() -> None:
 
 
 def test_sampling_preserves_float32() -> None:
+    """Verify that both sampling paths preserve float32 output."""
     geometry = DetectorGeometry.create((5, 5), rmax=1)
     polar = polar_sampling_grid(geometry, n_theta=2, dtype=np.float32)
     cartesian = cartesian_sampling_grid(geometry, dtype=np.float32)
@@ -74,6 +85,7 @@ def test_sampling_preserves_float32() -> None:
     ],
 )
 def test_invalid_polar_source_image_is_rejected(image: np.ndarray) -> None:
+    """Reject polar detector inputs with invalid rank or non-finite values."""
     grid = polar_sampling_grid(DetectorGeometry.create((5, 5), rmax=1), n_theta=2)
 
     with pytest.raises(ValueError):
@@ -81,6 +93,7 @@ def test_invalid_polar_source_image_is_rejected(image: np.ndarray) -> None:
 
 
 def test_source_image_must_cover_sampling_coordinates() -> None:
+    """Check that source images too small to cover the grid are rejected."""
     polar = polar_sampling_grid(
         DetectorGeometry.create((5, 5), rmax=1),
         n_theta=2,
@@ -95,6 +108,7 @@ def test_source_image_must_cover_sampling_coordinates() -> None:
 
 @pytest.mark.parametrize("dtype", [int, np.float16, np.int64])
 def test_invalid_sampling_dtype_is_rejected(dtype: object) -> None:
+    """Reject unsupported dtype specifiers when constructing or sampling grids."""
     geometry = DetectorGeometry.create((5, 5), rmax=1)
     polar = polar_sampling_grid(geometry, n_theta=2)
 
@@ -105,5 +119,8 @@ def test_invalid_sampling_dtype_is_rejected(dtype: object) -> None:
 
 
 def test_cartesian_grid_requires_detector_geometry() -> None:
+    """Require a DetectorGeometry instance when constructing
+    a Cartesian sampling grid.
+    """
     with pytest.raises(TypeError, match="DetectorGeometry"):
         cartesian_sampling_grid((5, 5))  # type: ignore[arg-type]

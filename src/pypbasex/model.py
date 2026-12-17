@@ -84,11 +84,16 @@ def _validate_projected_csr_block(
 
 
 class _ConstructionToken:
-    """Private sentinel — only ``factorize()`` and ``load()`` may create PBasex."""
+    """Mark the internal construction path for a PBasex model.
+
+    The constructor tests the identity of the module's singleton instance.
+    Callers obtain models through PBasexBasis.factorize() or PBasex.load().
+    """
 
     __slots__ = ()
 
     def __repr__(self) -> str:
+        """Return the fixed diagnostic representation of the construction sentinel."""
         return "<_ConstructionToken>"
 
 
@@ -163,6 +168,12 @@ class PBasex:
         arrays_meta_at_load: dict[str, object] | None = None,
         digests_at_load: dict[str, str] | None = None,
     ) -> None:
+        """Initialize a model from validated geometry, factors and projection data.
+
+        The private construction token is required. The grid and optional row mask
+        identify solver rows, and projected blocks can be provided in memory or
+        loaded from an artifact on demand. Use factorize() or load() to obtain a model.
+        """
         if _token is not _CONSTRUCTION_TOKEN:
             raise TypeError(
                 "PBasex must be created via PBasexBasis.factorize() or PBasex.load(), "
@@ -197,11 +208,19 @@ class PBasex:
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
+        """Assign an attribute while initialization is in progress.
+
+        Raise AttributeError after construction, when the model is immutable.
+        """
         if getattr(self, "_initialized", False):
             raise AttributeError("PBasex configuration is immutable")
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
+        """Delete an attribute while initialization is in progress.
+
+        Raise AttributeError after construction, when the model is immutable.
+        """
         if getattr(self, "_initialized", False):
             raise AttributeError("PBasex configuration is immutable")
         object.__delattr__(self, name)
@@ -244,6 +263,18 @@ class PBasex:
             An execution option has the wrong type.
         ValueError
             Image dimensions, shape, values or the cutoff are invalid.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from pypbasex import PBasexBasis
+        >>> basis = PBasexBasis((21, 21), n_theta=12).prepare(progress=False)
+        >>> model = basis.factorize(progress=False)
+        >>> result = model.transform(np.ones((21, 21)), progress=False)
+        >>> result.fitted_input.shape
+        (12, 11)
+        >>> model.project(result, progress=False).shape
+        (21, 21)
         """
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
@@ -338,7 +369,11 @@ class PBasex:
             )
 
     def _get_projected_order(self, order: int) -> object:
-        """Return a read-only CSR block for *order*, loading it if necessary."""
+        """Return the read-only CSR projection block for one Legendre order.
+
+        On the first access to an artifact-backed block, check its digest and array
+        metadata under the per-order lock, freeze it and cache it for this model.
+        """
         if order in self._projected:
             return self._projected[order]
         if self._loaded_from is None:
@@ -391,7 +426,12 @@ class PBasex:
             return block
 
     def _validate_project_result(self, result: object) -> PBasexResult:
-        """Match result geometry, coefficient indexing and dtype before projection."""
+        """Return a result whose geometry and coefficient layout match this model.
+
+        Check image shape, origin, rmax, sampling, basis order and centers, and the
+        dtype and shape of coefficients and fitted input. Raise TypeError for another
+        result type and ValueError for incompatible data.
+        """
         if not isinstance(result, PBasexResult):
             raise TypeError("result must be a PBasexResult")
         expected_fitted_shape = (
@@ -704,6 +744,11 @@ class PBasex:
         comp = metadata["compression"]
 
         def _load_factor(name: str) -> NDArray[np.floating]:
+            """Load one named factor or weight file using the saved array metadata.
+
+            Open uncompressed NPY files as read-only memory maps and load compressed
+            factors in memory. Raise PBasexArtifactIntegrityError for a missing file.
+            """
             fpath = source / name
             if not fpath.is_file():
                 raise PBasexArtifactIntegrityError(f"missing factor file: {fpath}")
@@ -860,7 +905,12 @@ class PBasex:
         arrays_meta_at_load: dict[str, object] | None = None,
         digests_at_load: dict[str, str] | None = None,
     ) -> PBasex:
-        """Single validated internal construction path."""
+        """Create a model after validating its numerical and persistence inputs.
+
+        Check the grid, residual weights, SVD dimensions, dtypes and projected CSR
+        blocks against the selected orders, centers and optional fit-row mask.
+        Retain artifact metadata and order locks for any lazily loaded blocks.
+        """
         from pypbasex._validation import floating_dtype, positive_real
 
         resolved_dtype = floating_dtype(dtype)
@@ -1091,13 +1141,22 @@ def _write_model_artifact(
     compression: str,
     schema_version: int,
 ) -> None:
-    """Write all model artifact files into *target_dir* (must be empty)."""
+    """Write a self-contained model into an empty staging directory.
+
+    Store the radial centers, native grid, weights, optional row mask, projected
+    CSR blocks and SVD factors. Compress the factors when requested and write
+    schema metadata with array descriptors and SHA-256 digests.
+    """
     from pypbasex import __version__
 
     target_dir.mkdir(parents=True, exist_ok=True)
     digests: dict[str, str] = {}
 
     def _write_and_digest(fname: str, arr: NDArray[np.generic]) -> None:
+        """Save an uncompressed NPY array relative to the staging directory.
+
+        Add its SHA-256 digest to the manifest after writing finishes.
+        """
         fpath = target_dir / fname
         np.save(str(fpath), arr, allow_pickle=False)
         digests[fname] = sha256_hex(fpath)

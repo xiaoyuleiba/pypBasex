@@ -17,6 +17,10 @@ def _run_prepare_benchmark(
     *,
     repeats: int,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the prepare CLI smoke case with two workers and the requested repeats.
+
+    Return the completed subprocess and the path of its expected JSON report.
+    """
     output_path = tmp_path / "prepare-smoke.json"
     result = subprocess.run(
         [
@@ -40,6 +44,9 @@ def _run_prepare_benchmark(
 
 
 def test_prepare_benchmark_smoke_supports_multiple_repeats(tmp_path: Path) -> None:
+    """Check that the JSON report includes multiple timing runs
+    for each requested worker count.
+    """
     result, output_path = _run_prepare_benchmark(tmp_path, repeats=2)
 
     assert result.returncode == 0, result.stderr
@@ -52,6 +59,9 @@ def test_prepare_benchmark_smoke_supports_multiple_repeats(tmp_path: Path) -> No
 
 
 def test_prepare_benchmark_rejects_nonpositive_repeats(tmp_path: Path) -> None:
+    """Verify that the repeat-count parser rejects a
+    nonpositive argument with a CLI error.
+    """
     result, output_path = _run_prepare_benchmark(tmp_path, repeats=0)
 
     assert result.returncode != 0

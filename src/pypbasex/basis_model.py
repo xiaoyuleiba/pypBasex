@@ -64,7 +64,12 @@ def _write_basis_artifact(
     basis: "PBasexBasis",
     schema_version: int,
 ) -> None:
-    """Write all basis artifact files into *target_dir* (must be empty)."""
+    """Write a prepared in-memory basis into an empty staging directory.
+
+    Serialize grid arrays, radial centers and one projected CSR block per
+    Legendre order. Write metadata with the supplied schema version, array
+    descriptors and SHA-256 digests for all payload files.
+    """
     from pypbasex import __version__
 
     projected = basis._projected
@@ -283,7 +288,11 @@ def _effective_n_jobs(n_jobs: int) -> int:
 
 
 def _radial_work_prefix(stop: int) -> int:
-    """Return the estimated work for center indices in ``[0, stop)``."""
+    """Estimate cumulative quadrature work before center index ``stop``.
+
+    Use the sum of squared one-based indices in the prefix as a scheduling
+    weight. A zero-length prefix costs zero.
+    """
     return stop * (stop + 1) * (2 * stop + 1) // 6
 
 
@@ -291,7 +300,12 @@ def _cost_balanced_center_ranges(
     n_centers: int,
     preferred_task_count: int,
 ) -> list[tuple[int, int]]:
-    """Partition centers by estimated radial work, then enforce the size cap."""
+    """Split ``n_centers`` into adjacent half-open index ranges.
+
+    Choose the interior boundaries nearest equally spaced cumulative work
+    targets for ``preferred_task_count`` nonempty partitions. Subdivide oversized
+    partitions to respect the maximum columns per worker task.
+    """
     total_cost = _radial_work_prefix(n_centers)
     boundaries = [0]
     for task_index in range(1, preferred_task_count):
@@ -434,6 +448,12 @@ def _make_weights(
     valid: NDArray[np.bool_] | None,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> NDArray[np.floating]:
+    """Construct a validated weight array in native grid order.
+
+    Create unit weights when ``weights`` is None, otherwise copy a finite,
+    nonnegative array of ``shape`` in the chosen dtype. With a Cartesian
+    ``valid`` mask, zero entries outside it. Require a positive active weight.
+    """
     if weights is None:
         result = np.ones(shape, dtype=dtype)
     else:
@@ -453,6 +473,12 @@ def _make_weights(
 
 
 class _BasisState(enum.Enum):
+    """Represent the lifecycle state of a reusable projected basis.
+
+    CONFIGURED holds validated geometry. PREPARING owns an in-flight projection.
+    READY exposes usable projected blocks, including lazily loaded artifacts.
+    """
+
     CONFIGURED = "configured"
     PREPARING = "preparing"
     READY = "ready"
@@ -566,6 +592,15 @@ class PBasexBasis:
             An integer or real parameter has the wrong type or dtype is unsupported.
         ValueError
             The geometry, sampling backend, orders or numerical bounds are invalid.
+
+        Examples
+        --------
+        >>> from pypbasex import PBasexBasis
+        >>> basis = PBasexBasis((21, 21), legendre_orders=[0, 2], n_theta=12)
+        >>> basis = basis.prepare(progress=False)
+        >>> model = basis.factorize(progress=False)
+        >>> model.geometry.origin
+        (10.0, 10.0)
         """
         resolved_dtype = _floating_dtype(dtype)
         if sampling not in ("polar", "cartesian"):
@@ -623,11 +658,19 @@ class PBasexBasis:
         self._initialized = True
 
     def __setattr__(self, name: str, value: object) -> None:
+        """Set an attribute during construction or update private runtime state.
+
+        Raise AttributeError for public attribute assignment after initialization.
+        """
         if getattr(self, "_initialized", False) and not name.startswith("_"):
             raise AttributeError("PBasexBasis configuration is immutable")
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
+        """Delete an attribute during construction or clear private runtime state.
+
+        Raise AttributeError for public attribute deletion after initialization.
+        """
         if getattr(self, "_initialized", False) and not name.startswith("_"):
             raise AttributeError("PBasexBasis configuration is immutable")
         object.__delattr__(self, name)
@@ -637,7 +680,12 @@ class PBasexBasis:
         *,
         on_columns_completed: Callable[[int], None],
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid | CartesianSamplingGrid]:
-        """Generate projected basis deterministically in the current process."""
+        """Generate all projected Legendre blocks in the current process.
+
+        Return the native grid and its per-order CSR blocks as (blocks, grid).
+        Rows follow angle-major polar flattening or the valid Cartesian mask,
+        and columns follow radial-center order. Report each completed column chunk.
+        """
         resolved_dtype = self.dtype
         if self.sampling == "polar":
             grid = polar_sampling_grid(
@@ -979,6 +1027,11 @@ class PBasexBasis:
             value: object,
             name: str,
         ) -> tuple[float, float]:
+            """Validate an inclusive radius interval in pixels and return float bounds.
+
+            Require a two-tuple of finite nonnegative real numbers with lower bound no
+            larger than upper bound. Use ``name`` to identify the parameter in errors.
+            """
             if not isinstance(value, tuple) or len(value) != 2:
                 raise TypeError(f"{name} must be a 2-tuple of real numbers")
             a, b = value
@@ -1392,7 +1445,12 @@ class PBasexBasis:
         return instance
 
     def _validate_order_array(self, order: int, arr: csr_array) -> None:
-        """Validate and freeze one projected CSR order against basis state."""
+        """Validate a loaded projected CSR block and freeze its storage in place.
+
+        Derive its expected row count from the native grid and column count from
+        the basis centers. Require the configured dtype, manifest nnz, finite data,
+        integer indices and canonical CSR structure.
+        """
         rel = f"projected/order_{order}.npz"
         if not isinstance(arr, csr_array):
             raise PBasexArtifactFormatError(f"{rel} is not a CSR sparse matrix")

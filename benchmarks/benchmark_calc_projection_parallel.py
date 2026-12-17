@@ -56,7 +56,11 @@ EVALUATION = [
 
 
 def _regression_assertions(model: Any, result: Any) -> dict[str, bool]:
-    """Verify the model configuration matches what the benchmark intends."""
+    """Return Boolean checks that identify the intended projection path.
+
+    Check the stored origin and result fields. For Cartesian sampling, check
+    whether valid reflected column coordinates require direct evaluation.
+    """
     import numpy as np
 
     checks: dict[str, bool] = {}
@@ -201,6 +205,11 @@ json.dump(result, sys.stdout)
 
 
 def _system_info() -> dict[str, Any]:
+    """Collect dependency versions, CPU count and available BLAS metadata.
+
+    Use NumPy build configuration and threadpoolctl information when available.
+    Return a mapping suitable for the benchmark's JSON report.
+    """
     import multiprocessing
     import platform
 
@@ -238,6 +247,11 @@ def _system_info() -> dict[str, Any]:
 
 
 def main() -> None:
+    """Run full-detector projection benchmarks for the requested worker counts.
+
+    Choose smoke or evaluation workloads from the CLI. Compare polar and
+    subpixel Cartesian cases across processes and optionally write a JSON report.
+    """
     parser = argparse.ArgumentParser(description="calc_projection parallel benchmark")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--smoke", action="store_true")

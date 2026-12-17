@@ -60,7 +60,11 @@ mathjax3_config = {"svg": {"fontCache": "local"}}
 
 
 def select_edition(app, config):
-    """Choose the locale from the source directory; do not mix editions."""
+    """Select the manual edition from the Sphinx source-directory name.
+
+    Require the language configured for en, zh or ja. Set edition-specific PDF
+    options and navigation links for a local or Read the Docs build.
+    """
     editions = {
         "en": "en",
         "zh": "zh_CN",
@@ -143,7 +147,11 @@ def select_edition(app, config):
 
 
 def use_localized_api_text(app, what, name, obj, options, lines):
-    """High-level directives supply translated prose; keep live signatures."""
+    """Keep live API signatures where the page supplies translated descriptions.
+
+    Clear autodoc prose for the designated PBasexBasis and PBasex directives.
+    Other Python objects retain their source docstrings in the generated manual.
+    """
     if name == "pypbasex.PBasexBasis" or name.startswith(
         ("pypbasex.PBasexBasis.", "pypbasex.PBasex.")
     ):
@@ -151,7 +159,10 @@ def use_localized_api_text(app, what, name, obj, options, lines):
 
 
 def setup(app):
-    """Register the edition selector."""
+    """Register the locale and autodoc callbacks with the Sphinx application.
+
+    Return extension metadata marking the callbacks safe for parallel builds.
+    """
     app.connect("config-inited", select_edition)
     app.connect("autodoc-process-docstring", use_localized_api_text)
     return {"parallel_read_safe": True, "parallel_write_safe": True}

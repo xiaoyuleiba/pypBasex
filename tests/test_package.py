@@ -8,16 +8,23 @@ import pypbasex
 
 
 def test_package_version() -> None:
+    """Check that pypbasex publishes the expected release version."""
     assert pypbasex.__version__ == "1.0.1"
 
 
 def test_package_version_matches_pyproject() -> None:
+    """Compare the public version string with the distribution
+    metadata in pyproject.toml.
+    """
     pyproject = Path("pyproject.toml").read_text()
 
     assert f'version = "{pypbasex.__version__}"' in pyproject
 
 
 def test_mit_license_is_declared_and_shipped() -> None:
+    """Check the MIT license declaration and the presence of
+    the repository license text.
+    """
     pyproject = Path("pyproject.toml").read_text()
     license_text = Path("LICENSE").read_text()
 
@@ -28,6 +35,7 @@ def test_mit_license_is_declared_and_shipped() -> None:
 
 
 def test_citation_metadata_matches_package() -> None:
+    """Check that the citation metadata agrees with the package version."""
     citation = Path("CITATION.cff").read_text()
 
     assert f"version: {pypbasex.__version__}" in citation
@@ -36,6 +44,7 @@ def test_citation_metadata_matches_package() -> None:
 
 
 def test_public_exports() -> None:
+    """Verify the supported symbols exposed by the package's public import surface."""
     assert pypbasex.__all__ == [
         "PBasexBasis",
         "PBasex",
@@ -50,11 +59,13 @@ def test_public_exports() -> None:
 
 
 def test_no_pbasex_transform() -> None:
+    """Guard against restoring the retired PBasexTransform name at package scope."""
     with pytest.raises(AttributeError):
         pypbasex.pbasex_transform  # type: ignore[attr-defined]
 
 
 def test_no_cache_functions() -> None:
+    """Guard against restoring retired cache helpers to the public package API."""
     for name in (
         "set_memory_cache_size",
         "memory_cache_info",
@@ -73,12 +84,18 @@ def test_no_old_pbasex_constructor_export() -> None:
 
 
 def test_core_dependencies_do_not_include_tqdm() -> None:
+    """Check that tqdm is absent from the required runtime dependencies."""
     pyproject = Path("pyproject.toml").read_text()
 
     assert '"tqdm' not in pyproject
 
 
 def test_python_compatibility_metadata_is_declared() -> None:
+    """Verify the minimum Python version and classifiers through Python 3.15.
+
+    Read pyproject.toml and require classifiers for each supported minor
+    version from 3.10 to 3.15.
+    """
     pyproject = Path("pyproject.toml").read_text()
 
     assert 'requires-python = ">=3.10"' in pyproject

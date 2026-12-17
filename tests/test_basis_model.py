@@ -103,6 +103,9 @@ class TestPBasexBasisConstruction:
         )
 
     def test_constructor_rejects_preparation_worker_setting(self) -> None:
+        """Require worker counts to be supplied to prepare rather
+        than the basis constructor.
+        """
         with pytest.raises(TypeError, match="unexpected keyword argument 'n_jobs'"):
             PBasexBasis((10, 10), n_jobs=2)
 
@@ -111,6 +114,9 @@ class TestPBasexBasisPrepare:
     """Tests for prepare() with sparse CSR projection."""
 
     def test_prepare_polar_returns_self_and_transitions_to_ready(self) -> None:
+        """Check that polar preparation returns the original
+        instance and marks it ready.
+        """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         result = basis.prepare()
         assert result is basis
@@ -118,6 +124,9 @@ class TestPBasexBasisPrepare:
         assert basis._projected is not None
 
     def test_prepare_is_idempotent(self) -> None:
+        """Call prepare twice and verify that the second call
+        reuses the existing projection.
+        """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         first = basis.prepare()
         second = basis.prepare()
@@ -126,6 +135,7 @@ class TestPBasexBasisPrepare:
 
     @pytest.mark.parametrize("n_jobs", [None, 1])
     def test_prepare_accepts_serial_n_jobs(self, n_jobs: int | None) -> None:
+        """Check that each supported serial worker setting produces a ready basis."""
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
 
         assert basis.prepare(n_jobs=n_jobs) is basis
@@ -144,12 +154,16 @@ class TestPBasexBasisPrepare:
         n_jobs: object,
         exception: type[Exception],
     ) -> None:
+        """Reject invalid worker counts before starting basis preparation."""
         basis = PBasexBasis((10, 10))
 
         with pytest.raises(exception, match="n_jobs"):
             basis.prepare(n_jobs=n_jobs)  # type: ignore[arg-type]
 
     def test_ready_basis_still_validates_n_jobs(self) -> None:
+        """Check that an already-ready basis still validates
+        the requested worker count.
+        """
         basis = PBasexBasis(
             (10, 10),
             rmax=3,
@@ -161,6 +175,9 @@ class TestPBasexBasisPrepare:
             basis.prepare(n_jobs=2.5)  # type: ignore[arg-type]
 
     def test_prepare_polar_generates_csr_blocks_per_order(self) -> None:
+        """Require one canonical CSR projection block for each
+        requested polar Legendre degree.
+        """
         basis = PBasexBasis(
             (10, 10),
             legendre_orders=[0, 2],
@@ -177,6 +194,9 @@ class TestPBasexBasisPrepare:
             assert isinstance(arr, csr_array)
 
     def test_csr_polar_block_correct_shape(self) -> None:
+        """Check polar CSR dimensions against angle times radius
+        rows and radial-center columns.
+        """
         basis = PBasexBasis(
             (10, 10),
             legendre_orders=[0],
@@ -191,6 +211,9 @@ class TestPBasexBasisPrepare:
         assert csr_block.shape == (n_rows, n_cols)
 
     def test_csr_only_drops_exact_zeros(self) -> None:
+        """Verify that conversion to CSR removes exact zeros
+        while retaining nonzero entries.
+        """
         basis = PBasexBasis(
             (10, 10),
             legendre_orders=[0],
@@ -242,6 +265,9 @@ class TestPBasexBasisPrepare:
             )
 
     def test_prepare_polar_and_cartesian_both_supported(self) -> None:
+        """Prepare both native grid types and verify successful
+        projected-basis state.
+        """
         for sampling in ("polar", "cartesian"):
             basis = PBasexBasis(
                 (10, 10),
@@ -255,6 +281,7 @@ class TestPBasexBasisPrepare:
             assert basis._projected is not None
 
     def test_prepare_preserves_float32(self) -> None:
+        """Check that the prepared basis and its projected blocks retain float32."""
         basis = PBasexBasis(
             (10, 10),
             legendre_orders=[0],
@@ -279,6 +306,9 @@ class TestPBasexBasisPrepare:
         original = bm.project_polar_block
 
         def failing(*args: object, **kwargs: object) -> object:
+            """Inject a polar projection failure before the basis
+            reaches ready state.
+            """
             raise RuntimeError("simulated projection failure")
 
         bm.project_polar_block = failing  # type: ignore[assignment]
@@ -292,6 +322,9 @@ class TestPBasexBasisPrepare:
             bm.project_polar_block = original  # type: ignore[assignment]
 
     def test_ready_basis_is_still_immutable(self) -> None:
+        """Check that projection completion does not permit
+        public configuration changes.
+        """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         basis.prepare()
         with pytest.raises(AttributeError, match="immutable"):
@@ -299,27 +332,40 @@ class TestPBasexBasisPrepare:
 
 
 class _RecordingReporter:
+    """Record total work, completed-column increments and entry
+    and exit of a progress context.
+    """
+
     def __init__(self, total: int | None) -> None:
+        """Initialize empty progress history with the expected
+        total number of columns.
+        """
         self.total = total
         self.increments: list[int] = []
         self.entered = False
         self.exited = False
 
     def __enter__(self) -> "_RecordingReporter":
+        """Mark entry into the progress context and return the test reporter."""
         self.entered = True
         return self
 
     def __exit__(self, *args: object) -> bool:
+        """Mark context exit and propagate any error from the numerical operation."""
         self.exited = True
         return False
 
     def advance(self, completed: int) -> None:
+        """Record the size of the latest completed column chunk."""
         self.increments.append(completed)
 
 
 def test_serial_prepare_reports_every_completed_column(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify that serial preparation advances by every radial
+    column for each Legendre order.
+    """
     import pypbasex.basis_model as basis_module
 
     created: list[_RecordingReporter] = []
@@ -330,6 +376,9 @@ def test_serial_prepare_reports_every_completed_column(
         *,
         total: int | None,
     ) -> _RecordingReporter:
+        """Validate the prepare operation label and return the
+        reporter that records column counts.
+        """
         assert operation == "prepare"
         assert setting is True
         reporter = _RecordingReporter(total)
@@ -370,6 +419,7 @@ def test_prepare_rejects_invalid_progress_before_state_change(
     progress: object,
     error: type[Exception],
 ) -> None:
+    """Reject an unsupported progress setting while the basis is still configured."""
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
     with pytest.raises(error, match="progress"):
         basis.prepare(progress=progress)
@@ -379,6 +429,9 @@ def test_prepare_rejects_invalid_progress_before_state_change(
 def test_ready_prepare_does_not_create_reporter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Confirm that calling prepare on a ready basis skips
+    creation of another reporter.
+    """
     import pypbasex.basis_model as basis_module
 
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
@@ -394,6 +447,9 @@ def test_ready_prepare_does_not_create_reporter(
 def test_serial_prepare_progress_preserves_projected_arrays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Compare projected arrays from serial preparation with
+    reporting enabled and disabled.
+    """
     import pypbasex.basis_model as basis_module
 
     config = {
@@ -424,6 +480,7 @@ def test_serial_prepare_progress_preserves_projected_arrays(
 def test_prepare_failure_closes_reporter_and_rolls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check reporter cleanup and configured state after a projection failure."""
     import pypbasex.basis_model as basis_module
 
     reporter = _RecordingReporter(8)
@@ -434,6 +491,7 @@ def test_prepare_failure_closes_reporter_and_rolls_back(
     )
 
     def failing_projection(*args: object, **kwargs: object) -> object:
+        """Raise a simulated projection error inside the active reporting context."""
         raise RuntimeError("projection failure")
 
     monkeypatch.setattr(
@@ -478,6 +536,7 @@ class TestPBasexBasisFactorize:
             basis.factorize(weights=weights)
 
     def test_factorize_returns_pbasex(self) -> None:
+        """Check that a ready basis factorizes into a PBasex model."""
         from pypbasex.model import PBasex
 
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
@@ -487,11 +546,15 @@ class TestPBasexBasisFactorize:
         assert model.sampling == "polar"
 
     def test_factorize_requires_ready_state(self) -> None:
+        """Reject factorization while projected blocks are still unavailable."""
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
         with pytest.raises(PBasexBasisNotPreparedError, match="prepare"):
             basis.factorize()
 
     def test_factorize_full_orders_produces_valid_model(self) -> None:
+        """Check model basis metadata after factorizing with
+        every prepared Legendre degree.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0, 1], rmax=3, n_theta=4, radial_step=1
         )
@@ -502,6 +565,9 @@ class TestPBasexBasisFactorize:
         assert result.coefficients.shape == (2, len(basis.radial_centers))
 
     def test_factorize_subset_orders(self) -> None:
+        """Factorize with a subset and verify that the model
+        retains only those degree labels.
+        """
         basis = PBasexBasis(
             (10, 10),
             legendre_orders=[0, 1, 2],
@@ -514,6 +580,7 @@ class TestPBasexBasisFactorize:
         np.testing.assert_array_equal(model.legendre_orders, [0, 2])
 
     def test_factorize_rejects_order_not_in_basis(self) -> None:
+        """Reject a requested degree that was not prepared in the basis."""
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
         )
@@ -577,6 +644,7 @@ class TestPBasexBasisFactorize:
         assert model.factors.u.shape[0] == n_theta * 3
 
     def test_factorize_selection_must_retain_at_least_one_row(self) -> None:
+        """Reject fit-radius selections that retain no solver rows."""
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=4, n_theta=6, radial_step=2
         )
@@ -585,6 +653,9 @@ class TestPBasexBasisFactorize:
             basis.factorize(fit_radius=(100.0, 200.0))
 
     def test_multiple_factorize_calls_are_independent(self) -> None:
+        """Create models from the same basis and verify their
+        factorization state is independent.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0, 1], rmax=3, n_theta=4, radial_step=1
         )
@@ -596,6 +667,9 @@ class TestPBasexBasisFactorize:
         np.testing.assert_array_equal(model_b.legendre_orders, [1])
 
     def test_model_works_after_basis_deleted(self) -> None:
+        """Transform an image after deleting the basis object
+        that produced the model.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
         )
@@ -606,6 +680,9 @@ class TestPBasexBasisFactorize:
         assert result.coefficients.shape[0] == 1
 
     def test_factorize_with_weights(self) -> None:
+        """Factorize with nonuniform solver weights and verify their
+        representation on the model.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
         )
@@ -661,6 +738,7 @@ class TestPBasexBasisFactorize:
         error: type[Exception],
         match: str,
     ) -> None:
+        """Reject malformed or out-of-domain radial center interval bounds."""
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=4, n_theta=6, radial_step=2
         )
@@ -685,6 +763,7 @@ class TestPBasexBasisFactorize:
         error: type[Exception],
         match: str,
     ) -> None:
+        """Reject malformed or out-of-domain fit radius interval bounds."""
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=4, n_theta=6, radial_step=2
         )
@@ -732,6 +811,9 @@ class TestPBasexBasisFactorize:
 def test_factorize_owns_elapsed_reporter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify that factorization creates and closes an
+    elapsed-time-only progress reporter.
+    """
     import pypbasex.basis_model as basis_module
 
     basis = PBasexBasis(
@@ -748,6 +830,9 @@ def test_factorize_owns_elapsed_reporter(
         *,
         total: int | None,
     ) -> _RecordingReporter:
+        """Check the factorize operation label and record the
+        reporter's elapsed-only total.
+        """
         assert operation == "factorize"
         assert setting is True
         assert total is None
@@ -781,6 +866,7 @@ def test_factorize_rejects_invalid_progress(
     progress: object,
     error: type[Exception],
 ) -> None:
+    """Check that factorize rejects an unsupported progress argument."""
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4).prepare(progress=False)
     with pytest.raises(error, match="progress"):
         basis.factorize(progress=progress)
@@ -789,6 +875,9 @@ def test_factorize_rejects_invalid_progress(
 def test_factorize_progress_preserves_model_factors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Compare SVD factors from otherwise identical runs with
+    reporting enabled and disabled.
+    """
     import pypbasex.basis_model as basis_module
 
     basis = PBasexBasis(
@@ -814,6 +903,7 @@ def test_factorize_progress_preserves_model_factors(
 def test_factorize_failure_closes_reporter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Inject a factorization failure and verify that the elapsed reporter exits."""
     import pypbasex.basis_model as basis_module
 
     basis = PBasexBasis(
@@ -830,6 +920,7 @@ def test_factorize_failure_closes_reporter(
     )
 
     def failing_factorization(*args: object, **kwargs: object) -> object:
+        """Raise a simulated SVD failure inside the factorize progress context."""
         raise RuntimeError("SVD failure")
 
     monkeypatch.setattr(
@@ -997,6 +1088,9 @@ class TestPBasexBasisPersistence:
             PBasexBasis.load(artifact)
 
     def test_save_and_load_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Save a ready polar basis, load it, then check its
+        recovered configuration and state.
+        """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         basis.prepare()
         target = str(tmp_path / "test_basis")
@@ -1008,11 +1102,15 @@ class TestPBasexBasisPersistence:
         np.testing.assert_array_equal(loaded.radial_centers, basis.radial_centers)
 
     def test_save_requires_ready_state(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Verify that a configured basis raises before
+        attempting to persist projected data.
+        """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4)
         with pytest.raises(PBasexBasisNotPreparedError, match="prepare"):
             basis.save(str(tmp_path / "test"))
 
     def test_save_rejects_existing_target(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Reject saving to a target directory that already exists."""
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         basis.prepare()
         target = str(tmp_path / "test_basis")
@@ -1021,12 +1119,16 @@ class TestPBasexBasisPersistence:
             basis.save(target)
 
     def test_save_requires_existing_parent_dir(self) -> None:
+        """Reject saving into a parent directory that does not exist."""
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         basis.prepare()
         with pytest.raises(FileNotFoundError):
             basis.save("/nonexistent_dir_xyz/test_basis")
 
     def test_artifact_layout_matches_spec(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Inspect the saved metadata, sampling grid and projected CSR
+        paths required by the schema.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0, 1], rmax=3, n_theta=4, radial_step=2
         )
@@ -1045,6 +1147,9 @@ class TestPBasexBasisPersistence:
         assert "order_1.npz" in projected_files
 
     def test_load_works_without_immediately_loading_orders(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Load the saved basis and check that projected order
+        deserialization remains deferred.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0, 2], rmax=3, n_theta=4, radial_step=2
         )
@@ -1057,6 +1162,9 @@ class TestPBasexBasisPersistence:
         assert loaded._projected_loaded == {}
 
     def test_first_factorize_loads_and_caches_order(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Factorize a loaded basis and check that the selected
+        order is loaded and cached.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
         )
@@ -1069,6 +1177,9 @@ class TestPBasexBasisPersistence:
         assert 0 in loaded._projected_loaded
 
     def test_per_order_load_is_instance_local(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Load two instances of the same artifact and check that
+        their lazy caches are independent.
+        """
         basis = PBasexBasis(
             (10, 10), legendre_orders=[0], rmax=3, n_theta=4, radial_step=2
         )
@@ -1081,6 +1192,9 @@ class TestPBasexBasisPersistence:
         assert 0 not in loaded_b._projected_loaded
 
     def test_cartesian_basis_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Round-trip the Cartesian basis and verify the loaded grid
+        and projection configuration.
+        """
         basis = PBasexBasis(
             (10, 10),
             legendre_orders=[0],
@@ -1098,6 +1212,9 @@ class TestPBasexBasisPersistence:
         assert result.coefficients.shape[0] == 1
 
     def test_save_is_atomic_no_partial_publish(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """Inject an artifact write failure and verify that no
+        partial target is published.
+        """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         basis.prepare()
         target = str(tmp_path / "test_basis")
@@ -1106,6 +1223,9 @@ class TestPBasexBasisPersistence:
         import pypbasex.basis_model as bm
 
         def failing_write(*args: object, **kwargs: object) -> None:
+            """Raise a simulated artifact writer error to exercise
+            staging-directory cleanup.
+            """
             raise RuntimeError("simulated write failure")
 
         monkeypatch.setattr(bm, "_write_basis_artifact", failing_write)
@@ -1115,6 +1235,7 @@ class TestPBasexBasisPersistence:
         assert not os_module.path.exists(target)
 
     def test_load_rejects_missing_directory(self) -> None:
+        """Reject an artifact path without an existing basis directory."""
         with pytest.raises(FileNotFoundError):
             PBasexBasis.load("/nonexistent_dir_xyz/basis")
 
@@ -1385,6 +1506,7 @@ class TestPBasexBasisPersistence:
             )
 
     def test_load_rejects_missing_metadata(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Verify that removing metadata.json causes basis loading to fail."""
         import os
 
         target = str(tmp_path / "bad_basis")
@@ -2034,6 +2156,9 @@ class TestPBasexBasisPersistence:
             loaded._load_order(0)
 
     def test_saved_metadata_omits_n_jobs(self, tmp_path: Path) -> None:
+        """Confirm that the runtime preparation worker count is
+        absent from new artifact metadata.
+        """
         import json
 
         basis = PBasexBasis(
@@ -2054,6 +2179,9 @@ class TestPBasexBasisPersistence:
         self,
         tmp_path: Path,
     ) -> None:
+        """Load legacy metadata containing n_jobs and check that
+        saving does not persist it again.
+        """
         import json
 
         basis = PBasexBasis(
@@ -2097,6 +2225,9 @@ class TestJoblibParallel:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> Path:
+        """Arrange for the parallel scratch allocator to use a known
+        directory for cleanup assertions.
+        """
         import tempfile
 
         temp_dir = tmp_path / "parallel-temp"
@@ -2109,6 +2240,9 @@ class TestJoblibParallel:
         basis: PBasexBasis,
         temp_dir: Path,
     ) -> None:
+        """Check temporary storage removal and configured state, then
+        verify preparation can be retried.
+        """
         assert not temp_dir.exists()
         assert basis._state is _BasisState.CONFIGURED
         assert basis._projected is None
@@ -2131,6 +2265,9 @@ class TestJoblibParallel:
             n_centers: int,
             n_jobs: int,
         ) -> list[tuple[int, int, int]]:
+            """Record the selected Legendre degrees passed to the
+            shared task queue builder.
+            """
             order_tuple = tuple(int(order) for order in legendre_orders)
             submitted_orders.append(order_tuple)
             return original_build(order_tuple, n_centers, n_jobs)
@@ -2146,17 +2283,31 @@ class TestJoblibParallel:
         original_parallel = joblib.Parallel
 
         class _InstrumentedParallel:
+            """Record Joblib construction and dispatch while still
+            executing real tasks.
+            """
+
             def __init__(self, **kwargs: object) -> None:
+                """Capture Joblib constructor options and initialize
+                the real Parallel instance.
+                """
                 parallel_constructor_calls.append(kwargs)
                 self._real = original_parallel(**kwargs)
 
             def __enter__(self) -> object:
+                """Return the test dispatcher for the active Parallel context."""
                 return self
 
             def __exit__(self, *args: object) -> object:
+                """Close the real Joblib context and forward its
+                exception handling result.
+                """
                 return self._real.__exit__(*args)
 
             def __call__(self, tasks: object) -> object:
+                """Record one dispatch call and forward the wrapped
+                worker tasks to Joblib.
+                """
                 nonlocal parallel_invocation_count
                 parallel_invocation_count += 1
                 return self._real.__call__(tasks)
@@ -2193,9 +2344,15 @@ class TestJoblibParallel:
         n_centers: int,
         effective_workers: int,
     ) -> None:
+        """Check that per-order task ranges cover every center
+        exactly once within width bounds.
+        """
         from pypbasex.basis_model import _build_parallel_tasks, _radial_work_prefix
 
         def fixed_effective_n_jobs(requested_n_jobs: int) -> int:
+            """Check the original worker request and return a
+            controlled effective parallel count.
+            """
             assert requested_n_jobs == n_jobs
             return effective_workers
 
@@ -2238,6 +2395,9 @@ class TestJoblibParallel:
         monkeypatch: pytest.MonkeyPatch,
         n_jobs: int,
     ) -> None:
+        """Check that costlier tasks appear first and different
+        Legendre degrees are interleaved.
+        """
         from pypbasex.basis_model import _build_parallel_tasks, _radial_work_prefix
 
         monkeypatch.setattr("joblib.effective_n_jobs", lambda n_jobs: 2)
@@ -2257,6 +2417,9 @@ class TestJoblibParallel:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """Compare estimated work per center partition against
+        uniform-width partitioning.
+        """
         from pypbasex.basis_model import _build_parallel_tasks
 
         n_centers = 512
@@ -2266,6 +2429,9 @@ class TestJoblibParallel:
         tasks = _build_parallel_tasks([0], n_centers=n_centers, n_jobs=-2)
 
         def cumulative_cost(stop: int) -> int:
+            """Compute cumulative scheduling cost as the sum of
+            squared one-based center indices.
+            """
             return stop * (stop + 1) * (2 * stop + 1) // 6
 
         task_costs = [
@@ -2289,10 +2455,18 @@ class TestJoblibParallel:
         zero_fill_detected = [False]
 
         class _NoZeroFillMemmap(np.ndarray):  # type: ignore[type-misc]
+            """Wrap a memmap so the test can detect attempts to
+            initialize the whole array at once.
+            """
+
             def flush(self) -> None:
+                """Accept the worker's flush call without flushing test storage."""
                 return None
 
             def __setitem__(self, key: object, value: object) -> None:
+                """Reject whole-array writes and forward slice
+                assignments to the wrapped array.
+                """
                 if key == slice(None):
                     zero_fill_detected[0] = True
                     raise AssertionError("coordinator zero-fill detected")
@@ -2305,6 +2479,9 @@ class TestJoblibParallel:
             shape: object = None,
             **kwargs: object,
         ) -> object:
+            """Track created memmaps and wrap writable allocation
+            results in the zero-fill guard.
+            """
             arr = original_open_memmap(
                 filename, mode=mode, dtype=dtype, shape=shape, **kwargs
             )
@@ -2321,16 +2498,29 @@ class TestJoblibParallel:
         submitted_tasks: list[tuple] = []
 
         class _ImmediateParallel:
+            """Execute delayed jobs locally to inspect when projected
+            orders have been allocated.
+            """
+
             def __init__(self, **kwargs: object) -> None:
+                """Accept Joblib constructor options for the
+                synchronous fake dispatcher.
+                """
                 pass
 
             def __enter__(self) -> "_ImmediateParallel":
+                """Return the synchronous dispatcher for the active context."""
                 return self
 
             def __exit__(self, *args: object) -> object:
+                """Leave the dispatch context without suppressing errors."""
                 return None
 
             def __call__(self, delayed_calls: object) -> object:
+                """Check preallocation and execute each delayed task
+                immediately with its supplied arguments.
+                """
+
                 # Materialize the delayed tuples
 
                 tasks = list(delayed_calls)
@@ -2444,6 +2634,9 @@ class TestJoblibParallel:
             shape: object = None,
             **kwargs: object,
         ) -> object:
+            """Fail during writable memmap allocation after
+            recording allocation attempts.
+            """
             nonlocal wplus_calls
             if mode == "w+":
                 wplus_calls += 1
@@ -2480,6 +2673,7 @@ class TestJoblibParallel:
         import pypbasex.basis_model as _bm
 
         def failing_worker(**kwargs: object) -> object:
+            """Inject a worker exception during parallel projected block generation."""
             raise RuntimeError("worker failed")
 
         monkeypatch.setattr(_bm, "_parallel_worker", failing_worker)
@@ -2507,6 +2701,9 @@ class TestJoblibParallel:
         import pypbasex.basis_model as _bm
 
         def failing_csr(*args: object, **kwargs: object) -> object:
+            """Inject a CSR conversion failure after the dense
+            parallel work completes.
+            """
             raise ValueError("CSR conversion failed")
 
         monkeypatch.setattr(_bm, "csr_array", failing_csr)
@@ -2534,16 +2731,22 @@ class TestJoblibParallel:
         import joblib
 
         class _InterruptParallel:
+            """Simulate interruption during parallel dispatch to exercise rollback."""
+
             def __init__(self, **kwargs: object) -> None:
+                """Accept the same constructor keywords as a Joblib dispatcher."""
                 pass
 
             def __enter__(self) -> "_InterruptParallel":
+                """Return the dispatcher that simulates interruption."""
                 return self
 
             def __exit__(self, *args: object) -> object:
+                """Leave the dispatch context without suppressing the interruption."""
                 return None
 
             def __call__(self, tasks: object) -> object:
+                """Raise KeyboardInterrupt when the test attempts to dispatch tasks."""
                 raise KeyboardInterrupt
 
         monkeypatch.setattr(joblib, "Parallel", _InterruptParallel)
@@ -2573,14 +2776,25 @@ class TestJoblibParallel:
         original = joblib.parallel_config
 
         class _Instrumented:
+            """Record process backend settings while preserving
+            Joblib's configuration behavior.
+            """
+
             def __init__(self, **kwargs: object) -> None:
+                """Capture the supplied Joblib configuration options
+                and create the real context.
+                """
                 calls.append(kwargs)
                 self._ctx = original(**kwargs)
 
             def __enter__(self) -> object:
+                """Enter the wrapped Joblib configuration context."""
                 return self._ctx.__enter__()
 
             def __exit__(self, *args: object) -> object:
+                """Exit the wrapped Joblib configuration context and
+                forward its result.
+                """
                 return self._ctx.__exit__(*args)
 
         monkeypatch.setattr(joblib, "parallel_config", _Instrumented)
@@ -2638,6 +2852,7 @@ class TestJoblibParallel:
         blocked = False
 
         def _guard(name, *args, **kwargs):  # type: ignore[no-untyped-def]
+            """Reject any Joblib import made while resolving the serial worker count."""
             nonlocal blocked
             if name == "joblib":
                 blocked = True
@@ -2655,6 +2870,9 @@ class TestJoblibParallel:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """Check that parallel preparation merges worker counts
+        into full column progress.
+        """
         import pypbasex.basis_model as basis_module
 
         created: list[_RecordingReporter] = []
@@ -2665,6 +2883,9 @@ class TestJoblibParallel:
             *,
             total: int | None,
         ) -> _RecordingReporter:
+            """Save a reporter for asserting the column total and
+            increments after prepare.
+            """
             reporter = _RecordingReporter(total)
             created.append(reporter)
             return reporter
@@ -2689,6 +2910,9 @@ class TestJoblibParallel:
         assert created[0].increments == [1] * 8
 
     def test_parallel_worker_returns_flushed_column_count(self, tmp_path) -> None:
+        """Write a projected column slice and verify that the worker
+        reports the number of flushed columns.
+        """
         from pypbasex.basis_model import _parallel_worker
         from pypbasex.geometry import DetectorGeometry, polar_sampling_grid
 

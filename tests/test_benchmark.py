@@ -128,7 +128,10 @@ def test_benchmark_smoke_release_rule_eval_fields(tmp_path: Path) -> None:
 
 
 def test_benchmark_smoke_rank_uses_numerical_threshold(tmp_path: Path) -> None:
-    """Benchmark rank must use numerical rank threshold, not s > 0."""
+    """Check the reported numerical-rank field in the polar smoke case.
+
+    Require the JSON model summary to contain rank as a nonnegative integer.
+    """
     json_path = tmp_path / "rank_results.json"
     result = subprocess.run(
         [

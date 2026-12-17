@@ -35,7 +35,12 @@ MATHJAX_FILES = (
 
 
 def resolve_locale(cli_locale: str | None) -> str | None:
-    """Resolve a single target edition from CLI or READTHEDOCS_LANGUAGE, if set."""
+    """Resolve the manual edition from the CLI or the Read the Docs environment.
+
+    An explicit CLI locale takes precedence. Return None when no locale is set,
+    so the caller builds every edition. Raise ValueError for an unknown
+    READTHEDOCS_LANGUAGE value.
+    """
     if cli_locale is not None:
         return cli_locale
     rtd_language = os.environ.get("READTHEDOCS_LANGUAGE", "").strip().lower()
@@ -50,7 +55,11 @@ def resolve_locale(cli_locale: str | None) -> str | None:
 
 
 def get_mathjax(directory: Path, offline_archive: Path | None) -> None:
-    """Unpack the pinned SVG math renderer and its license, not the full SDK."""
+    """Extract the pinned MathJax SVG renderer and license to ``directory``.
+
+    Read the local archive when supplied, otherwise fetch the pinned tarball.
+    Verify its SHA-256 hash before copying the selected files.
+    """
     if offline_archive is None:
         with urlopen(MATHJAX_URL, timeout=60) as response:
             archive = response.read()
@@ -70,6 +79,11 @@ def get_mathjax(directory: Path, offline_archive: Path | None) -> None:
 
 
 def build_html(locale: str, destination: Path, doctrees: Path, assets: Path) -> None:
+    """Build one manual edition into ``destination`` and attach MathJax assets.
+
+    Use the configured locale language and ``doctrees`` cache. Sphinx warnings
+    fail the build before assets are copied.
+    """
     subprocess.run(
         [
             sys.executable,
@@ -93,7 +107,11 @@ def build_html(locale: str, destination: Path, doctrees: Path, assets: Path) -> 
 
 
 def build_pdf(locale: str, destination: Path, work: Path) -> None:
-    """Run Sphinx's standard latexpdf target, then publish the finished PDF."""
+    """Build a PDF for one manual edition and copy it into ``destination``.
+
+    Run the Sphinx latexpdf target under ``work`` with warnings treated as
+    errors and a noninteractive LaTeX default.
+    """
     env = os.environ.copy()
     env.setdefault("LATEXOPTS", "-interaction=nonstopmode -halt-on-error")
     subprocess.run(
@@ -126,6 +144,12 @@ def build_site(
     html_only: bool = False,
     pdf_only: bool = False,
 ) -> None:
+    """Build one manual edition or all three into the output directory.
+
+    Set locale to place a single edition at the output root. Use html_only or
+    pdf_only to select one format. HTML builds use the pinned MathJax archive,
+    and intermediate assets and build trees are stored in a temporary directory.
+    """
     output.mkdir(parents=True, exist_ok=True)
     single_edition = locale is not None
     locales = (locale,) if single_edition else tuple(EDITIONS)
@@ -153,6 +177,11 @@ def build_site(
 
 
 def write_home(output: Path) -> None:
+    """Write the multilingual landing page to ``output/index.html``.
+
+    Redirect browsers to the English edition and provide links to all three local
+    editions. The output directory must already exist.
+    """
     (output / "index.html").write_text(
         """<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>pypBasex documentation</title>
@@ -166,6 +195,11 @@ def write_home(output: Path) -> None:
 
 
 def main() -> None:
+    """Parse the manual build options and run the requested edition builds.
+
+    Resolve the locale, output directory and optional local MathJax archive.
+    The HTML-only and PDF-only flags are mutually exclusive.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("_build/manual"))
     parser.add_argument(

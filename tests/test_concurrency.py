@@ -16,6 +16,9 @@ def test_one_active_prepare_per_basis() -> None:
     results: list[object] = []
 
     def worker() -> None:
+        """Invoke preparation on the shared basis and record the
+        result or the raised error.
+        """
         try:
             results.append(basis.prepare())
         except Exception as e:
@@ -43,6 +46,9 @@ def test_concurrent_factorize_independent() -> None:
     models: list[object] = []
 
     def worker(orders: list[int]) -> None:
+        """Factorize the shared basis with this thread's selection
+        and collect the resulting model.
+        """
         try:
             models.append(basis.factorize(legendre_orders=orders))
         except Exception as e:
@@ -70,6 +76,9 @@ def test_concurrent_transform_one_model() -> None:
     errors: list[Exception] = []
 
     def worker() -> None:
+        """Transform the detector image with the shared model and
+        collect this thread's result.
+        """
         try:
             model.transform(np.ones((10, 10)))
         except Exception as e:
@@ -96,6 +105,9 @@ def test_concurrent_save_single_winner(tmp_path) -> None:  # type: ignore[no-unt
     lock = threading.Lock()
 
     def worker() -> None:
+        """Race to publish the shared basis at one path, recording
+        success or FileExistsError.
+        """
         nonlocal successes, file_errors
         try:
             basis.save(target)
@@ -125,12 +137,14 @@ def test_save_and_factorize_concurrently(tmp_path) -> None:  # type: ignore[no-u
     models: list[object] = []
 
     def do_save() -> None:
+        """Save the ready basis to disk while the other thread factorizes it."""
         try:
             basis.save(target)
         except Exception as e:
             errors.append(e)
 
     def do_factorize() -> None:
+        """Factorize the ready basis while the other thread saves it."""
         try:
             models.append(basis.factorize())
         except Exception as e:
@@ -169,6 +183,9 @@ def test_concurrent_prepare_shares_failure() -> None:
     waiters_cond = threading.Condition()
 
     def failing_projection(*args: object, **kwargs: object) -> object:
+        """Block until other callers can join the preparation,
+        then raise the injected error.
+        """
         nonlocal call_count
         call_count += 1
         leader_inside.set()
@@ -176,6 +193,9 @@ def test_concurrent_prepare_shares_failure() -> None:
         raise RuntimeError("simulated projection failure")
 
     def counting_result(self: Future) -> object:  # type: ignore[type-arg]
+        """Count followers entering the shared Future before
+        waiting for its real result.
+        """
         nonlocal waiters_blocked
         with waiters_cond:
             waiters_blocked += 1
@@ -190,6 +210,9 @@ def test_concurrent_prepare_shares_failure() -> None:
     all_threads: list[threading.Thread] = []
 
     def waiter() -> None:
+        """Call prepare as a follower and capture the exception
+        propagated from the leader.
+        """
         try:
             basis.prepare()
         except Exception as e:
@@ -265,6 +288,9 @@ def test_save_atomic_observer_never_sees_empty_target(
     rename_called = False
 
     def assert_rename(src: str, dst: str) -> None:
+        """Inspect the staged basis at the publication boundary before
+        delegating to the real rename.
+        """
         nonlocal rename_called
         rename_called = True
         # Before rename, dst must NOT exist (never an empty partial target).
@@ -294,6 +320,9 @@ def test_save_atomic_observer_never_sees_empty_target(
     rename_called = False
 
     def assert_model_rename(src: str, dst: str) -> None:
+        """Inspect the staged model at the publication boundary before
+        delegating to the real rename.
+        """
         nonlocal rename_called
         rename_called = True
         assert not os_module.path.exists(dst)
@@ -337,6 +366,10 @@ def test_two_basis_instances_save_to_same_target_one_wins(
     rename_barrier = threading.Barrier(2)
 
     def coordinated_rename(src: str, dst: str) -> None:
+        """Wait for both basis saves to finish staging before
+        allowing atomic publication.
+        """
+
         # Both threads rendezvous before any rename executes.
         rename_barrier.wait()
         _original_rename(src, dst)
@@ -348,6 +381,7 @@ def test_two_basis_instances_save_to_same_target_one_wins(
     lock = threading.Lock()
 
     def worker(basis: PBasexBasis) -> None:
+        """Save this basis instance to the shared target and count the race outcome."""
         nonlocal successes, file_errors
         try:
             basis.save(target)
@@ -388,6 +422,9 @@ def test_two_model_instances_save_to_same_target_one_wins(
     rename_barrier = threading.Barrier(2)
 
     def coordinated_rename(src: str, dst: str) -> None:
+        """Wait for both model saves to finish staging before
+        allowing atomic publication.
+        """
         rename_barrier.wait()
         _original_rename(src, dst)
 
@@ -398,6 +435,7 @@ def test_two_model_instances_save_to_same_target_one_wins(
     lock = threading.Lock()
 
     def worker(model: object) -> None:
+        """Save this model instance to the shared target and count the race outcome."""
         nonlocal successes, file_errors
         try:
             model.save(target)  # type: ignore[union-attr]
@@ -437,6 +475,9 @@ def test_one_physical_load_for_same_order_two_callers(tmp_path, monkeypatch) -> 
     physical_loads: list[str] = []
 
     def instrumented_load_npz(fname: str) -> object:
+        """Count physical CSR reads so concurrent access to one order can
+        be distinguished from cache hits.
+        """
         with load_count_lock:
             physical_loads.append(fname)
         return original_load_npz(fname)
@@ -447,6 +488,9 @@ def test_one_physical_load_for_same_order_two_callers(tmp_path, monkeypatch) -> 
     errors: list[Exception] = []
 
     def worker() -> None:
+        """Request the same projected order as the other thread and
+        record the array or exception.
+        """
         try:
             barrier.wait()
             loaded.factorize(legendre_orders=[0])
@@ -483,6 +527,9 @@ def test_concurrent_physical_loads_for_different_orders(tmp_path, monkeypatch) -
     physical_loads: list[str] = []
 
     def instrumented_load_npz(fname: str) -> object:
+        """Count and synchronize physical CSR reads so distinct
+        orders must load concurrently.
+        """
         with load_count_lock:
             physical_loads.append(fname)
         return original_load_npz(fname)
@@ -492,6 +539,9 @@ def test_concurrent_physical_loads_for_different_orders(tmp_path, monkeypatch) -
     errors: list[Exception] = []
 
     def worker(order_subset: list[int]) -> None:
+        """Request this thread's projected order and collect any
+        error from concurrent loading.
+        """
         try:
             loaded.factorize(legendre_orders=order_subset)
         except Exception as e:
@@ -531,6 +581,7 @@ def test_preserve_loaded_orders_when_another_order_fails(tmp_path, monkeypatch) 
     original_load_npz = bm.load_npz
 
     def failing_load_npz(fname: str) -> object:
+        """Raise on the order-two file while delegating other reads to SciPy."""
         if "order_2" in fname:
             from pypbasex.errors import PBasexArtifactIntegrityError
 
@@ -553,6 +604,9 @@ def test_preserve_loaded_orders_when_another_order_fails(tmp_path, monkeypatch) 
 def test_concurrent_prepare_creates_only_leader_reporter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check that concurrent prepare callers share a single progress
+    reporter created by the leader.
+    """
     import pypbasex.basis_model as basis_module
 
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=1)
@@ -560,16 +614,28 @@ def test_concurrent_prepare_creates_only_leader_reporter(
     created_lock = threading.Lock()
 
     class Reporter:
+        """Provide an inert progress context whose creation can
+        be counted across threads.
+        """
+
         def __enter__(self) -> "Reporter":
+            """Return this inert reporter to the caller's preparation context."""
             return self
 
         def __exit__(self, *args: object) -> bool:
+            """Let any error from preparation propagate to the concurrent caller."""
             return False
 
         def advance(self, completed: int) -> None:
+            """Accept a column count without recording it in the
+            leader-election test.
+            """
             return None
 
     def factory(*args: object, **kwargs: object) -> Reporter:
+        """Create an inert reporter and record the factory call
+        for the shared preparation.
+        """
         reporter = Reporter()
         with created_lock:
             created.append(reporter)
@@ -613,6 +679,7 @@ def test_concurrent_transforms_perform_one_physical_load_per_order(
     original_load = scipy.sparse.load_npz
 
     def recording_load(path: str) -> object:
+        """Count physical file loads under the lock before delegating to SciPy."""
         with lock:
             physical_loads.append(path)
         return original_load(path)
@@ -620,6 +687,9 @@ def test_concurrent_transforms_perform_one_physical_load_per_order(
     monkeypatch.setattr(scipy.sparse, "load_npz", recording_load)
 
     def do_transform() -> None:
+        """Transform the test image on a shared artifact-backed
+        model and collect the outcome.
+        """
         try:
             barrier.wait()
             loaded.transform(np.ones((10, 10)), progress=False)
@@ -640,6 +710,9 @@ def test_concurrent_transforms_perform_one_physical_load_per_order(
 def test_prepare_leader_n_jobs_controls_shared_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check that a serial prepare leader controls the shared work when
+    a follower requests parallelism.
+    """
     basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
     leader_inside = threading.Event()
     release_leader = threading.Event()
@@ -655,6 +728,9 @@ def test_prepare_leader_n_jobs_controls_shared_work(
         *,
         on_columns_completed,
     ):
+        """Pause the leader in serial preparation so the follower
+        can request the same basis.
+        """
         paths.append("serial")
         leader_inside.set()
         assert release_leader.wait(timeout=2)
@@ -664,10 +740,16 @@ def test_prepare_leader_n_jobs_controls_shared_work(
         )
 
     def forbidden_parallel(self: PBasexBasis, **kwargs):
+        """Signal a test failure if the follower starts a
+        second, parallel preparation.
+        """
         paths.append("parallel")
         raise AssertionError("waiter started a second preparation")
 
     def signaling_result(self: Future, timeout=None):
+        """Signal that the follower reached the shared Future, then
+        obtain the leader's result.
+        """
         waiter_inside.set()
         return original_result(self, timeout)
 
@@ -676,6 +758,7 @@ def test_prepare_leader_n_jobs_controls_shared_work(
     monkeypatch.setattr(Future, "result", signaling_result)
 
     def worker(n_jobs: int) -> None:
+        """Call prepare with this thread's worker count and collect the outcome."""
         try:
             results.append(basis.prepare(n_jobs=n_jobs))
         except Exception as exc:

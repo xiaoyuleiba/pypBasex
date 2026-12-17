@@ -26,7 +26,10 @@ from pypbasex.errors import (
 
 
 def _path_is_symlink(p: Path) -> bool:
-    """Return True if *p* is any kind of symlink (including dangling)."""
+    """Check whether an artifact path is a symbolic link, including dangling links.
+
+    Treat an OSError during inspection as a link so callers reject the path.
+    """
     try:
         return p.is_symlink()
     except OSError:
@@ -34,7 +37,11 @@ def _path_is_symlink(p: Path) -> bool:
 
 
 def sha256_hex(file_path: Path) -> str:
-    """Return the SHA-256 hex digest of *file_path* contents."""
+    """Return the lowercase, 64-character SHA-256 digest of a file.
+
+    Read the byte contents in 1 MiB chunks. File open and read errors propagate
+    to the caller.
+    """
     hasher = hashlib.sha256()
     with open(file_path, "rb") as fh:
         while True:
@@ -164,7 +171,11 @@ def basis_required_files(
     sampling: str,
     legendre_orders: list[int],
 ) -> set[str]:
-    """Return the exact set of digest keys required for a basis artifact."""
+    """Return the artifact-relative paths required by the basis digest manifest.
+
+    Include the radial centers, arrays for the selected ``sampling`` grid and
+    one projected CSR archive per Legendre order.
+    """
     files = {"radial_centers.npy"}
     if sampling == "polar":
         files.update(_POLAR_GRID_FILES)
@@ -181,7 +192,11 @@ def model_required_files(
     has_row_mask: bool,
     legendre_orders: list[int],
 ) -> set[str]:
-    """Return the exact set of digest keys required for a model artifact."""
+    """Return the artifact-relative paths required by the model digest manifest.
+
+    Include the basis and grid payload, weights, the factor trio in the selected
+    compression format, and the optional fit-row mask.
+    """
     files = {"radial_centers.npy", "weights.npy"}
     if compression == "compressed":
         files.update(_MODEL_FACTOR_COMPRESSED)
@@ -273,16 +288,27 @@ def _validate_relative_path(rel_path: str) -> str:
 
 
 def write_metadata_json(metadata_path: Path, metadata: dict[str, object]) -> None:
-    """Write *metadata* as canonical JSON with sorted keys, no NaN/Inf, UTF-8."""
+    """Write UTF-8 metadata with sorted keys, two-space indentation and a final newline.
+
+    Open ``metadata_path`` for writing. Values must be JSON-serializable and
+    all floating-point entries must be finite.
+    """
     with open(metadata_path, "w", encoding="utf-8") as fh:
         json.dump(metadata, fh, indent=2, sort_keys=True, allow_nan=False)
         fh.write("\n")
 
 
 def _reject_non_finite_json_constants(obj: object) -> object:
-    """Recursively raise ``PBasexArtifactFormatError`` on any non-finite float."""
+    """Check decoded JSON metadata and return the original object.
+
+    Visit mapping values and sequence elements at every depth. Raise
+    PBasexArtifactFormatError if any float is NaN or infinite.
+    """
 
     def _check(value: object) -> None:
+        """Reject non-finite floats anywhere in this value's
+        nested dicts or sequences.
+        """
         if isinstance(value, float) and not np.isfinite(value):
             raise PBasexArtifactFormatError(
                 f"metadata contains non-finite JSON constant: {value!r}"
@@ -361,7 +387,11 @@ def validate_artifact_metadata(
 
 
 def validate_canonical_legendre_orders(value: object) -> np.ndarray:
-    """Return artifact Legendre orders after requiring canonical list form."""
+    """Validate the stored JSON array of Legendre degrees and return it as int64.
+
+    Require a nonempty list of nonnegative integers in strictly increasing
+    order. Malformed or noncanonical lists raise PBasexArtifactFormatError.
+    """
     from pypbasex.basis import canonicalize_legendre_orders
 
     if not isinstance(value, list):
@@ -518,7 +548,11 @@ def cross_validate_polar_coordinates(
     n_theta: int,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> None:
-    """Build canonical polar grid from *geometry* and compare against *loaded_grid*."""
+    """Compare loaded polar-grid arrays to the canonical geometry-derived coordinates.
+
+    Build the grid with ``n_theta`` angles and the configured dtype. Require exact
+    agreement for radii, angles, rows and both sets of column coordinates.
+    """
     from pypbasex.geometry import PolarSamplingGrid, polar_sampling_grid
 
     assert isinstance(loaded_grid, PolarSamplingGrid)
@@ -537,7 +571,11 @@ def cross_validate_cartesian_coordinates(
     geometry: object,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> None:
-    """Build canonical Cartesian grid from *geometry* and compare against *loaded_grid*."""
+    """Compare loaded right-half Cartesian grid arrays to canonical coordinates.
+
+    Rebuild the grid at the configured geometry and dtype. Require exact
+    agreement for coordinates, reflected columns, radii, cosines and validity.
+    """
     from pypbasex.sampling import CartesianSamplingGrid, cartesian_sampling_grid
 
     assert isinstance(loaded_grid, CartesianSamplingGrid)
@@ -559,7 +597,10 @@ def cross_validate_cartesian_coordinates(
 
 
 def freeze_grid_arrays(grid: object) -> None:
-    """Make every array owned by a supported sampling grid read-only."""
+    """Mark the NumPy arrays of a polar or Cartesian grid as read-only in place.
+
+    Use when publishing a validated grid. Objects of other types are ignored.
+    """
     from pypbasex.geometry import PolarSamplingGrid
     from pypbasex.sampling import CartesianSamplingGrid
 
@@ -591,7 +632,11 @@ def write_polar_grid_files(
     grid: object,  # PolarSamplingGrid
     digests: dict[str, str],
 ) -> None:
-    """Write polar sampling-grid ``.npy`` files into *grid_dir*, updating *digests*."""
+    """Write one pickle-free NPY file for each array in a polar sampling grid.
+
+    Use the existing ``grid_dir`` directory and add SHA-256 entries keyed by
+    ``sampling_grid/<filename>`` to ``digests`` as files are written.
+    """
     from pypbasex.geometry import PolarSamplingGrid
 
     assert isinstance(grid, PolarSamplingGrid)
@@ -608,7 +653,11 @@ def write_cartesian_grid_files(
     grid: object,  # CartesianSamplingGrid
     digests: dict[str, str],
 ) -> None:
-    """Write Cartesian sampling-grid ``.npy`` files, updating *digests*."""
+    """Write one pickle-free NPY file for each array in a Cartesian sampling grid.
+
+    Include the valid-pixel mask and reflected columns. Add SHA-256 entries
+    keyed by ``sampling_grid/<filename>`` to the supplied digest mapping.
+    """
     from pypbasex.sampling import CartesianSamplingGrid
 
     assert isinstance(grid, CartesianSamplingGrid)
@@ -638,7 +687,11 @@ def _build_arrays_entry(
     *,
     finite: bool = True,
 ) -> dict[str, object]:
-    """Return a canonical 'arrays' entry for *arr*."""
+    """Describe an array in the artifact's arrays manifest.
+
+    Return its logical layout, shape as a list, dtype string including byte
+    order and caller-supplied finiteness declaration.
+    """
     return {
         "layout": layout,
         "shape": list(arr.shape),
@@ -652,7 +705,11 @@ def _check_array_metadata(
     fname: str,
     expected: dict[str, object],
 ) -> None:
-    """Raise ``PBasexArtifactFormatError`` if *actual* doesn't match *expected*."""
+    """Validate a loaded array against its manifest entry.
+
+    Check descriptor structure, shape, dtype and finiteness where required by
+    the layout. Raise PBasexArtifactFormatError using ``fname`` as the label.
+    """
     # Always validate field types in expected
     _validate_arrays_entry_structure(expected)
 
@@ -857,7 +914,13 @@ def strict_load_cartesian_grid(
     origin_column: float,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> object:
-    """Load a ``CartesianSamplingGrid`` using strict validation."""
+    """Load the right-half Cartesian sampling grid from validated array entries.
+
+    Derive expected shape as ``(n_rows, n_cols - ceil(origin_column))``. Require
+    five floating-point coordinate arrays of the configured dtype and a
+    Boolean validity mask of that shape. Invalid metadata or arrays raise
+    PBasexArtifactFormatError.
+    """
     from math import ceil
 
     from pypbasex.sampling import CartesianSamplingGrid

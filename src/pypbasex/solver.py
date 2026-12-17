@@ -17,6 +17,11 @@ def _readonly_copy(
     *,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> NDArray[np.floating]:
+    """Copy array-like values to the requested floating dtype and freeze them.
+
+    Return a new, read-only ndarray with the original shape, independent of the
+    source's memory and writeability.
+    """
     result = np.array(values, dtype=dtype, copy=True)
     result.setflags(write=False)
     return result

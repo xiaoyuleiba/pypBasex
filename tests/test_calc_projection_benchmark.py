@@ -15,6 +15,9 @@ SCRIPT = (
 
 
 def test_calc_projection_parallel_benchmark_smoke(tmp_path: Path) -> None:
+    """Run the projection CLI smoke case and verify the JSON for polar
+    and subpixel Cartesian workloads.
+    """
     source = SCRIPT.read_text()
     assert "model.project(result, n_jobs=worker_count, progress=False)" in source
     assert "def _project_coordinate_block" not in source

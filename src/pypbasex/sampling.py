@@ -18,6 +18,11 @@ def _finite_image(
     *,
     dtype: np.dtype[np.float32] | np.dtype[np.float64],
 ) -> NDArray[np.floating]:
+    """Convert an image to a finite array of the requested floating dtype.
+
+    Return a two-dimensional (row, column) array. Raise ValueError for a
+    different rank or any NaN or infinity.
+    """
     values = np.asarray(image, dtype=dtype)
     if values.ndim != 2:
         raise ValueError("image must be two-dimensional")
@@ -31,6 +36,11 @@ def _coordinates_are_covered(
     rows: NDArray[np.floating],
     columns: NDArray[np.floating],
 ) -> bool:
+    """Check that all sample positions fall inside the image's pixel bounds.
+
+    For nonempty coordinate arrays, require rows in [0, n_rows - 1] and
+    columns in [0, n_columns - 1], including fractional positions and endpoints.
+    """
     return bool(
         np.min(rows) >= 0.0
         and np.max(rows) <= image.shape[0] - 1
@@ -44,7 +54,11 @@ def _sample(
     rows: NDArray[np.floating],
     columns: NDArray[np.floating],
 ) -> NDArray[np.floating]:
-    """Apply cubic interpolation with a constant zero outside the image."""
+    """Evaluate an image at matching row and column coordinate arrays.
+
+    Return samples with the coordinate arrays' shape. Use cubic spline
+    interpolation at fractional positions and zero outside the image bounds.
+    """
     coordinates = np.stack((rows, columns))
     return map_coordinates(
         image,

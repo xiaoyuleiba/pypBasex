@@ -20,6 +20,9 @@ from pypbasex.sampling import CartesianSamplingGrid
 
 
 def _prepare_basis(**kwargs: object) -> PBasexBasis:
+    """Prepare a small reusable basis for model tests,
+    applying the caller's overrides.
+    """
     defaults: dict[str, object] = {
         "image_shape": (10, 10),
         "legendre_orders": [0, 2],
@@ -34,19 +37,24 @@ def _prepare_basis(**kwargs: object) -> PBasexBasis:
 
 
 class TestPBasexConstruction:
+    """Exercise model construction and ownership of model state after factorization."""
+
     def test_model_created_via_factorize(self) -> None:
+        """Obtain a PBasex model through factorization of a prepared basis."""
         basis = _prepare_basis()
         model = basis.factorize()
         assert isinstance(model, PBasex)
         assert model.sampling == "polar"
 
     def test_model_is_immutable(self) -> None:
+        """Verify that assigning a new sampling mode raises AttributeError."""
         basis = _prepare_basis()
         model = basis.factorize()
         with pytest.raises(AttributeError, match="immutable"):
             model.sampling = "cartesian"
 
     def test_model_owns_svd_factors_and_weights(self) -> None:
+        """Check that each model owns its SVD factors and immutable solver weights."""
         basis = _prepare_basis()
         model = basis.factorize()
         assert model.factors is not None
@@ -62,6 +70,9 @@ class TestPBasexConstruction:
             assert not arr.flags.writeable
 
     def test_model_owns_projection_integration_settings(self) -> None:
+        """Check transfer of the Gaussian and line-of-sight integration
+        settings from basis to model.
+        """
         basis = _prepare_basis(
             projection_step=0.05,
             projection_cutoff=8.0,
@@ -72,13 +83,21 @@ class TestPBasexConstruction:
 
 
 class TestPBasexTransform:
+    """Exercise inversion, native fitted input, slice
+    reconstruction and output progress.
+    """
+
     def test_transform_returns_pbasexresult(self) -> None:
+        """Check that transforming a detector image yields a
+        PBasexResult with coefficient data.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         assert isinstance(result, PBasexResult)
 
     def test_transform_with_rcond(self) -> None:
+        """Apply an explicit relative singular-value threshold during inversion."""
         basis = _prepare_basis()
         model = basis.factorize()
         result_default = model.transform(np.ones((10, 10)), progress=False)
@@ -86,6 +105,9 @@ class TestPBasexTransform:
         assert result_default.coefficients.shape == result_trunc.coefficients.shape
 
     def test_transform_defaults_to_fitted_outputs_and_slice(self) -> None:
+        """Check that the default transform includes the native
+        fitted input and Cartesian slice.
+        """
         model = _prepare_basis().factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         assert result.fitted_input.ndim == 2
@@ -93,6 +115,9 @@ class TestPBasexTransform:
         assert not hasattr(result, "reconstructed")
 
     def test_transform_can_skip_slice_only(self) -> None:
+        """Disable reconstruction and verify that the native
+        fitted input is still computed.
+        """
         model = _prepare_basis().factorize()
         result = model.transform(
             np.ones((10, 10)),
@@ -103,6 +128,9 @@ class TestPBasexTransform:
         assert result.sliced is None
 
     def test_transform_sliced_by_default(self) -> None:
+        """Check that default reconstruction produces a
+        detector-shaped central slice.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
@@ -110,12 +138,16 @@ class TestPBasexTransform:
         assert result.sliced.shape == (10, 10)
 
     def test_transform_rejects_wrong_shape_image(self) -> None:
+        """Reject input whose row-column dimensions differ from
+        the configured detector.
+        """
         basis = _prepare_basis(image_shape=(10, 10))
         model = basis.factorize()
         with pytest.raises(ValueError, match="shape"):
             model.transform(np.ones((8, 8)), progress=False)
 
     def test_transform_polar_and_cartesian(self) -> None:
+        """Exercise transformations on both polar and Cartesian sampling models."""
         for sampling in ("polar", "cartesian"):
             basis = _prepare_basis(sampling=sampling)
             model = basis.factorize()
@@ -123,12 +155,16 @@ class TestPBasexTransform:
             assert result.coefficients.shape[0] == 2
 
     def test_transform_float32_end_to_end(self) -> None:
+        """Check that a float32 model and image produce float32 inversion arrays."""
         basis = _prepare_basis(dtype=np.float32)
         model = basis.factorize()
         result = model.transform(np.ones((10, 10), dtype=np.float32), progress=False)
         assert result.coefficients.dtype == np.float32
 
     def test_transform_preserves_weight_immutability(self) -> None:
+        """Check that transforming an image leaves the model's
+        read-only weight vector unchanged.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         result1 = model.transform(np.ones((10, 10)), progress=False)
@@ -136,6 +172,9 @@ class TestPBasexTransform:
         np.testing.assert_array_equal(result1.coefficients, result2.coefficients)
 
     def test_model_owns_projected_basis_without_retaining_source_basis(self) -> None:
+        """Verify that the model retains the projected arrays it needs
+        without retaining the source basis.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         expected = {
@@ -150,6 +189,10 @@ class TestPBasexTransform:
             np.testing.assert_array_equal(model._projected[order].toarray(), values)
 
     def test_transform_native_shapes_match_sampling(self) -> None:
+        """Compare fitted-input layouts with the model's polar
+        and Cartesian native grids.
+        """
+
         # Polar: fitted_input shape == (n_theta, rmax + 1)
         polar_basis = _prepare_basis(sampling="polar")
         polar_model = polar_basis.factorize()
@@ -169,17 +212,25 @@ class TestPBasexTransform:
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Record the total and increments for polar transform progress."""
+
             def __init__(self, total: int | None) -> None:
+                """Store the expected polar work total and initialize
+                increment history.
+                """
                 self.total = total
                 self.increments: list[int] = []
 
             def __enter__(self) -> "_Recorder":
+                """Return this recorder for the polar inversion context."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Propagate exceptions from the polar inversion context."""
                 return False
 
             def advance(self, completed: int) -> None:
+                """Record a completed-work increment for the polar total."""
                 self.increments.append(completed)
 
         basis = _prepare_basis(sampling="polar", n_theta=4)
@@ -193,6 +244,9 @@ class TestPBasexTransform:
             *,
             total: int | None,
         ) -> _Recorder:
+            """Capture the operation's polar work total on the
+            recorder and return it.
+            """
             recorder.total = total
             return recorder
 
@@ -219,17 +273,25 @@ class TestPBasexTransform:
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Record the total and increments for Cartesian transform progress."""
+
             def __init__(self, total: int | None) -> None:
+                """Store the expected Cartesian work total and
+                initialize increment history.
+                """
                 self.total = total
                 self.increments: list[int] = []
 
             def __enter__(self) -> "_Recorder":
+                """Return this recorder for the Cartesian inversion context."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Propagate exceptions from the Cartesian inversion context."""
                 return False
 
             def advance(self, completed: int) -> None:
+                """Record a completed-work increment for the Cartesian total."""
                 self.increments.append(completed)
 
         basis = _prepare_basis(sampling="cartesian")
@@ -243,6 +305,9 @@ class TestPBasexTransform:
             *,
             total: int | None,
         ) -> _Recorder:
+            """Capture the operation's Cartesian work total on the
+            recorder and return it.
+            """
             recorder.total = total
             return recorder
 
@@ -269,17 +334,25 @@ class TestPBasexTransform:
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Record progress for a transform that skips slice reconstruction."""
+
             def __init__(self, total: int | None) -> None:
+                """Store the expected work total and an empty list of
+                completed-work increments.
+                """
                 self.total = total
                 self.increments: list[int] = []
 
             def __enter__(self) -> "_Recorder":
+                """Return this recorder for the transform context."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Propagate exceptions from the no-reconstruction transform context."""
                 return False
 
             def advance(self, completed: int) -> None:
+                """Record an increment for the no-reconstruction transform."""
                 self.increments.append(completed)
 
         basis = _prepare_basis(sampling="polar", n_theta=4)
@@ -293,6 +366,7 @@ class TestPBasexTransform:
             *,
             total: int | None,
         ) -> _Recorder:
+            """Capture the fitted-output work total and return the recorder."""
             recorder.total = total
             return recorder
 
@@ -311,18 +385,28 @@ class TestPBasexTransform:
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Capture context exit if transform fails during the forward stage."""
+
             def __init__(self, total: int | None) -> None:
+                """Store the expected total and initialize the exit flag."""
                 self.total = total
                 self.exited = False
 
             def __enter__(self) -> "_Recorder":
+                """Return this recorder so transform can call the
+                failure-injecting advance method.
+                """
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Mark context exit and propagate the injected forward error."""
                 self.exited = True
                 return False
 
             def advance(self, completed: int) -> None:
+                """Raise a simulated projection error at the first
+                reported work increment.
+                """
                 raise RuntimeError("projection failure")
 
         basis = _prepare_basis()
@@ -346,19 +430,31 @@ class TestPBasexTransform:
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Track entry and exit of the progress context when
+            detector sampling fails.
+            """
+
             def __init__(self) -> None:
+                """Initialize both progress lifecycle flags to false."""
                 self.entered = False
                 self.exited = False
 
             def __enter__(self) -> "_Recorder":
+                """Mark that the transform entered its progress context."""
                 self.entered = True
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Mark that the transform left its progress context and
+                propagate the sampling error.
+                """
                 self.exited = True
                 return False
 
             def advance(self, completed: int) -> None:
+                """Accept a completed-work count without changing
+                tracked lifecycle flags.
+                """
                 return None
 
         model = _prepare_basis(sampling="polar").factorize()
@@ -370,6 +466,7 @@ class TestPBasexTransform:
         )
 
         def fail_sampling(*args: object, **kwargs: object) -> np.ndarray:
+            """Inject an error before the detector sampling stage can finish."""
             raise RuntimeError("sampling failure")
 
         monkeypatch.setattr(model_module, "sample_polar_image", fail_sampling)
@@ -387,18 +484,26 @@ class TestPBasexTransform:
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Capture cleanup when an interruption occurs during inversion progress."""
+
             def __init__(self, total: int | None) -> None:
+                """Store the total and initialize the flag for context exit."""
                 self.total = total
                 self.exited = False
 
             def __enter__(self) -> "_Recorder":
+                """Return this reporter before starting inversion work."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Mark context exit and propagate the injected interrupt."""
                 self.exited = True
                 return False
 
             def advance(self, completed: int) -> None:
+                """Raise KeyboardInterrupt when transform first reports
+                completed work.
+                """
                 raise KeyboardInterrupt
 
         basis = _prepare_basis()
@@ -427,6 +532,9 @@ class TestPBasexTransform:
             )
 
     def test_fitted_input_covers_rows_excluded_from_fit_radius(self) -> None:
+        """Verify that fitted input provides values on the native
+        grid beyond rows used in fitting.
+        """
         basis = _prepare_basis(sampling="polar", radial_step=1)
         model = basis.factorize(fit_radius=(1.0, 2.0))
         result = model.transform(np.ones((10, 10)), progress=False)
@@ -443,12 +551,18 @@ class TestPBasexTransform:
     def test_project_reflects_canonical_cartesian_fitted_input(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Check detector projection against reflection of the native
+        fit at integer reflected columns.
+        """
         import pypbasex.model as model_module
 
         model = _prepare_basis(sampling="cartesian").factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
 
         def fail_direct(**keywords: object) -> np.ndarray:
+            """Fail if the integer-coordinate reflection path
+            invokes direct projection.
+            """
             raise AssertionError(f"direct projection called: {sorted(keywords)}")
 
         monkeypatch.setattr(model_module, "build_calc_projection", fail_direct)
@@ -469,6 +583,9 @@ class TestPBasexTransform:
         assert not actual.flags.writeable
 
     def test_project_polar_matches_direct_projection(self) -> None:
+        """Compare polar model projection with the independently invoked
+        full-detector projection builder.
+        """
         model = _prepare_basis(sampling="polar").factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
 
@@ -487,6 +604,9 @@ class TestPBasexTransform:
         np.testing.assert_allclose(actual, expected)
 
     def test_project_rejects_wrong_type_and_incompatible_result(self) -> None:
+        """Reject both the wrong result type and geometrically
+        incompatible inversion results.
+        """
         model = _prepare_basis().factorize()
         with pytest.raises(TypeError, match="PBasexResult"):
             model.project(np.ones((10, 10)), progress=False)  # type: ignore[arg-type]
@@ -498,6 +618,8 @@ class TestPBasexTransform:
 
 
 class TestPBasexValidation:
+    """Exercise validation of detector input and transform settings."""
+
     @pytest.mark.parametrize(
         ("image", "keywords", "error", "match"),
         [
@@ -516,6 +638,9 @@ class TestPBasexValidation:
         error: type[Exception],
         match: str,
     ) -> None:
+        """Check that invalid transform inputs raise the expected
+        exception with a matching message.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         with pytest.raises(error, match=match):
@@ -545,6 +670,9 @@ class TestPBasexPersistence:
             PBasex.load(artifact)
 
     def test_model_save_load_round_trip_compressed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Save and recover a model with compressed factors and
+        compare its inversion output.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         target = str(tmp_path / "test_model")
@@ -554,6 +682,9 @@ class TestPBasexPersistence:
         assert result.coefficients.shape[0] == 2
 
     def test_model_save_load_round_trip_uncompressed(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Save and recover a model with uncompressed factors and
+        compare its inversion output.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         target = str(tmp_path / "test_model")
@@ -566,6 +697,9 @@ class TestPBasexPersistence:
         self,
         tmp_path,  # type: ignore[no-untyped-def]
     ) -> None:
+        """Check that the Gaussian width and quadrature settings
+        survive a model round trip.
+        """
         model = _prepare_basis(
             projection_step=0.05,
             projection_cutoff=8.0,
@@ -593,6 +727,9 @@ class TestPBasexPersistence:
         np.testing.assert_array_equal(loaded.radial_centers, model.radial_centers)
 
     def test_model_save_default_compression(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Inspect artifact metadata and confirm that default
+        factor files are uncompressed.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         target = str(tmp_path / "test_model")
@@ -601,6 +738,7 @@ class TestPBasexPersistence:
         assert loaded is not None
 
     def test_model_is_self_contained(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Check that a saved model can be used without access to its source basis."""
         basis = _prepare_basis()
         model = basis.factorize()
         target = str(tmp_path / "test_model")
@@ -612,6 +750,7 @@ class TestPBasexPersistence:
         assert result.coefficients.shape[0] == 2
 
     def test_model_save_rejects_existing(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Reject a save request when the model target directory already exists."""
         basis = _prepare_basis()
         model = basis.factorize()
         target = str(tmp_path / "test_model")
@@ -620,10 +759,14 @@ class TestPBasexPersistence:
             model.save(target)
 
     def test_model_load_rejects_missing(self) -> None:
+        """Reject loading from a missing model artifact path."""
         with pytest.raises(FileNotFoundError):
             PBasex.load("/nonexistent/model")
 
     def test_model_transform_after_load(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        """Verify that a loaded model transforms detector data
+        like the original model.
+        """
         basis = _prepare_basis()
         model = basis.factorize()
         target = str(tmp_path / "test_model")
@@ -1162,6 +1305,9 @@ class TestPBasexPersistence:
         np.testing.assert_allclose(orig_result.sliced, loaded_result.sliced)
 
     def test_model_artifact_contains_projected_orders(self, tmp_path) -> None:
+        """Inspect the saved artifact for one projected CSR file
+        per modeled Legendre degree.
+        """
         import json
 
         model = _prepare_basis(legendre_orders=[0, 2]).factorize()
@@ -1178,6 +1324,9 @@ class TestPBasexPersistence:
     def test_loaded_model_defers_projected_npz_until_transform(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Check that model loading defers reading projected archives
+        until fitted input is needed.
+        """
         import scipy.sparse
 
         model = _prepare_basis().factorize()
@@ -1190,6 +1339,9 @@ class TestPBasexPersistence:
         original = scipy.sparse.load_npz
 
         def recording(path: str) -> object:
+            """Record the path passed to the sparse reader and
+            delegate the actual read.
+            """
             calls.append(path)
             return original(path)
 
@@ -1200,6 +1352,7 @@ class TestPBasexPersistence:
         assert len(calls) == loaded.legendre_orders.size
 
     def test_model_load_rejects_schema_v3(self, tmp_path) -> None:
+        """Check that the current loader rejects version-3 artifact metadata."""
         import json
 
         model = _prepare_basis().factorize()
@@ -2075,11 +2228,17 @@ class TestTransformDoesNotCallProjection:
     def test_transform_never_calls_build_calc_projection(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Verify that transform produces its native fit and slice without
+        evaluating full detector projection.
+        """
         import pypbasex.model as model_module
 
         called: list[dict[str, object]] = []
 
         def fail_calc(**kw: object) -> np.ndarray:
+            """Record and fail any attempt to run the full-detector
+            builder during inversion.
+            """
             called.append(kw)
             raise AssertionError("transform must not call build_calc_projection")
 
@@ -2096,6 +2255,9 @@ class TestSubpixelCartesianProjectDirectPath:
     def test_subpixel_cartesian_project_calls_direct_path(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Verify that fractional reflected column coordinates force
+        direct full-detector evaluation.
+        """
         import pypbasex.model as model_module
 
         origin = (3.0, 3.25)  # fractional column
@@ -2123,6 +2285,9 @@ class TestSubpixelCartesianProjectDirectPath:
         original_bcp = model_module.build_calc_projection
 
         def recording_calc(**kw: object) -> np.ndarray:
+            """Capture arguments to the direct projection builder
+            before delegating to it.
+            """
             recording.append(kw)
             return original_bcp(**kw)
 
@@ -2151,6 +2316,9 @@ class TestProjectOutputProperties:
     """Project output must be owned, correctly shaped/dtyped, and read-only."""
 
     def test_project_output_owned_and_read_only(self) -> None:
+        """Check that the full-detector projection has its own
+        read-only array storage.
+        """
         model = _prepare_basis(sampling="polar").factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         projection = model.project(result, progress=False)
@@ -2160,6 +2328,7 @@ class TestProjectOutputProperties:
         assert projection.flags.owndata
 
     def test_project_cartesian_output_shape_and_read_only(self) -> None:
+        """Check detector shape and read-only status for a Cartesian projection."""
         model = _prepare_basis(sampling="cartesian").factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         projection = model.project(result, progress=False)
@@ -2174,6 +2343,9 @@ class TestProjectParallelInterface:
 
     @pytest.mark.parametrize("n_jobs", [None, 1, 2, -1])
     def test_project_accepts_worker_count(self, n_jobs: int | None) -> None:
+        """Exercise supported worker-count requests through the
+        model projection entry point.
+        """
         model = _prepare_basis(
             sampling="cartesian",
             origin=(4.0, 4.25),
@@ -2192,12 +2364,18 @@ class TestProjectParallelInterface:
         n_jobs: object,
         exception: type[Exception],
     ) -> None:
+        """Reject unsupported worker-count inputs before
+        evaluating detector projection.
+        """
         model = _prepare_basis().factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         with pytest.raises(exception, match="n_jobs"):
             model.project(result, n_jobs=n_jobs)  # type: ignore[arg-type]
 
     def test_project_parallel_matches_serial_for_subpixel_cartesian(self) -> None:
+        """Compare projections from serial and parallel
+        evaluation with a fractional origin.
+        """
         model = _prepare_basis(
             sampling="cartesian",
             origin=(4.0, 4.25),
@@ -2212,6 +2390,9 @@ class TestProjectParallelInterface:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """Verify that model.project passes the requested worker
+        count to the direct builder.
+        """
         import pypbasex.model as model_module
 
         model = _prepare_basis(
@@ -2224,6 +2405,9 @@ class TestProjectParallelInterface:
         original = model_module.build_calc_projection
 
         def recording_builder(**keywords: object) -> np.ndarray:
+            """Record the worker count and execute the original
+            forward projection builder.
+            """
             recorded.append(keywords["n_jobs"])  # type: ignore[arg-type]
             return original(**keywords)
 
@@ -2235,12 +2419,18 @@ class TestProjectParallelInterface:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """Check that canonical reflection works with a worker count
+        request and no direct dispatch.
+        """
         import pypbasex.model as model_module
 
         model = _prepare_basis(sampling="cartesian").factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
 
         def fail_builder(**keywords: object) -> np.ndarray:
+            """Fail if the canonical reflection path calls the
+            direct projection builder.
+            """
             raise AssertionError("reflection fast path must not call direct builder")
 
         monkeypatch.setattr(model_module, "build_calc_projection", fail_builder)
@@ -2252,21 +2442,27 @@ class TestProjectCompatibilityValidation:
     """Compatibility must reject every listed mismatch before numerical work."""
 
     def _make_model_and_result(self, **overrides: object) -> tuple:
+        """Build a small model and matching inversion result with
+        the supplied basis overrides.
+        """
         basis = _prepare_basis(**overrides)
         model = basis.factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
         return model, result
 
     def test_compatible_result_accepted(self) -> None:
+        """Accept a result generated with the same model configuration."""
         model, result = self._make_model_and_result()
         model.project(result, progress=False)  # must not raise
 
     def test_wrong_result_type_rejected(self) -> None:
+        """Reject objects that are not PBasexResult instances."""
         model, _ = self._make_model_and_result()
         with pytest.raises(TypeError, match="PBasexResult"):
             model.project(np.ones((10, 10)), progress=False)
 
     def test_different_image_shape_rejected(self) -> None:
+        """Reject a result with different detector row-column dimensions."""
         model, _ = self._make_model_and_result()
         other = _prepare_basis(image_shape=(12, 12)).factorize()
         other_r = other.transform(np.ones((12, 12)), progress=False)
@@ -2274,6 +2470,7 @@ class TestProjectCompatibilityValidation:
             model.project(other_r, progress=False)
 
     def test_different_origin_rejected(self) -> None:
+        """Reject a result whose configured detector origin differs from the model's."""
         model, _ = self._make_model_and_result()
         other = _prepare_basis(origin=(3.0, 3.0)).factorize()
         other_r = other.transform(np.ones((10, 10)), progress=False)
@@ -2281,6 +2478,7 @@ class TestProjectCompatibilityValidation:
             model.project(other_r, progress=False)
 
     def test_different_rmax_rejected(self) -> None:
+        """Reject a result calculated with a different maximum radius."""
         model, _ = self._make_model_and_result(rmax=3)
         other = _prepare_basis(rmax=4).factorize()
         other_r = other.transform(np.ones((10, 10)), progress=False)
@@ -2288,6 +2486,7 @@ class TestProjectCompatibilityValidation:
             model.project(other_r, progress=False)
 
     def test_different_sampling_rejected(self) -> None:
+        """Reject a result using a different native sampling grid."""
         model, _ = self._make_model_and_result(sampling="polar")
         other = _prepare_basis(sampling="cartesian").factorize()
         other_r = other.transform(np.ones((10, 10)), progress=False)
@@ -2295,6 +2494,9 @@ class TestProjectCompatibilityValidation:
             model.project(other_r, progress=False)
 
     def test_different_legendre_orders_rejected(self) -> None:
+        """Reject a result whose coefficient rows correspond to
+        different degree labels.
+        """
         model, _ = self._make_model_and_result(legendre_orders=[0, 2])
         other = _prepare_basis(legendre_orders=[0]).factorize()
         other_r = other.transform(np.ones((10, 10)), progress=False)
@@ -2302,6 +2504,9 @@ class TestProjectCompatibilityValidation:
             model.project(other_r, progress=False)
 
     def test_different_radial_centers_rejected(self) -> None:
+        """Reject a result whose coefficient columns correspond
+        to different radial centers.
+        """
         model, _ = self._make_model_and_result(radial_step=2)
         other = _prepare_basis(radial_step=1).factorize()
         other_r = other.transform(np.ones((10, 10)), progress=False)
@@ -2337,6 +2542,9 @@ class TestProjectCompatibilityValidation:
         build_called: list[object] = []
 
         def fail_bcp(**kw: object) -> np.ndarray:
+            """Record unexpected direct projection work and raise a
+            failure before any computation.
+            """
             build_called.append(True)
             raise AssertionError("must not reach numerical work")
 
@@ -2355,20 +2563,33 @@ class TestProjectProgressOperation:
     def test_project_progress_operation_and_total_polar(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Check the project operation label and determinate work
+        total for polar reprojection.
+        """
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Capture the operation and work total supplied to
+            polar projection progress.
+            """
+
             def __init__(self, operation: str, total: int | None) -> None:
+                """Store the projection operation name and expected polar total."""
                 self.operation = operation
                 self.total = total
 
             def __enter__(self) -> "_Recorder":
+                """Return the recorder at the start of detector projection."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Leave the context without suppressing projection errors."""
                 return False
 
             def advance(self, completed: int) -> None:
+                """Accept projection increments without storing them in
+                the label and total test.
+                """
                 pass
 
         recorded: list[_Recorder] = []
@@ -2379,6 +2600,9 @@ class TestProjectProgressOperation:
             *,
             total: int | None,
         ) -> _Recorder:
+            """Construct and retain a recorder for inspecting polar
+            progress factory inputs.
+            """
             r = _Recorder(operation, total)
             recorded.append(r)
             return r
@@ -2405,20 +2629,31 @@ class TestProjectProgressOperation:
     def test_project_progress_operation_cartesian_fast_path(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Check the project operation label and work total for Cartesian reflection."""
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Capture the factory settings for the Cartesian
+            reflection progress context.
+            """
+
             def __init__(self, operation: str, total: int | None) -> None:
+                """Store the projection operation name and expected Cartesian total."""
                 self.operation = operation
                 self.total = total
 
             def __enter__(self) -> "_Recorder":
+                """Return the recorder at the start of Cartesian reflection."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Leave the context without suppressing reflection errors."""
                 return False
 
             def advance(self, completed: int) -> None:
+                """Accept a reflection increment without storing it in
+                the label and total test.
+                """
                 pass
 
         recorded: list[_Recorder] = []
@@ -2429,6 +2664,9 @@ class TestProjectProgressOperation:
             *,
             total: int | None,
         ) -> _Recorder:
+            """Construct and retain a recorder for inspecting
+            reflection progress factory inputs.
+            """
             r = _Recorder(operation, total)
             recorded.append(r)
             return r
@@ -2450,6 +2688,9 @@ class TestLoadedProjectOutputMatchesInMemory:
     def test_loaded_project_output_matches_in_memory(
         self, tmp_path, compression: str
     ) -> None:
+        """Compare the full detector projection from a loaded model
+        with its in-memory counterpart.
+        """
         model = _prepare_basis(sampling="polar").factorize()
         target = tmp_path / "model"
         model.save(target, compression=compression)
@@ -2485,6 +2726,9 @@ class TestLazyCSRCorruption:
         return tmp_path, target, model
 
     def test_lazy_csr_rejects_wrong_shape(self, saved_model) -> None:
+        """Reject a projected CSR payload whose row or column count
+        differs from the model layout.
+        """
         tmp_path, target, _ = saved_model
         import hashlib
         import json
@@ -2506,6 +2750,9 @@ class TestLazyCSRCorruption:
             loaded.transform(np.ones((10, 10)), progress=False)
 
     def test_lazy_csr_rejects_wrong_dtype(self, saved_model) -> None:
+        """Reject a projected CSR payload whose floating dtype
+        differs from the model precision.
+        """
         tmp_path, target, model = saved_model
         import hashlib
         import json
@@ -2529,6 +2776,7 @@ class TestLazyCSRCorruption:
             loaded.transform(np.ones((10, 10)), progress=False)
 
     def test_lazy_csr_rejects_nonfinite(self, saved_model) -> None:
+        """Reject a lazy CSR block containing NaN or infinity in its numerical data."""
         tmp_path, target, model = saved_model
         import hashlib
         import json
@@ -2551,6 +2799,9 @@ class TestLazyCSRCorruption:
             loaded.transform(np.ones((10, 10)), progress=False)
 
     def test_lazy_csr_rejects_explicit_zero(self, saved_model) -> None:
+        """Reject stored zero values in projected CSR data even
+        when other metadata match.
+        """
         tmp_path, target, model = saved_model
         import hashlib
         import json
@@ -2573,6 +2824,7 @@ class TestLazyCSRCorruption:
             loaded.transform(np.ones((10, 10)), progress=False)
 
     def test_lazy_csr_rejects_noncanonical(self, saved_model) -> None:
+        """Reject a lazy CSR block with noncanonical index ordering or duplication."""
         tmp_path, target, model = saved_model
         import hashlib
         import json
@@ -2632,6 +2884,7 @@ class TestLazyCSRCorruption:
             loaded.transform(np.ones((10, 10)), progress=False)
 
     def test_lazy_csr_frozen_after_load(self, saved_model) -> None:
+        """Check that data, indices and indptr are made read-only after lazy loading."""
         tmp_path, target, _ = saved_model
         loaded = PBasex.load(target)
         loaded.transform(np.ones((10, 10)), progress=False)
@@ -2655,6 +2908,9 @@ class TestLazyCSRCorruption:
         call_count = 0
 
         def failing_first(path: str) -> object:
+            """Inject a failure on the first CSR read, then delegate
+            later attempts to the real reader.
+            """
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -2681,6 +2937,9 @@ class TestOddLegendreProjectAntisymmetry:
     """Odd Legendre orders must produce top-bottom antisymmetric projection."""
 
     def test_odd_only_project_top_bottom_antisymmetric(self) -> None:
+        """Check that an odd-only full detector projection
+        reverses sign across detector rows.
+        """
         basis = _prepare_basis(
             image_shape=(5, 5),
             legendre_orders=[1],
@@ -2706,6 +2965,9 @@ class TestOddLegendreProjectAntisymmetry:
         )
 
     def test_odd_only_sliced_top_bottom_antisymmetric(self) -> None:
+        """Check that the reconstructed Cartesian slice of an odd-only fit
+        reverses sign across detector rows.
+        """
         basis = _prepare_basis(
             image_shape=(5, 5),
             legendre_orders=[1],
@@ -2735,21 +2997,34 @@ class TestProjectReporterCleanup:
     def test_project_exception_reporter_cleanup(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Check cleanup of the projection progress reporter after
+        a simulated numerical error.
+        """
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Record the projection progress context's exit when a
+            work callback fails.
+            """
+
             def __init__(self, total: int | None) -> None:
+                """Store the expected projection total and initialize
+                context-exit tracking.
+                """
                 self.total = total
                 self.exited = False
 
             def __enter__(self) -> "_Recorder":
+                """Return the reporter that will inject a projection failure."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Record exit and propagate the injected projection failure."""
                 self.exited = True
                 return False
 
             def advance(self, completed: int) -> None:
+                """Raise a simulated projection error when work progress is reported."""
                 raise RuntimeError("projection failure")
 
         model = _prepare_basis(sampling="polar").factorize()
@@ -2768,21 +3043,32 @@ class TestProjectReporterCleanup:
     def test_project_keyboard_interrupt_reporter_cleanup(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Check cleanup of the projection progress reporter after KeyboardInterrupt."""
         import pypbasex.model as model_module
 
         class _Recorder:
+            """Record the projection progress context's exit when a
+            work callback is interrupted.
+            """
+
             def __init__(self, total: int | None) -> None:
+                """Store the expected projection total and initialize
+                context-exit tracking.
+                """
                 self.total = total
                 self.exited = False
 
             def __enter__(self) -> "_Recorder":
+                """Return the reporter that will inject a keyboard interruption."""
                 return self
 
             def __exit__(self, *args: object) -> bool:
+                """Record exit and propagate the injected interrupt."""
                 self.exited = True
                 return False
 
             def advance(self, completed: int) -> None:
+                """Raise KeyboardInterrupt when projection reports completed work."""
                 raise KeyboardInterrupt
 
         model = _prepare_basis(sampling="polar").factorize()
