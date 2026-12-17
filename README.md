@@ -4,7 +4,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/pypbasex)](https://pypi.org/project/pypbasex/)
 [![Documentation](https://readthedocs.org/projects/pypbasex/badge/)](https://pypbasex.readthedocs.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/xiaoyuleiba/pypBasex/blob/main/LICENSE)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25195082.svg)](https://doi.org/10.5281/zenodo.25195082)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25195082-blue)](https://doi.org/10.5281/zenodo.25195082)
 
 `pypBasex` is a Python implementation of the pBasex charged-particle image
 inversion method introduced by García, Nahon, and Powis (2004),
@@ -136,6 +136,7 @@ to each version and a concept DOI that always resolves to the latest version:
 
 * All versions (concept DOI):
   [10.5281/zenodo.25195082](https://doi.org/10.5281/zenodo.25195082)
+* v1.0.1: [10.5281/zenodo.25299603](https://doi.org/10.5281/zenodo.25299603)
 * v1.0.0: [10.5281/zenodo.25195083](https://doi.org/10.5281/zenodo.25195083)
 
 The DOI badge at the top of this page links to the latest archived release.
@@ -152,9 +153,9 @@ version you used and the original pBasex method paper:
   title     = {pypBasex: A Python implementation of the pBasex image inversion method},
   year      = {2026},
   publisher = {Zenodo},
-  version   = {v1.0.0},
-  doi       = {10.5281/zenodo.25195083},
-  url       = {https://doi.org/10.5281/zenodo.25195083}
+  version   = {v1.0.1},
+  doi       = {10.5281/zenodo.25299603},
+  url       = {https://doi.org/10.5281/zenodo.25299603}
 }
 ```
 

@@ -45,6 +45,30 @@ short imperative subjects such as `feat: add radial basis evaluation` or
 documentation change, list validation commands, link relevant issues or papers,
 and include generated plots only when output changes require visual comparison.
 
+## Release & Companion Metadata Synchronization
+
+When updating supported Python versions, dependencies, documentation, or package
+releases, synchronize all companion metadata and external status indicators as
+part of the same workflow rather than leaving peripheral files stale:
+
+* **Version bumps**: keep version strings aligned across `pyproject.toml`,
+  `src/pypbasex/__init__.py` (`__version__`), `tests/test_package.py`,
+  `CITATION.cff` (`version` and `date-released`), `uv.lock` (`uv lock`),
+  `docs/manual/conf.py` (`release`), and `docs/manual/{en,zh,ja}/index.rst`.
+* **Python & dependency support**: update PyPI classifiers in `pyproject.toml`,
+  the CI matrix in `.github/workflows/ci.yml`, locked platform binary wheels in
+  `uv.lock` (verified via `uv sync --dev --locked`), and metadata assertions in
+  `tests/test_package.py`.
+* **Post-release verification, badges & Zenodo DOI**: after publishing a GitHub
+  Release, confirm that `Publish to PyPI` (`publish.yml`) and Read the Docs
+  (`latest` and `stable`) succeed; inspect live `README.md` badge responses
+  (use Shields.io URLs so badges render reliably on both GitHub Camo and direct
+  surfaces like PyPI, and `curl -X PURGE` stale `camo.githubusercontent.com`
+  badge URLs if cached); and query DataCite
+  (`https://api.datacite.org/dois/10.5281/zenodo.25195082`) for the newly minted
+  Zenodo version DOI to record it in `CITATION.cff`, `README.md`, and
+  `docs/manual/{en,zh,ja}/references.rst`.
+
 ## Research Data and Configuration
 
 Do not commit credentials, local Zotero databases, virtual environments, generated
