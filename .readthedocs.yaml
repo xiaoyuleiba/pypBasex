@@ -1,5 +1,9 @@
-# Build all three editions in the same version, with native LaTeX PDF downloads.
+# Build one language edition per Read the Docs project (linked via
+# Translations), with native XeLaTeX PDF downloads in the Read the Docs flyout.
 version: 2
+
+formats:
+  - pdf
 
 build:
   os: ubuntu-24.04
@@ -18,7 +22,9 @@ build:
   jobs:
     build:
       html:
-        - python docs/manual/build.py --output "$READTHEDOCS_OUTPUT/html"
+        - python docs/manual/build.py --html-only --output "$READTHEDOCS_OUTPUT/html"
+      pdf:
+        - python docs/manual/build.py --pdf-only --output "$READTHEDOCS_OUTPUT/pdf"
 
 sphinx:
   configuration: docs/manual/conf.py

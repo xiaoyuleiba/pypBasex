@@ -31,7 +31,10 @@ python docs/manual/build.py --output _build/manual
 
 Useful options:
 
-- `--pdf-only` builds only the three PDF files.
+- `--html-only` builds only the HTML site (without XeLaTeX PDFs).
+- `--pdf-only` builds only the PDF files.
+- `--locale {en,zh,ja}` builds a single language edition directly into `--output`
+  (defaults to `READTHEDOCS_LANGUAGE` when running on Read the Docs).
 - `--mathjax-archive PATH` reuses a local MathJax archive for offline HTML
   builds.
 
@@ -56,6 +59,7 @@ MPLBACKEND=Agg python docs/manual/examples/matrix_walkthrough.py --angle-sweep -
 
 ## Read the Docs
 
-[`.readthedocs.yaml`](../../.readthedocs.yaml) installs the documentation
-dependencies and runs `docs/manual/build.py` to publish the HTML site and all
-three downloadable PDFs.
+[`.readthedocs.yaml`](../../.readthedocs.yaml) builds one language edition per
+Read the Docs project (selected automatically via `READTHEDOCS_LANGUAGE`) for
+Read the Docs' native `Translations` setup (`en`, `zh-cn`, and `ja`), publishing
+both the HTML site and the XeLaTeX PDF download in the Read the Docs flyout.

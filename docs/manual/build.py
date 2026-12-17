@@ -1,4 +1,4 @@
-"""Build the trilingual Sphinx site and its three downloadable PDF editions."""
+"""Build the Sphinx user manual locally (trilingual) or per Read the Docs locale."""
 
 from __future__ import annotations
 
@@ -16,6 +16,14 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 EDITIONS = {"en": "en", "zh": "zh_CN", "ja": "ja"}
+RTD_LANGUAGE_TO_EDITION = {
+    "en": "en",
+    "zh": "zh",
+    "zh-cn": "zh",
+    "zh_cn": "zh",
+    "zh-hans": "zh",
+    "ja": "ja",
+}
 MATHJAX_URL = "https://registry.npmjs.org/mathjax/-/mathjax-3.2.2.tgz"
 MATHJAX_SHA256 = "1b9c0a1c44df864e915690558e72adb9cc5203360daefd385084ced3b6c64c09"
 MATHJAX_FILES = (
@@ -24,6 +32,21 @@ MATHJAX_FILES = (
     "es5/ui/menu.js",
     "es5/a11y/assistive-mml.js",
 )
+
+
+def resolve_locale(cli_locale: str | None) -> str | None:
+    """Resolve a single target edition from CLI or READTHEDOCS_LANGUAGE, if set."""
+    if cli_locale is not None:
+        return cli_locale
+    rtd_language = os.environ.get("READTHEDOCS_LANGUAGE", "").strip().lower()
+    if not rtd_language:
+        return None
+    if rtd_language not in RTD_LANGUAGE_TO_EDITION:
+        raise ValueError(
+            f"Unsupported READTHEDOCS_LANGUAGE={rtd_language!r}; "
+            "expected 'en', 'zh-cn', or 'ja'."
+        )
+    return RTD_LANGUAGE_TO_EDITION[rtd_language]
 
 
 def get_mathjax(directory: Path, offline_archive: Path | None) -> None:
@@ -39,7 +62,10 @@ def get_mathjax(directory: Path, offline_archive: Path | None) -> None:
         for name in MATHJAX_FILES:
             target = directory / name.removeprefix("es5/")
             target.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(f"package/{name}") as source:
+            extracted = tar.extractfile(f"package/{name}")
+            if extracted is None:
+                raise ValueError(f"Missing {name} in MathJax archive.")
+            with extracted as source:
                 target.write_bytes(source.read())
 
 
@@ -93,21 +119,37 @@ def build_pdf(locale: str, destination: Path, work: Path) -> None:
 
 
 def build_site(
-    output: Path, offline_archive: Path | None = None, *, pdf_only: bool = False
+    output: Path,
+    offline_archive: Path | None = None,
+    *,
+    locale: str | None = None,
+    html_only: bool = False,
+    pdf_only: bool = False,
 ) -> None:
     output.mkdir(parents=True, exist_ok=True)
-    downloads = output / "downloads"
-    if not pdf_only:
+    single_edition = locale is not None
+    locales = (locale,) if single_edition else tuple(EDITIONS)
+    pdf_destination = output if pdf_only else output / "downloads"
+
+    if not pdf_only and not single_edition:
         write_home(output)
+
     with TemporaryDirectory(prefix="pypbasex-docs-") as scratch:
         work = Path(scratch)
         assets = work / "mathjax"
         if not pdf_only:
             get_mathjax(assets, offline_archive)
-        for locale in EDITIONS:
+        for current in locales:
             if not pdf_only:
-                build_html(locale, output / locale, work / locale / "html-tree", assets)
-            build_pdf(locale, downloads, work / locale / "latex-build")
+                html_destination = output if single_edition else output / current
+                build_html(
+                    current,
+                    html_destination,
+                    work / current / "html-tree",
+                    assets,
+                )
+            if not html_only:
+                build_pdf(current, pdf_destination, work / current / "latex-build")
 
 
 def write_home(output: Path) -> None:
@@ -127,13 +169,29 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("_build/manual"))
     parser.add_argument(
-        "--mathjax-archive", type=Path, help="Use a local copy of the pinned archive."
+        "--locale",
+        choices=tuple(EDITIONS),
+        help="Build a single edition directly into --output (defaults to "
+        "READTHEDOCS_LANGUAGE when set, otherwise builds all three editions).",
     )
     parser.add_argument(
+        "--mathjax-archive", type=Path, help="Use a local copy of the pinned archive."
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--html-only", action="store_true", help="Build HTML without LaTeX PDFs."
+    )
+    mode.add_argument(
         "--pdf-only", action="store_true", help="Build PDFs without HTML or MathJax."
     )
     args = parser.parse_args()
-    build_site(args.output.resolve(), args.mathjax_archive, pdf_only=args.pdf_only)
+    build_site(
+        args.output.resolve(),
+        args.mathjax_archive,
+        locale=resolve_locale(args.locale),
+        html_only=args.html_only,
+        pdf_only=args.pdf_only,
+    )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Shared Sphinx configuration for the three manual editions."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -61,16 +62,16 @@ mathjax3_config = {"svg": {"fontCache": "local"}}
 def select_edition(app, config):
     """Choose the locale from the source directory; do not mix editions."""
     editions = {
-        "en": ("en", "Download PDF"),
-        "zh": ("zh_CN", "下载 PDF"),
-        "ja": ("ja", "PDF をダウンロード"),
+        "en": "en",
+        "zh": "zh_CN",
+        "ja": "ja",
     }
     locale = Path(app.srcdir).name
     if locale not in editions:
         raise ConfigError(
             "Build from docs/manual/en, docs/manual/zh or docs/manual/ja."
         )
-    expected_language, download_label = editions[locale]
+    expected_language = editions[locale]
     if config.language != expected_language:
         raise ConfigError(
             f"Use -D language={expected_language} for the {locale} manual."
@@ -120,11 +121,24 @@ def select_edition(app, config):
 """,
             }
         )
+    if os.environ.get("READTHEDOCS", "").lower() == "true":
+        rtd_version = os.environ.get("READTHEDOCS_VERSION", "latest")
+        edition_prefixes = {
+            "en": f"../../en/{rtd_version}/",
+            "zh": f"../../zh-cn/{rtd_version}/",
+            "ja": f"../../ja/{rtd_version}/",
+        }
+    else:
+        edition_prefixes = {
+            "en": "../en/",
+            "zh": "../zh/",
+            "ja": "../ja/",
+        }
     config.html_context = {
         **config.html_context,
         "editions": {"en": "English", "zh": "简体中文", "ja": "日本語"},
         "edition": locale,
-        "download_label": download_label,
+        "edition_prefixes": edition_prefixes,
     }
 
 
