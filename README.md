@@ -48,6 +48,8 @@ the full API reference.
 ## Quick Start
 
 ```python
+from pathlib import Path
+
 import numpy as np
 import pypbasex
 
@@ -59,6 +61,7 @@ basis = pypbasex.PBasexBasis(
 ).prepare(n_jobs=-1, progress="auto")
 
 # Save the basis for later reuse
+Path("artifacts").mkdir(exist_ok=True)
 basis.save("artifacts/vmi_1000_polar_basis")
 
 # Factorize — create one or more independent models from the same basis
@@ -91,9 +94,10 @@ model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
 
 ## Key Features
 
-* **Atomic persistence and integrity**: `save()` and `load()` publish basis and
-  model artifacts atomically with format-version and SHA-256 verification,
-  ignore unrelated directory entries, and expose loaded arrays as read-only.
+* **Atomic persistence and integrity**: `save()` publishes basis and model
+  artifacts atomically. `load()` verifies the format version and SHA-256
+  digests, ignores unrelated directory entries, and exposes loaded arrays
+  as read-only.
   `PBasex.save()` supports both memory-mappable `compression="uncompressed"`
   (`.npy`, default) and `compression="compressed"` (`.npz`).
 * **Parallel execution**: `PBasexBasis.prepare()` and `PBasex.project()` accept

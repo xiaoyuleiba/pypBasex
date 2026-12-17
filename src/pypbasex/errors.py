@@ -25,9 +25,10 @@ class PBasexArtifactFormatError(PBasexArtifactError):
 
 
 class PBasexArtifactIntegrityError(PBasexArtifactError):
-    """A required file or array fails integrity checks.
+    """An artifact fails file integrity checks.
 
-    Examples include missing files and digest or array metadata mismatches.
+    Examples include missing required files, symbolic links at required paths,
+    and files whose SHA-256 digests differ from the manifest.
     """
 
 
