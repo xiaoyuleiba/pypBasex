@@ -1,6 +1,6 @@
 [project]
 name = "pypbasex"
-version = "1.0.1"
+version = "1.0.2"
 description = "Python implementation of the pBasex image inversion method"
 readme = "README.md"
 license = "MIT"

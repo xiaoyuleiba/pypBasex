@@ -6,6 +6,8 @@
 
 .. code-block:: python
 
+   from pathlib import Path
+
    import numpy as np
    from pypbasex import PBasex, PBasexBasis
 
@@ -19,6 +21,7 @@
    ).prepare(n_jobs=1)
 
    model = basis.factorize(radial_center_range=(0, 38), fit_radius=(0, 39))
+   Path("artifacts").mkdir(exist_ok=True)
    model.save("artifacts/vmi-model")
    model = PBasex.load("artifacts/vmi-model")
    result = model.transform(image, reconstruct=True)
@@ -30,9 +33,10 @@
 
 - **基组准备, 分解与复用.** 调用 ``prepare()`` 计算投影基组, 调用
   ``factorize()`` 按选定的子集, 半径掩码和可选权重构建可复用的 SVD 因子.
-  几何设置与预处理一致的图像可共用同一模型. ``PBasexBasis.save``/``load``
-  与 ``PBasex.save``/``load`` 均写入独立目录, 且不会覆盖已有路径; 采集
-  元数据请另行保存. 保存模型时也可指定 ``compression="compressed"``.
+  几何设置与预处理一致的图像可共用同一模型. 基组和模型的 ``save()`` 在
+  已有的父目录下创建新的保存目录. 每次保存使用新路径, 复用已有文件时调用
+  ``load()``. 采集元数据请另行保存. 保存模型时也可指定
+  ``compression="compressed"``.
 - **子集选择与权重.** ``radial_center_range`` 按中心半径筛选 **基函数列**,
   ``fit_radius`` 按半径筛选 **探测器采样行**; 二者均不直接等同于能量窗口.
   ``weights`` 指定的是完整原生采样网格上的残差乘子 (而非原始计数). 处理

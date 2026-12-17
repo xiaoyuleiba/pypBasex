@@ -11,11 +11,15 @@
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   保存されたメタデータが不正, またはディレクトリ構造が無効な場合に送出されます. :py:exc:`PBasexArtifactError` のサブクラスです.
+   保存済みのメタデータ, ディレクトリ構造, 配列の形状やデータ型などが
+   形式の要件を満たさない場合に送出されます. :py:exc:`PBasexArtifactError`
+   のサブクラスです.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   必須ファイルの欠落, ダイジェスト検証の失敗, または配列の形状または型が期待と異なる場合に送出されます. :py:exc:`PBasexArtifactError` のサブクラスです.
+   必須ファイルが存在しない場合, SHA-256 ダイジェストが一致しない場合,
+   または必須パスがシンボリックリンクである場合に送出されます.
+   :py:exc:`PBasexArtifactError` のサブクラスです.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 

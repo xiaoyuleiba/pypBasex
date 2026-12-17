@@ -7,6 +7,8 @@
 
 .. code-block:: python
 
+   from pathlib import Path
+
    import numpy as np
    from pypbasex import PBasex, PBasexBasis
 
@@ -20,6 +22,7 @@
    ).prepare(n_jobs=1)
 
    model = basis.factorize(radial_center_range=(0, 38), fit_radius=(0, 39))
+   Path("artifacts").mkdir(exist_ok=True)
    model.save("artifacts/vmi-model")
    model = PBasex.load("artifacts/vmi-model")
    result = model.transform(image, reconstruct=True)
@@ -32,10 +35,10 @@
 - **基底の準備, 分解, 再利用.** ``prepare()`` で投影済み基底を計算し,
   ``factorize()`` で部分集合, 半径マスク, 任意の重みを適用して再利用可能な
   SVD 因子を構築します. 幾何設定と前処理が共通の画像には同じモデルを再利用
-  してください. ``PBasexBasis.save``/``load`` と ``PBasex.save``/``load``
-  は専用のディレクトリに保存し, 既存のパスは上書きしません. 測定メタデータは
-  別途保存してください. モデルの保存時には ``compression="compressed"`` も
-  指定できます.
+  してください. 基底とモデルの ``save()`` は, 既存の親ディレクトリの下に
+  新しい保存先を作成します. 保存のたびに新しいパスを指定し, 保存済みデータ
+  の再利用には ``load()`` を使います. 測定メタデータは別途保存してください.
+  モデルの保存時には ``compression="compressed"`` も指定できます.
 - **部分集合の選択と重み.** ``radial_center_range`` は中心半径によって
   **基底列** を選び, ``fit_radius`` は半径によって **検出器サンプル行** を
   選びます. いずれも直接のエネルギー窓ではありません. ``weights`` は, 生の

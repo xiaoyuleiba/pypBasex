@@ -11,11 +11,13 @@
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   当保存的元数据格式错误或目录结构无效时抛出. 继承自 :py:exc:`PBasexArtifactError`.
+   当已保存的元数据, 目录结构或数组形状与数据类型等不符合格式要求时抛出.
+   继承自 :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   当必需文件缺失, 摘要校验失败, 或数组形状与数据类型不符合预期时抛出. 继承自 :py:exc:`PBasexArtifactError`.
+   当必需文件缺失, SHA-256 摘要校验失败, 或必需路径是符号链接时抛出.
+   继承自 :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 

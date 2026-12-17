@@ -7,6 +7,8 @@ values for your detector.
 
 .. code-block:: python
 
+   from pathlib import Path
+
    import numpy as np
    from pypbasex import PBasex, PBasexBasis
 
@@ -20,6 +22,7 @@ values for your detector.
    ).prepare(n_jobs=1)
 
    model = basis.factorize(radial_center_range=(0, 38), fit_radius=(0, 39))
+   Path("artifacts").mkdir(exist_ok=True)
    model.save("artifacts/vmi-model")
    model = PBasex.load("artifacts/vmi-model")
    result = model.transform(image, reconstruct=True)
@@ -33,10 +36,11 @@ Key workflow choices
   computes the projected basis, and ``factorize()`` applies the subset,
   radial mask, and optional weights to build reusable SVD factors. Reuse
   the same model across all images sharing the same geometry and
-  preprocessing. Both ``PBasexBasis.save``/``load`` and
-  ``PBasex.save``/``load`` write to dedicated directories without
-  overwriting existing paths; store acquisition metadata separately. Models
-  also accept ``compression="compressed"`` when saving.
+  preprocessing. The basis and model ``save()`` methods create an artifact
+  directory under an existing parent. Use a fresh destination for each save
+  or call ``load()`` to reuse an existing artifact. Store acquisition
+  metadata separately. Models also accept ``compression="compressed"``
+  when saving.
 - **Subsets and weights.** ``radial_center_range`` selects **basis
   columns** by their center radius, whereas ``fit_radius`` selects
   **detector sampling rows** by radius; neither acts directly as an
