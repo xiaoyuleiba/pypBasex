@@ -67,3 +67,34 @@ PBasexResult
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
    Identifier for the detector-axis convention: ``x`` increases rightward, ``y`` increases upward, and polar angle is measured from ``+y``.
+
+
+.. py:attribute:: pypbasex.PBasexResult.uncertainty
+
+   ``None`` | ``pypbasex.uncertainty.Uncertainty``
+
+.. py:method:: pypbasex.PBasexResult.normalized_combination(weights)
+
+   :math:`Q = (\sum_l w_l H_l)/H_0`, :math:`\sigma_Q`
+
+With variance enabled, ``result.uncertainty`` gives read-only float64
+standard deviations ``harmonics_std`` (orders, radii) and same-radius
+``harmonics_cov`` (orders, orders, radii). Order follows ``legendre_orders``.
+SDs have the units of the corresponding result and covariances have squared
+units. Without order zero, ``intensity_std``, ``beta_valid``, ``beta_std``
+and ``beta_cov`` are None. Beta arrays use ``beta_orders``.
+
+Fixed linear fits include shared detector pixels and spline prefiltering.
+The first-order ratio approximation uses all cross-order terms. Outside
+``beta_valid``, beta uncertainties and both normalized combination outputs
+are NaN. The nominal beta convention is unchanged. Use independent event
+counts for Poisson statistics. External smoothing or normalization can
+correlate pixels. Bias and uncertain geometry require separate evaluation.
+
+.. math::
+
+   \mathrm{beta\_valid}(r) \iff |H_0(r)| >
+   \max(5\sigma_0(r), \epsilon_{\rm dtype}\max_{l,s}|H_l(s)|)
+
+.. literalinclude:: ../_shared/uncertainty.py
+   :language: python

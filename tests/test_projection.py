@@ -554,3 +554,19 @@ def test_chunked_kernel_odd_order_sign_preserved() -> None:
                 rtol=0,
                 atol=1e-15,
             )
+
+
+@pytest.mark.parametrize("degree", range(5))
+def test_polar_angular_polynomial(degree):
+    """Compare all 180 angles with direct quadrature on short angular grids."""
+    cosine = np.cos(np.arange(180) * np.pi / 180)
+    radii = np.array([0.0, 1.0, 3.5, 8.0, 9.0])
+    centers = np.array([0.0, 2.0, 6.0, 8.0])
+    actual = project_polar_block(radii, cosine, centers, degree)
+    direct = np.concatenate(
+        [
+            project_polar_block(radii, part, centers, degree)
+            for part in np.array_split(cosine, 12)
+        ]
+    )
+    np.testing.assert_allclose(actual, direct, atol=2e-14, rtol=2e-14)

@@ -339,6 +339,35 @@ def project_polar_block(
     n_angular = cosine_values.size
     n_radial = radius_values.size
     n_centers = center_values.size
+    # At every integration node P_l(cos(theta) * r / radius) is a
+    # polynomial in cos(theta) with parity l. The trapezoid limits and
+    # weights do not depend on theta. Reconstruct that polynomial from
+    # at most three integrals per radius and center for degrees 0..4.
+    if n_angular >= 16 and legendre_order <= 4 and resolved_dtype == np.float64:
+        odd = legendre_order % 2
+        size = legendre_order // 2 + 1
+        nodes = np.sqrt(np.linspace(0.25 if odd else 0.0, 1.0, size))
+        values = project_polar_block(
+            radius_values,
+            nodes,
+            center_values,
+            legendre_order,
+            fwhm=width,
+            projection_step=step,
+            projection_cutoff=cutoff,
+            dtype=resolved_dtype,
+        )
+        weights = np.ones((n_angular, size))
+        for i, node in enumerate(nodes):
+            if odd:
+                weights[:, i] *= cosine_values / node
+            for j, other in enumerate(nodes):
+                if i != j:
+                    weights[:, i] *= (cosine_values**2 - other**2) / (
+                        node**2 - other**2
+                    )
+        return np.einsum("ai,irc->arc", weights, values)
+
     block = np.empty((n_angular, n_radial, n_centers), dtype=resolved_dtype)
 
     for angular_index in range(n_angular):

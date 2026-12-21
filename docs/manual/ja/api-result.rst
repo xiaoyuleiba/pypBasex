@@ -67,3 +67,32 @@ PBasexResult
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
    検出器軸の規約を示す識別子. ``x`` は右向きが正, ``y`` は上向きが正, 極角は ``+y`` から測ります.
+
+
+.. py:attribute:: pypbasex.PBasexResult.uncertainty
+
+   ``None`` | ``pypbasex.uncertainty.Uncertainty``
+
+.. py:method:: pypbasex.PBasexResult.normalized_combination(weights)
+
+   :math:`Q = (\sum_l w_l H_l)/H_0`, :math:`\sigma_Q`
+
+分散を指定すると ``result.uncertainty`` は読み取り専用の float64 配列を返します。
+``harmonics_std`` の形状は（次数，半径）、同一半径の共分散
+``harmonics_cov`` は（次数，次数，半径）で、``legendre_orders`` に従います。
+標準偏差は各量と同じ単位、共分散はその二乗です。零次がない場合、
+``intensity_std``、``beta_valid``、``beta_std``、``beta_cov`` は None です。
+規格化した配列は ``beta_orders`` に従います。
+
+固定線形推定では共有画素とスプラインの前処理を含めます。比の一次近似には次数間の共分散を含めます。
+``beta_valid`` が偽の場合、規格化の不確かさと線形結合の両出力は NaN です。
+従来の beta の規約は変わりません。ポアソン統計は独立な事象計数に適用します。
+外部の平滑化や規格化は画素間の相関を生じ得ます。推定の偏りと幾何パラメータの誤差は別途評価します。
+
+.. math::
+
+   \mathrm{beta\_valid}(r) \iff |H_0(r)| >
+   \max(5\sigma_0(r), \epsilon_{\rm dtype}\max_{l,s}|H_l(s)|)
+
+.. literalinclude:: ../_shared/uncertainty.py
+   :language: python

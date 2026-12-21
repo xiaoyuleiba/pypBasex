@@ -10,3 +10,8 @@
 - `pypBasex ソフトウェアアーカイブ (全バージョン) <https://doi.org/10.5281/zenodo.25195082>`_.
 - `pypBasex v1.0.2 ソフトウェアアーカイブ <https://doi.org/10.5281/zenodo.25324660>`_.
 - `pypBasex v1.0.1 ソフトウェアアーカイブ <https://doi.org/10.5281/zenodo.25299603>`_.
+- G. A. Garcia, L. Nahon, S. Daly and I. Powis, *Nature Communications*
+  **4**, 2132 (2013), `doi:10.1038/ncomms3132 <https://doi.org/10.1038/ncomms3132>`_.
+- L. Nahon, G. A. Garcia, C. J. Harding, E. Mikajlo and I. Powis,
+  *J. Chem. Phys.* **125**, 114309 (2006),
+  `doi:10.1063/1.2336432 <https://doi.org/10.1063/1.2336432>`_.

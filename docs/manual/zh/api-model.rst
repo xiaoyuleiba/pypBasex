@@ -14,6 +14,8 @@ PBasex
    反演单幅探测器图像, 不修改模型本身.
 
    :param image: 有限实数二维类数组输入, 形状须与 ``geometry.image_shape`` 一致; 内部会转换为模型的浮点类型.
+   :param variance: 独立像素方差数组或非负观测计数的 ``'poisson'`` 模式。默认 ``None`` 跳过传播。
+   :param uncertainty_block_size: 每批半径数，正整数，默认 1。
    :param rcond: 有限非负的相对奇异值截断阈值. 小于等于 ``max(rcond, eps(dtype) * max(m, n)) * s_max`` 的奇异值将被舍弃, 其中 ``(m, n)`` 为掩码后设计矩阵的形状.
    :param reconstruct: 布尔值, 控制是否计算重建的笛卡尔中心切片. 设为 ``False`` 时跳过 ``sliced``, 仍返回径向输出与 ``fitted_input``.
    :param progress: ``"auto"``, ``True`` 或 ``False``.

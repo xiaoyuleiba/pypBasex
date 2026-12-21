@@ -15,6 +15,8 @@ PBasex
    モデルを変更せずに 1 枚の検出器画像を逆解析します.
 
    :param image: ``geometry.image_shape`` に一致する有限実数の二次元配列様入力. モデルの浮動小数点型に変換されます.
+   :param variance: 独立な画素分散または非負の観測計数に対する ``'poisson'``。既定の ``None`` は伝播を省略します。
+   :param uncertainty_block_size: 一度に処理する半径の数。正の整数で既定値は 1 です。
    :param rcond: 有限で非負の相対特異値打ち切りしきい値. ``max(rcond, eps(dtype) * max(m, n)) * s_max`` 以下の特異値は除外されます. ここで ``(m, n)`` はマスク適用後の設計行列の形状です.
    :param reconstruct: 再構成した直交座標の中心断面を計算するかどうかを指定するブール値. ``False`` にすると ``sliced`` を省略し, 動径出力と ``fitted_input`` のみを返します.
    :param progress: ``"auto"``, ``True``, または ``False``.

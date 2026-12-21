@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from numbers import Real
 from pathlib import Path
 
@@ -40,6 +41,7 @@ from pypbasex.sampling import (
     sample_polar_image,
 )
 from pypbasex.solver import SVDFactors, solve_weighted, validate_rcond
+from pypbasex.uncertainty import pixel_variance, propagate
 
 
 def _validate_projected_csr_block(
@@ -229,6 +231,8 @@ class PBasex:
         self,
         image: ArrayLike,
         *,
+        variance: ArrayLike | str | None = None,
+        uncertainty_block_size: int = 1,
         rcond: Real = 0.0,
         reconstruct: bool = True,
         progress: ProgressSetting = "auto",
@@ -240,6 +244,11 @@ class PBasex:
         image : array-like
             Finite two-dimensional detector image matching the configured shape
             (rows, columns). No centering or rotation is estimated here.
+        variance : array-like, "poisson" or None, optional
+            Independent detector variances in squared image units or observed
+            nonnegative counts via "poisson". None skips propagation.
+        uncertainty_block_size : int, optional
+            Positive number of radii propagated together.
         rcond : float, optional
             Finite nonnegative relative singular-value cutoff (default 0.0).
             The effective cutoff is at least machine epsilon for the model
@@ -285,6 +294,8 @@ class PBasex:
             raise ValueError("image must be two-dimensional")
         if source.shape != self.geometry.image_shape:
             raise ValueError(f"image must have shape {self.geometry.image_shape}")
+
+        noise = pixel_variance(source, variance, uncertainty_block_size)
 
         # --- Compute determinate progress total ---
         rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
@@ -355,7 +366,7 @@ class PBasex:
                 advance=reporter.advance,
             )
 
-            return build_result(
+            result = build_result(
                 geometry=self.geometry,
                 radial_centers=self.radial_centers,
                 legendre_orders=self.legendre_orders,
@@ -367,6 +378,20 @@ class PBasex:
                 dtype=self.dtype,
                 advance=reporter.advance,
             )
+
+        if noise is None:
+            return result
+        uncertainty = propagate(
+            result,
+            self._grid,
+            self._row_mask,
+            self.factors,
+            self.fwhm,
+            resolved_rcond,
+            noise,
+            uncertainty_block_size,
+        )
+        return replace(result, uncertainty=uncertainty)
 
     def _get_projected_order(self, order: int) -> object:
         """Return the read-only CSR projection block for one Legendre order.

@@ -66,3 +66,32 @@ PBasexResult
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
    探测器坐标轴约定标识: ``x`` 向右为正, ``y`` 向上为正, 极角自 ``+y`` 起算.
+
+
+.. py:attribute:: pypbasex.PBasexResult.uncertainty
+
+   ``None`` | ``pypbasex.uncertainty.Uncertainty``
+
+.. py:method:: pypbasex.PBasexResult.normalized_combination(weights)
+
+   :math:`Q = (\sum_l w_l H_l)/H_0`, :math:`\sigma_Q`
+
+启用方差后，``result.uncertainty`` 提供只读 float64 数组。
+``harmonics_std`` 的维度为（阶次，半径），同半径协方差
+``harmonics_cov`` 的维度为（阶次，阶次，半径），按 ``legendre_orders`` 排列。
+标准差与对应量同单位，协方差单位为其平方。缺少零阶时，
+``intensity_std``、``beta_valid``、``beta_std`` 和 ``beta_cov`` 均为 None。
+归一化数组按 ``beta_orders`` 排列。
+
+固定线性拟合包含样条预滤波和共享像素的影响。比值采用包含阶间协方差的一阶近似。
+``beta_valid`` 为假时，归一化不确定度和组合的两个返回值均为 NaN，原有 beta 约定不变。
+泊松模式适用于独立事件计数。外部平滑和归一化可引入像素相关性。
+反演偏差和几何参数误差需要另外评估。
+
+.. math::
+
+   \mathrm{beta\_valid}(r) \iff |H_0(r)| >
+   \max(5\sigma_0(r), \epsilon_{\rm dtype}\max_{l,s}|H_l(s)|)
+
+.. literalinclude:: ../_shared/uncertainty.py
+   :language: python

@@ -15,6 +15,8 @@ Methods
    Invert a single detector image without modifying the model.
 
    :param image: Finite real-valued two-dimensional array-like input matching ``geometry.image_shape``, converted to the model dtype.
+   :param variance: Independent detector variances or ``'poisson'`` for nonnegative observed counts. Default ``None`` skips propagation.
+   :param uncertainty_block_size: Positive number of radii per batch (default 1).
    :param rcond: Finite nonnegative relative singular-value cutoff. Singular values at or below ``max(rcond, eps(dtype) * max(m, n)) * s_max`` are discarded, where ``(m, n)`` is the shape of the masked design matrix.
    :param reconstruct: Boolean controlling whether to compute the reconstructed Cartesian central slice. Setting ``False`` skips ``sliced`` while still returning radial outputs and ``fitted_input``.
    :param progress: ``"auto"``, ``True``, or ``False``.

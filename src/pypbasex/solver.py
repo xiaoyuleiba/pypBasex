@@ -205,6 +205,16 @@ def solve_weighted(
         raise ValueError("data must contain only finite values")
     resolved_rcond = validate_rcond(rcond)
 
+    reciprocal = _inverse_singular_values(factors, resolved_rcond)
+    weighted_data = factors.weights * values
+    return factors.vh.T @ (reciprocal * (factors.u.T @ weighted_data))
+
+
+def _inverse_singular_values(
+    factors: SVDFactors, resolved_rcond: float
+) -> NDArray[np.floating]:
+    """Share the exact dtype-dependent truncation with the adjoint."""
+    dtype = factors.s.dtype
     numerical_rcond = np.finfo(dtype).eps * max(
         factors.u.shape[0],
         factors.vh.shape[1],
@@ -218,5 +228,4 @@ def solve_weighted(
         out=reciprocal,
         where=retained,
     )
-    weighted_data = factors.weights * values
-    return factors.vh.T @ (reciprocal * (factors.u.T @ weighted_data))
+    return reciprocal
