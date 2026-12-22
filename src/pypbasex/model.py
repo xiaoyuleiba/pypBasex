@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from numbers import Real
 from pathlib import Path
@@ -50,7 +51,7 @@ def _validate_projected_csr_block(
     block: object,
     full_rows: int,
     n_centers: int,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> None:
     """Validate one projected CSR block and freeze its data, indices, indptr.
 
@@ -158,7 +159,7 @@ class PBasex:
         radial_centers: NDArray[np.floating],
         fwhm: float,
         sampling: str,
-        dtype: np.dtype[np.float32] | np.dtype[np.float64],
+        dtype: np.dtype[np.float64],
         grid: PolarSamplingGrid | CartesianSamplingGrid,
         factors: SVDFactors,
         weights: NDArray[np.floating],
@@ -232,7 +233,7 @@ class PBasex:
         image: ArrayLike,
         *,
         variance: ArrayLike | str | None = None,
-        uncertainty_block_size: int = 1,
+        uncertainty_block_size: int | np.integer = 1,
         rcond: Real = 0.0,
         reconstruct: bool = True,
         progress: ProgressSetting = "auto",
@@ -247,8 +248,11 @@ class PBasex:
         variance : array-like, "poisson" or None, optional
             Independent detector variances in squared image units or observed
             nonnegative counts via "poisson". None skips propagation.
-        uncertainty_block_size : int, optional
-            Positive number of radii propagated together.
+            "poisson" uses each pixel value as its variance without checking
+            integrality. For gain-scaled or background-subtracted data,
+            supply explicit variances in squared image units.
+        uncertainty_block_size : int or numpy.integer, optional
+            Positive Python or NumPy integer giving the radii per batch.
         rcond : float, optional
             Finite nonnegative relative singular-value cutoff (default 0.0).
             The effective cutoff is at least machine epsilon for the model
@@ -258,6 +262,8 @@ class PBasex:
             False still computes radial outputs and the fitted native projection.
         progress : {"auto", True, False}, optional
             Show interactive progress automatically, force it or suppress it.
+            When variance is supplied, show a separate propagation status
+            based on the number of completed output radii.
 
         Returns
         -------
@@ -295,7 +301,14 @@ class PBasex:
         if source.shape != self.geometry.image_shape:
             raise ValueError(f"image must have shape {self.geometry.image_shape}")
 
-        noise = pixel_variance(source, variance, uncertainty_block_size)
+        if isinstance(uncertainty_block_size, bool) or not isinstance(
+            uncertainty_block_size, (int, np.integer)
+        ):
+            raise TypeError("uncertainty_block_size must be an integer")
+        uncertainty_block_size = int(uncertainty_block_size)
+        if uncertainty_block_size < 1:
+            raise ValueError("uncertainty_block_size must be positive")
+        noise = pixel_variance(source, variance)
 
         # --- Compute determinate progress total ---
         rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
@@ -381,17 +394,22 @@ class PBasex:
 
         if noise is None:
             return result
-        uncertainty = propagate(
-            result,
-            self._grid,
-            self._row_mask,
-            self.factors,
-            self.fwhm,
-            resolved_rcond,
-            noise,
-            uncertainty_block_size,
+        reporter = _make_progress_reporter(
+            "uncertainty", resolved_progress, total=result.radii.size
         )
-        return replace(result, uncertainty=uncertainty)
+        with reporter:
+            uncertainty = propagate(
+                result,
+                self._grid,
+                self._row_mask,
+                self.factors,
+                self.fwhm,
+                resolved_rcond,
+                noise,
+                uncertainty_block_size,
+                advance=reporter.advance,
+            )
+            return replace(result, uncertainty=uncertainty)
 
     def _get_projected_order(self, order: int) -> object:
         """Return the read-only CSR projection block for one Legendre order.
@@ -575,7 +593,9 @@ class PBasex:
 
     _SCHEMA_VERSION = 4
 
-    def save(self, path: str, *, compression: str = "uncompressed") -> None:
+    def save(
+        self, path: str | os.PathLike[str], *, compression: str = "uncompressed"
+    ) -> None:
         """Atomically save a reusable factorized model as a directory artifact.
 
         Parameters
@@ -606,7 +626,7 @@ class PBasex:
         )
 
     @classmethod
-    def load(cls, path: str) -> PBasex:
+    def load(cls, path: str | os.PathLike[str]) -> PBasex:
         """Load a saved factorized model for repeated transforms.
 
         Parameters
@@ -918,7 +938,7 @@ class PBasex:
         radial_centers: NDArray[np.floating],
         fwhm: float,
         sampling: str,
-        dtype: np.dtype[np.float32] | np.dtype[np.float64],
+        dtype: np.dtype[np.float64],
         grid: PolarSamplingGrid | CartesianSamplingGrid,
         factors: SVDFactors,
         weights: NDArray[np.floating],

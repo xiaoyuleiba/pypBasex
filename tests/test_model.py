@@ -154,12 +154,12 @@ class TestPBasexTransform:
             result = model.transform(np.ones((10, 10)), progress=False)
             assert result.coefficients.shape[0] == 2
 
-    def test_transform_float32_end_to_end(self) -> None:
-        """Check that a float32 model and image produce float32 inversion arrays."""
-        basis = _prepare_basis(dtype=np.float32)
+    def test_transform_promotes_float32_image(self) -> None:
+        """Convert a float32 input image to the model precision."""
+        basis = _prepare_basis(dtype=np.float64)
         model = basis.factorize()
         result = model.transform(np.ones((10, 10), dtype=np.float32), progress=False)
-        assert result.coefficients.dtype == np.float32
+        assert result.coefficients.dtype == np.float64
 
     def test_transform_preserves_weight_immutability(self) -> None:
         """Check that transforming an image leaves the model's
@@ -763,13 +763,16 @@ class TestPBasexPersistence:
         with pytest.raises(FileNotFoundError):
             PBasex.load("/nonexistent/model")
 
-    def test_model_transform_after_load(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize("path_type", [str, Path])
+    def test_model_transform_after_load(
+        self, tmp_path: Path, path_type: type[str] | type[Path]
+    ) -> None:
         """Verify that a loaded model transforms detector data
         like the original model.
         """
         basis = _prepare_basis()
         model = basis.factorize()
-        target = str(tmp_path / "test_model")
+        target = path_type(tmp_path / "test_model")
         model.save(target)
         loaded = PBasex.load(target)
         orig = model.transform(np.ones((10, 10)), progress=False)

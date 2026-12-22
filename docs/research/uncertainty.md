@@ -35,9 +35,9 @@ For L fitted degrees and R radii in pixels, `result.uncertainty` exposes
 | beta_std | L−1,R | dimensionless |
 | beta_cov | L−1,L−1,R | dimensionless |
 | beta_valid | R | Boolean |
+| beta_snr | R | dimensionless |
 
-Arrays are read-only. Statistics accumulate in float64 even for float32
-models. Row labels follow `legendre_orders` or `beta_orders`. Without order
+Arrays are read-only. Statistics accumulate in float64. Row labels follow `legendre_orders` or `beta_orders`. Without order
 zero only harmonic and linear outputs are available. For fixed angle theta
 from physical +y, contract H with $P_l(\cos\theta)$ for a PAD, and contract
 its covariance on both sides with the same vector. For a normalized PAD
@@ -101,12 +101,11 @@ Negative quadratic forms within 64 float64 eps times the sum of absolute
 contributions round to zero. Larger negative values raise ArithmeticError.
 
 Linear propagation is exact for the specified model up to floating-point
-error. Ratios use a first-order approximation. Require
-$|H_0|>\max(5\sigma_0,\epsilon_{model}\max_{l,r}|H_l|)$.
-This heuristic screens low signal and numerical zeros without guaranteeing
-Gaussian errors. Invalid bins have NaN beta uncertainties and NaN Q and SD.
-Nominal beta retains its historical zero at exact zero. Ill-conditioned
-retained modes can amplify rounding and noise.
+error. Ratios use a first-order approximation when $H_0$ is finite and
+nonzero. Other bins have NaN beta uncertainties and NaN Q and SD.
+The reported denominator signal-to-noise ratio $|H_0|/\sigma_0$ lets callers
+apply their own threshold. Nominal beta retains its historical zero at exact
+zero. Ill-conditioned retained modes can amplify rounding and noise.
 
 CCD or CMOS grayscale requires calibrated gain and readout noise.
 Independent contributions can enter v. External Gaussian smoothing,

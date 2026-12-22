@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from numbers import Integral, Real
 from os import cpu_count
 from typing import TYPE_CHECKING
@@ -42,12 +42,8 @@ def _values(data: ArrayLike, shape: tuple[int, ...], name: str) -> Array:
     return a
 
 
-def pixel_variance(
-    image: np.ndarray, variance: ArrayLike | str | None, block: int
-) -> Array | None:
+def pixel_variance(image: np.ndarray, variance: ArrayLike | str | None) -> Array | None:
     """Validate independent pixel variances before fitting."""
-    if type(block) is not int or block < 1:
-        raise ValueError("uncertainty_block_size must be a positive integer")
     if variance is None:
         return None
     if np.iscomplexobj(image):
@@ -156,22 +152,21 @@ class _Adjoint:
         """Map coefficient weights (batch, basis) to (samples, batch)."""
         f = self.factors
         modes = (coefficients @ f.vh.T) * self.inverse
-        # Avoid promoting the entire float32 left factor to float64.
-        if f.u.dtype == np.float32:
-            samples = np.empty((len(f.u), len(modes)))
-            chunk = max(1, (1 << 20) // len(f.s))
-            for start in range(0, len(f.u), chunk):
-                part = slice(start, start + chunk)
-                samples[part] = f.u[part] @ modes.T
-        else:
-            samples = f.u @ modes.T
+        samples = f.u @ modes.T
         samples *= f.weights[:, None]
         return samples
 
     def apply(self, coefficients: Array) -> Array:
         """Map coefficient weights (batch, basis) to (pixels, batch)."""
-        pixels = self.scatter @ self.samples(coefficients)
-        _prefilter_transpose(pixels.reshape(*self.shape, -1))
+        return self.to_pixels(self.samples(coefficients))
+
+    def to_pixels(
+        self, samples: Array, pool: ThreadPoolExecutor | None = None
+    ) -> Array:
+        """Map (samples, batch) to (pixels, batch) in detector row order."""
+        # The in-place prefilter must operate on a view of the returned array.
+        pixels = np.ascontiguousarray(self.scatter @ samples)
+        _prefilter_transpose(pixels.reshape(*self.shape, -1), pool)
         return pixels
 
 
@@ -185,6 +180,8 @@ class Uncertainty:
 
     Harmonic SDs have harmonic units. Beta quantities are dimensionless
     and omit order zero. Covariances have squared units.
+    beta_valid marks finite, nonzero H_0 by radius. beta_snr is
+    abs(H_0) / sigma_0 and is available for caller-selected thresholds.
     """
 
     harmonics_std: Array
@@ -192,6 +189,7 @@ class Uncertainty:
     beta_std: Array | None
     beta_cov: Array | None
     beta_valid: NDArray[np.bool_] | None
+    beta_snr: Array | None
     intensity_std: Array | None
     _operator: _Adjoint = field(repr=False)
     _variance: Array = field(repr=False)
@@ -254,16 +252,75 @@ def _quadratic(jac: Array, cov: Array) -> Array:
     return np.maximum(v, 0)
 
 
-def _point_covariance(op: _Adjoint, variance: Array, n: int, block: int) -> Array:
+def _beta_uncertainty(
+    h: np.ndarray, cov: Array
+) -> tuple[NDArray[np.bool_], Array, Array, Array]:
+    """Propagate beta by radius for harmonics with order zero in row zero."""
+    n, nr = h.shape
+    h0 = h[0]
+    valid = _freeze(np.isfinite(h0) & (h0 != 0))
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        snr = _freeze(np.abs(h0) / np.sqrt(cov[0, 0]))
+    d = np.where(valid, h0.astype(float, copy=False), np.nan)
+    jac = np.broadcast_to(np.eye(n)[1:], (nr, n - 1, n)).copy()
+    jac[:, :, 0] = -h[1:].T / d[:, None]
+    jac /= d[:, None, None]
+    blocks = cov.transpose(2, 0, 1)
+    bc = (jac @ blocks @ jac.swapaxes(1, 2)).transpose(1, 2, 0)
+    idx = np.arange(n - 1)
+    bc[idx, idx] = _quadratic(jac, blocks).T
+    bc = _freeze((bc + bc.swapaxes(0, 1)) / 2)
+    return valid, snr, _sd(bc), bc
+
+
+def _covariance_domain(
+    op: _Adjoint, variance: Array, origin_column: float
+) -> tuple[_Adjoint, Array]:
+    """Return a covariance-only operator and matching pixel standard deviations.
+
+    For a centered odd detector, mirrored pixels have the same sensitivity.
+    Independent variances add even when the observed counts differ. Keep the
+    full operator for arbitrary adjoint queries and cross-radius statistics.
+    """
+    height, width = op.shape
+    middle = width // 2
+    if width < 3 or width % 2 == 0 or origin_column != middle:
+        return op, np.sqrt(variance)
+
+    columns = np.arange(middle, width)
+    rows = np.arange(height)[:, None] * width + columns
+    scatter = op.scatter[rows.ravel()]
+    # F.T = D F D^-1. The new left endpoint was an interior pixel in
+    # the full line. Cancel the extra factor of two before filtering and
+    # compensate for the output factor of 1/2 in the standard deviation.
+    center_rows = scatter.indptr[:: columns.size]
+    for start, stop in zip(
+        center_rows[:-1], scatter.indptr[1 :: columns.size], strict=True
+    ):
+        scatter.data[start:stop] *= 0.5
+    root = np.sqrt(variance[:, middle:])
+    # hypot avoids overflow when two individually finite variances sum to inf.
+    np.hypot(root[:, 1:], np.sqrt(variance[:, :middle][:, ::-1]), out=root[:, 1:])
+    root[:, 0] *= 2
+    return replace(op, scatter=scatter, shape=root.shape), root
+
+
+def _point_covariance(
+    op: _Adjoint,
+    root: Array,
+    n: int,
+    block: int,
+    advance: Callable[[int], None],
+) -> Array:
     """Use wide SVD products and independently bounded detector batches."""
     nr = op.radial.shape[1]
     cov = np.empty((n, n, nr))
-    root = np.sqrt(variance.ravel())
+    root = root.ravel()
     # U can exceed a gigabyte. Amortize each traversal over multiple
     # detector batches, targeting 64 MiB of sample-space sensitivities.
     columns = (64 << 20) // (8 * max(op.factors.u.shape[0], op.factors.vh.shape[1]))
     width = block * max(1, columns // (block * n))
-    workers = min(6, cpu_count() or 1) if variance.size >= 65536 else 1
+    workers = min(6, cpu_count() or 1) if root.size >= 65536 else 1
     with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
         for start in range(0, nr, width):
             basis = op.radial[:, start : start + width].T
@@ -272,14 +329,14 @@ def _point_covariance(op: _Adjoint, variance: Array, n: int, block: int) -> Arra
             samples = op.samples(c.transpose(1, 0, 2).reshape(n * len(basis), -1))
             for offset in range(0, len(basis), block):
                 part = samples[:, offset * n : (offset + block) * n]
-                pixels = op.scatter @ part
-                _prefilter_transpose(pixels.reshape(*op.shape, -1), pool)
+                pixels = op.to_pixels(part, pool)
                 pixels *= root[:, None]
                 rows = pixels.reshape(len(root), -1, n).transpose(1, 2, 0)
                 index = start + offset
                 cov[:, :, index : index + len(rows)] = (
                     rows @ rows.swapaxes(1, 2)
                 ).transpose(1, 2, 0)
+                advance(len(rows))
                 del rows, pixels, part
             del samples
     return cov
@@ -294,10 +351,11 @@ def propagate(
     rcond: float,
     variance: Array,
     block: int,
+    *,
+    advance: Callable[[int], None],
 ) -> Uncertainty:
-    """Accumulate Gram matrices in float64 with bounded radius batches."""
+    """Accumulate Gram matrices in float64 and report completed output radii."""
     h = result.harmonics
-    n, nr = h.shape
     radial = gaussian_radial_basis(
         result.radii, result.radial_centers, fwhm=fwhm, dtype=h.dtype
     ).astype(float)
@@ -308,29 +366,20 @@ def propagate(
         _scatter(grid, mask, variance.shape),
         variance.shape,
     )
-    cov = _point_covariance(op, variance, n, block)
+    domain, root = _covariance_domain(op, variance, result.origin[1])
+    cov = _point_covariance(domain, root, h.shape[0], block, advance)
     std = _sd(cov)
-    valid = bc = bs = intensity = None
+    valid = snr = bc = bs = intensity = None
     if result.beta is not None:
-        valid = _freeze(
-            abs(h[0]) > np.maximum(5 * std[0], np.finfo(h.dtype).eps * np.max(abs(h)))
-        )
+        valid, snr, bs, bc = _beta_uncertainty(h, cov)
         intensity = _freeze(4 * np.pi * result.radii.astype(float) ** 2 * std[0])
-        d = np.where(valid, h[0], np.nan)
-        jac = np.broadcast_to(np.eye(n)[1:], (nr, n - 1, n)).copy()
-        jac[:, :, 0] = -result.beta.T
-        jac /= d[:, None, None]
-        bc = (jac @ cov.transpose(2, 0, 1) @ jac.swapaxes(1, 2)).transpose(1, 2, 0)
-        idx = np.arange(n - 1)
-        bc[idx, idx] = _quadratic(jac, cov.transpose(2, 0, 1)).T
-        bc = _freeze((bc + bc.swapaxes(0, 1)) / 2)
-        bs = _sd(bc)
     return Uncertainty(
         std,
         _freeze(cov),
         bs,
         bc,
         valid,
+        snr,
         intensity,
         op,
         variance,

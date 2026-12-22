@@ -19,11 +19,16 @@ import numpy as np
 from pypbasex import PBasex, PBasexBasis, uncertainty
 
 
-def reference_covariance(op, variance, n, block):
+def reference_domain(op, variance, origin_column):
+    """Keep both detector halves for comparison with the original loop."""
+    return op, np.sqrt(variance)
+
+
+def reference_covariance(op, root, n, block, advance):
     """Pre-optimization algorithm. Each block traverses U independently."""
     nr = op.radial.shape[1]
     cov = np.empty((n, n, nr))
-    root = np.sqrt(variance.ravel())
+    root = root.ravel()
     for start in range(0, nr, block):
         basis = op.radial[:, start : start + block].T
         g = op.apply(np.kron(np.eye(n), basis))
@@ -32,6 +37,7 @@ def reference_covariance(op, variance, n, block):
         cov[:, :, start : start + block] = (rows @ rows.swapaxes(1, 2)).transpose(
             1, 2, 0
         )
+        advance(len(basis))
         del rows, g
     return cov
 
@@ -87,7 +93,11 @@ def measure(folder: Path, mode: str, block: int) -> dict:
         reference_covariance if mode == "reference" else uncertainty._point_covariance
     )
     profiler = cProfile.Profile()
-    with patch.object(uncertainty, "_point_covariance", method):
+    domain = reference_domain if mode == "reference" else uncertainty._covariance_domain
+    with (
+        patch.object(uncertainty, "_covariance_domain", domain),
+        patch.object(uncertainty, "_point_covariance", method),
+    ):
         t = perf_counter()
         profiler.enable()
         result = run(image, image)

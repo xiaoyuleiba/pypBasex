@@ -119,6 +119,7 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
         mc_mse=((h - truth) ** 2).mean(0),
         counts=left.sum(),
         valid=u.beta_valid,
+        beta_snr=u.beta_snr,
         mu=mu,
         v=v,
         cut=cut,

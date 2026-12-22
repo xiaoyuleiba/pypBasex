@@ -125,3 +125,37 @@ SD difference was 1.445e−12 and maximum scaled covariance difference was
 2.889e−12. Use the optimized benchmark with --block 1 after the reference
 run for that batching choice. The complete suite passed 626 tests. The
 ten 5000-trial scenarios passed the original five-SE screen again.
+
+## Mirror reuse for pointwise covariance
+
+The timings above predate the mirror optimization. Run
+`uv run python benchmarks/benchmark_mirror_uncertainty.py build/perf/model`
+with the saved default polar model to isolate this change. The script uses
+independent Poisson draws with seed 42 and column means increasing linearly
+from 5 to 200. It warms up the nominal transform, then runs the full and
+folded domains once each with two radii per batch and no reconstruction.
+
+For width $2m+1$ and origin column $m$, left and right samples enter the
+fit with identical weights. Reflection preserves the row coordinate, including
+for odd harmonics. Their sensitivities agree in exact arithmetic, so each
+pair contributes the sum of independent variances times one outer product.
+The half-domain transpose spline has an extra endpoint at column $m$.
+Halving the input there and doubling its output standard deviation cancels
+the two changes to the endpoint weights. The center pixel contributes once.
+The full operator remains available for arbitrary linear statistics.
+
+On the 1199 by 1199 model one full run took 49.474 s and the folded run took
+29.251 s. Maximum covariance changes scaled by the product of marginal SDs
+were 9.21e-14 for harmonics and 7.94e-14 for beta. Interpolation coordinates
+on opposite sides can round differently. The comparison checks all entries
+with rtol 1e-10 and atol 1e-12, including matching NaNs.
+
+### Experimental center sensitivities
+
+`uv run python benchmarks/benchmark_center_uncertainty.py` compares applying
+the adjoint at Gaussian centers first with applying it at output radii.
+The 257 by 257 experiment uses 48 angles, orders 0 through 4, and three
+runs per configuration. The center array alone takes 82.20 MiB at spacing
+2 and 41.73 MiB at spacing 4. With the default 1199 by 1199 model it would
+require 719400 times 1505 doubles (8.07 GiB). This implementation is confined
+to the benchmark to preserve bounded detector batches in production.
