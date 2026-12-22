@@ -24,7 +24,8 @@ factorization and image inversion:
 
 ## Installation
 
-`pypBasex` requires Python 3.10 or newer.
+`pypBasex` requires Python 3.10 or newer, with NumPy 2.0+, SciPy 1.13+, and
+joblib 1.4+.
 
 ```bash
 pip install pypbasex
@@ -38,7 +39,7 @@ uv add pypbasex
 
 ## User Manual
 
-Online documentation (English, 简体中文, 日本語 — HTML and downloadable PDF):
+HTML and downloadable PDF manuals in English, 简体中文, and 日本語 are available at
 [https://pypbasex.readthedocs.io/](https://pypbasex.readthedocs.io/)
 
 Each edition follows a VMI image through sampling, fitting, and reconstruction,
@@ -48,49 +49,71 @@ the full API reference.
 ## Quick Start
 
 ```python
+import numpy as np
+from pypbasex import PBasexBasis
+
+# Synthetic counts on a 41 by 41 detector centered at (row, column) = (20, 20).
+row, col = np.indices((41, 41))
+r2 = (row - 20) ** 2 + (col - 20) ** 2
+counts = np.random.default_rng(3132).poisson(2000 * np.exp(-r2 / 72))
+
+basis = PBasexBasis(
+    counts.shape, legendre_orders=[0, 2, 4], sampling="polar"
+).prepare()
+model = basis.factorize(legendre_orders=[0, 2])
+result = model.transform(counts)
+
+print(result.harmonics.shape)  # (2, 21) for orders 0, 2 and radii 0 through 20
+radial_yield = result.intensity
+central_slice = result.sliced
+fitted_detector = model.project(result)
+```
+
+Reuse the model for images with the same geometry and fit settings. To
+save and reload the basis and model, choose fresh destination directories.
+Both `save()` and `load()` accept strings and `pathlib.Path` objects.
+
+```python
 from pathlib import Path
 
-import numpy as np
-import pypbasex
+from pypbasex import PBasex
 
-# Prepare a projected basis once
-basis = pypbasex.PBasexBasis(
-    image_shape=(1000, 1000),
-    legendre_orders=[0, 1, 2, 3, 4, 5, 6],
-    sampling="polar",
-).prepare(n_jobs=-1, progress="auto")
-
-# Save the basis for later reuse
-Path("artifacts").mkdir(exist_ok=True)
-basis.save("artifacts/vmi_1000_polar_basis")
-
-# Factorize — create one or more independent models from the same basis
-model = basis.factorize(
-    legendre_orders=[0, 2, 4, 6],
-    radial_center_range=(0.0, 300.0),
-    fit_radius=(20.0, 300.0),
-    progress="auto",
-)
-
-# Save the factorized model
-model.save("artifacts/vmi_1000_model")
-
-# Transform a detector image
-image = np.zeros((1000, 1000), dtype=np.float64)  # replace with your detector image
-result = model.transform(
-    image,
-    reconstruct=True,
-    progress="auto",
-)
-
-fitted_input = result.fitted_input
-sliced = result.sliced
-calc_projection = model.project(result, n_jobs=4, progress="auto")
-
-# Load saved artifacts later
-basis = pypbasex.PBasexBasis.load("artifacts/vmi_1000_polar_basis")
-model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
+basis.save("vmi-basis")
+model.save("vmi-model")
+basis = PBasexBasis.load(Path("vmi-basis"))
+model = PBasex.load(Path("vmi-model"))
 ```
+
+## Pixel uncertainty and integrated yields
+
+For the independent event counts above, propagate the observed counts as
+pixel variances. Integrate the yield over radii 4 through 8 px using the
+order-zero row of `harmonics`. The variance of this sum includes correlations
+between radii that share detector pixels.
+
+```python
+result = model.transform(counts, variance="poisson", reconstruct=False)
+u = result.uncertainty
+a = np.zeros_like(result.harmonics)
+a[0, 4:9] = 4 * np.pi * result.radii[4:9] ** 2
+yield_sum = result.intensity[4:9].sum()
+yield_sd = np.sqrt(u.linear_variance(a))
+print(f"Yield = {yield_sum:.1f}, SD = {yield_sd:.1f}")
+```
+
+For independent Poisson exposures `on` and `off` with a fixed exposure ratio
+`a_scale`, pass `image = on - a_scale * off` and
+`variance = on + a_scale**2 * off`. Poisson mode uses pixel values directly
+and cannot infer preprocessing. For ratio estimates, `u.beta_snr` reports
+the order-zero signal-to-noise ratio by radius so you can select an analysis
+threshold. First-order ratio standard deviations can be too small at low
+signal-to-noise ratios.
+
+The worked example covers background subtraction, detector gradients, and
+normalized combinations in
+[English](https://pypbasex.readthedocs.io/en/stable/uncertainty.html),
+[简体中文](https://pypbasex.readthedocs.io/zh-cn/stable/uncertainty.html), and
+[日本語](https://pypbasex.readthedocs.io/ja/stable/uncertainty.html).
 
 ## Key Features
 
@@ -100,6 +123,20 @@ model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
   as read-only.
   `PBasex.save()` supports both memory-mappable `compression="uncompressed"`
   (`.npy`, default) and `compression="compressed"` (`.npz`).
+* **Analytical uncertainty propagation**: `PBasex.transform(variance=...)`
+  propagates independent pixel variances (or raw counts via `"poisson"`)
+  through the fixed linear inversion into `PBasexResult.uncertainty`, exposing
+  same-radius covariances, `beta_snr`, `normalized_combination()`, and exact
+  cross-radius linear variances via detector-space adjoints.
+* **Precision**: computation and saved bases and models require `float64`.
+  Regenerate older `float32` artifacts from the original configuration.
+  Input images may still use other real numeric dtypes and are converted to
+  `float64`.
+* **Polar acceleration**: `prepare(acceleration=True)` is the default.
+  For at least 16 angles and orders 0 through 4, multiple orders share
+  radial moments and single-order parallel jobs use adaptive blocks.
+  Use `acceleration=False` on a fresh basis for standard per-order evaluation.
+  Other configurations use the standard path. Rounding may differ.
 * **Parallel execution**: `PBasexBasis.prepare()` and `PBasex.project()` accept
   Joblib `n_jobs` (`1` or `None` for serial execution, `-1` for all available
   CPUs) for multi-process projected-basis generation and full-detector forward
@@ -109,7 +146,7 @@ model = pypbasex.PBasex.load("artifacts/vmi_1000_model")
   single status line in interactive terminals and Jupyter notebooks while
   staying silent when output is redirected (`True` or `False` overrides).
 * **Numerical stability and bounded memory**: minimum-norm numerical-rank SVD
-  inversion with configurable `rcond` and `dtype`, sparse CSR basis storage,
+  inversion with configurable `rcond` in `float64`, sparse CSR basis storage,
   and blockwise Cartesian slice reconstruction. See the
   [User Manual](https://pypbasex.readthedocs.io/) for detector geometry, rank
   identifiability (such as `radial_step=1` under polar sampling), and memory

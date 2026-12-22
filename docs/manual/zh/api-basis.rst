@@ -12,7 +12,7 @@ PBasexBasis
    :param image_shape: 正方形探测器图像的 ``(行数, 列数)``, 须为 Python 正整数.
    :param legendre_orders: 非空的非负 Python 整数勒让德阶数序列, 自动排序并去重. ``None`` 表示选用 ``[0, 2]``. 分析 PECD 时请显式包含奇数阶.
    :param sampling: 原生求解网格, 可选 ``"polar"`` 或 ``"cartesian"``. 两种模式均对关于竖轴的左右镜像点取平均, 同时保持上下半球独立.
-   :param dtype: NumPy 浮点类型, 可选 ``float64`` (默认) 或 ``float32``.
+   :param dtype: 浮点计算精度; 仅支持 ``float64``.
    :param fwhm: 径向高斯基函数的半高全宽, 单位为像素, 须为有限正数.
    :param radial_step: 径向基函数中心的间距, 以正整数像素指定. 即使不能整除, 最后一个中心仍会包含 ``rmax``.
    :param n_theta: 极坐标角度采样数, 取正整数, 从探测器 ``+y`` 起覆盖 ``[0, π)``. 仅适用于 ``"polar"`` 采样.
@@ -30,6 +30,7 @@ PBasexBasis
 
    计算投影基函数列, 并返回处于就绪状态的当前实例. 重复调用仅校验参数并复用已有结果; 并发调用共享同一次准备过程.
 
+   :param acceleration: 在支持的配置下启用极坐标加速投影 (默认 ``True``), 对角度数不少于 16 且阶数在 0 至 4 之间的极坐标网格共享移位径向矩. 设为 ``False`` 时使用常规逐阶求积; 两种路径在机器精度量级可能存在浮点舍入差异 (详见 :ref:`opt-polar-moments`).
    :param n_jobs: ``None`` 或 ``1`` 表示串行执行. 其他非零 Python 整数遵循 Joblib 的工作进程约定, ``-1`` 表示使用全部可用 CPU.
    :param progress: ``"auto"`` 在交互式会话中显示进度, ``True`` 强制显示, ``False`` 禁用.
    :return: 当前实例. 若调用失败, 基组保持未准备状态.
@@ -61,7 +62,7 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.load
 
-   恢复已保存的基组, 无需重新计算投影. 各阶投影数组在首次访问时延迟加载.
+   恢复已保存的 ``float64`` 基组, 无需重新计算投影. 各阶投影数组在首次访问时延迟加载.
 
    :param path: 现有基组保存目录的路径.
    :return: 独立且就绪的基组实例.

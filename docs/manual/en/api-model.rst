@@ -12,22 +12,26 @@ Methods
 
 .. automethod:: pypbasex.PBasex.transform
 
-   Invert a single detector image without modifying the model.
+   Invert a single detector image without modifying the model. When
+   ``variance`` is provided, independent detector variances are propagated
+   into ``result.uncertainty`` without altering the fitted harmonics.
 
-   :param image: Finite real-valued two-dimensional array-like input matching ``geometry.image_shape``, converted to the model dtype.
+   :param image: Finite real-valued two-dimensional array-like input matching ``geometry.image_shape``, converted to ``float64``.
+   :param variance: Independent per-pixel variances in squared image units, or ``"poisson"`` to use nonnegative observed counts directly as variances (without checking for integer values; supply explicit variances for gain-scaled or background-subtracted data). Default ``None`` skips uncertainty propagation.
+   :param uncertainty_block_size: Positive integer specifying how many output radii are processed per batch during uncertainty propagation (default ``1``).
    :param rcond: Finite nonnegative relative singular-value cutoff. Singular values at or below ``max(rcond, eps(dtype) * max(m, n)) * s_max`` are discarded, where ``(m, n)`` is the shape of the masked design matrix.
    :param reconstruct: Boolean controlling whether to compute the reconstructed Cartesian central slice. Setting ``False`` skips ``sliced`` while still returning radial outputs and ``fitted_input``.
    :param progress: ``"auto"``, ``True``, or ``False``.
    :return: :py:class:`pypbasex.PBasexResult`.
    :raises TypeError: If an argument has an invalid type.
-   :raises ValueError: If the image shape mismatches, contains nonfinite values, or if ``rcond`` or ``progress`` is invalid.
+   :raises ValueError: If the image shape mismatches, contains nonfinite values, or if ``variance``, ``uncertainty_block_size``, ``rcond``, or ``progress`` is invalid.
 
 .. automethod:: pypbasex.PBasex.project
 
-   Evaluate the fitted forward projection on the full Cartesian detector grid. Pixels outside ``rmax`` are zero.
+   Evaluate the fitted forward projection on the full Cartesian detector grid. Pixels outside ``rmax`` are zero. When direct projection is used with orders in 0 through 4, pixels at identical ``float64`` radii share radial integrals before angular weighting; results agree with direct per-pixel integration to floating-point roundoff (see :ref:`opt-project-radii`).
 
    :param result: A :py:class:`pypbasex.PBasexResult` with matching geometry, sampling, Legendre orders, radial centers, dimensions, and dtype.
-   :param n_jobs: Worker setting, as in :py:meth:`pypbasex.PBasexBasis.prepare`. The Cartesian integer-reflection fast path may run serially.
+   :param n_jobs: Worker setting, as in :py:meth:`pypbasex.PBasexBasis.prepare`.
    :param progress: ``"auto"``, ``True``, or ``False``.
    :return: Floating-point array matching the detector image shape.
    :raises TypeError: If an argument has an invalid type.
@@ -46,7 +50,7 @@ Methods
 
 .. automethod:: pypbasex.PBasex.load
 
-   Restore a saved model and its SVD factors without refactorizing.
+   Restore a saved ``float64`` model and its SVD factors without refactorizing.
 
    :param path: Path to an existing saved model directory.
    :return: A ready-to-use :py:class:`PBasex` model.

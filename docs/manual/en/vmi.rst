@@ -21,9 +21,35 @@ pypBasex's own projection basis.
 When forward–backward reflection symmetry holds physically, begin with
 ``legendre_orders=[0, 2]`` and include higher even orders only when the
 experiment and residuals justify them. Here the recovered radial yield
-matches the analytic reference to about 0.008% relative L2 error
+matches the analytic reference to about 0.004% relative L2 error
 (:math:`\|s - s_{\mathrm{ref}}\|_2 / \|s_{\mathrm{ref}}\|_2`); this figure
 reflects a noiseless synthetic test rather than an experimental uncertainty
 estimate.
+
+Counting uncertainty in yield and anisotropy
+--------------------------------------------
+
+Treating the noiseless detector image above as the expected counts per pixel,
+we draw one realization of independent Poisson counts (seed 42) and invert it
+with ``transform(variance="poisson")``. Pointwise uncertainties on the radial
+yield and second-order anisotropy are read directly from ``intensity_std``
+and ``beta_std[0]``.
+
+.. figure:: ../figures/vmi-errors.svg
+   :alt: Counting uncertainty in yield and anisotropy
+   :width: 100%
+
+   Columns span 8 px on either side of the 45 and 80 px shell centers. Points
+   show one noisy inversion with :math:`\pm 1\sigma` error bars, and dashed
+   curves show the analytic profiles. Vertical scales differ between panels;
+   gray lines mark zero in the anisotropy panels, and the yield error bars in
+   the top row are smaller than the markers.
+
+At 45 px, this realization gives a radial yield of :math:`509819\pm1570` and
+an anisotropy ratio of :math:`0.453\pm0.006`, compared with the analytic
+value of 0.450. These error bars reflect independent counting noise only,
+excluding basis-approximation or centering errors; because neighboring radii
+are correlated, see :doc:`uncertainty` for propagating uncertainty to
+integrated radial bands.
 
 :doc:`Run this workflow and download the script <run-examples>`.

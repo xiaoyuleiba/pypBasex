@@ -56,7 +56,7 @@ def project_basis_point(
         Positive dimensionless exponent cutoff (default 10.0). The outer
         radius is center + fwhm * sqrt(cutoff / (4 * log(2))).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -102,7 +102,7 @@ def _project_basis_point_kernel(
     width: float,
     step: float,
     cutoff: float,
-    resolved_dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    resolved_dtype: np.dtype[np.float64],
 ) -> float:
     """Integrate a single Gaussian-Legendre term with validated scalar inputs.
 
@@ -156,7 +156,7 @@ def _project_point_centers_kernel(
     width: float,
     step: float,
     cutoff: float,
-    resolved_dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    resolved_dtype: np.dtype[np.float64],
     out: NDArray[np.floating],
     out_offset: int,
 ) -> None:
@@ -302,7 +302,7 @@ def project_polar_block(
         Positive dimensionless exponent cutoff (default 10.0). The outer
         radius is center + fwhm * sqrt(cutoff / (4 * log(2))).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -339,6 +339,35 @@ def project_polar_block(
     n_angular = cosine_values.size
     n_radial = radius_values.size
     n_centers = center_values.size
+    # At every integration node P_l(cos(theta) * r / radius) is a
+    # polynomial in cos(theta) with parity l. The trapezoid limits and
+    # weights do not depend on theta. Reconstruct that polynomial from
+    # at most three integrals per radius and center for degrees 0..4.
+    if n_angular >= 16 and legendre_order <= 4:
+        odd = legendre_order % 2
+        size = legendre_order // 2 + 1
+        nodes = np.sqrt(np.linspace(0.25 if odd else 0.0, 1.0, size))
+        values = project_polar_block(
+            radius_values,
+            nodes,
+            center_values,
+            legendre_order,
+            fwhm=width,
+            projection_step=step,
+            projection_cutoff=cutoff,
+            dtype=resolved_dtype,
+        )
+        weights = np.ones((n_angular, size))
+        for i, node in enumerate(nodes):
+            if odd:
+                weights[:, i] *= cosine_values / node
+            for j, other in enumerate(nodes):
+                if i != j:
+                    weights[:, i] *= (cosine_values**2 - other**2) / (
+                        node**2 - other**2
+                    )
+        return np.einsum("ai,irc->arc", weights, values)
+
     block = np.empty((n_angular, n_radial, n_centers), dtype=resolved_dtype)
 
     for angular_index in range(n_angular):
@@ -394,7 +423,7 @@ def project_cartesian_block(
         Positive dimensionless exponent cutoff (default 10.0). The outer
         radius is center + fwhm * sqrt(cutoff / (4 * log(2))).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -454,3 +483,96 @@ def project_cartesian_block(
                 out_offset=chunk_start,
             )
     return block
+
+
+def _moment_factors(
+    a: NDArray[np.float64], powers: tuple[int, ...]
+) -> NDArray[np.float64]:
+    """Return a^(n mod 2) (a² - 1)^floor(n/2) for each requested degree n."""
+    q = a * a - 1.0
+    factors = (
+        np.ones_like(a),
+        a,
+        q,
+        a * q if 3 in powers else None,
+        q * q if 4 in powers else None,
+    )
+    return np.stack([factors[n] for n in powers])
+
+
+def _polar_moments(
+    radii: NDArray[np.float64],
+    centers: NDArray[np.float64],
+    powers: tuple[int, ...],
+    width: float,
+    step: float,
+    cutoff: float,
+) -> NDArray[np.float64]:
+    """Integrate shifted moments of G(r), indexed by power, detector radius and center.
+
+    Use the same doubled trapezoids as the point kernel. The regular grid
+    is shared across centers, with a distinct last partial interval for each.
+    """
+    result = np.zeros((len(powers), radii.size, centers.size))
+    limits = centers + width * np.sqrt(cutoff / _GAUSSIAN_EXPONENT)
+    for i, rho in enumerate(radii):
+        active = np.flatnonzero(rho < limits)
+        if not active.size:
+            continue
+        ends = np.sqrt(limits[active] ** 2 - rho**2)
+        u = np.arange(0.0, ends.max(), step)
+        if not u.size:
+            continue
+        r = np.hypot(rho, u)
+        a = np.divide(rho, r, out=np.zeros_like(r), where=r > 0)
+        # Each regular interval contributes its length at both ends.
+        left = np.diff(u, prepend=0.0)
+        weights = left.copy()
+        weights[:-1] += left[1:]
+        last = np.minimum(np.ceil(ends / step).astype(np.intp), u.size) - 1
+        rows = np.arange(active.size)
+        g = r[None, :] - centers[active, None]
+        g /= width
+        np.square(g, out=g)
+        g *= -_GAUSSIAN_EXPONENT
+        np.exp(g, out=g)
+        tail = ends - u[last]
+        last_g = g[rows, last]
+        g *= weights
+        g[rows, last] = last_g * (left[last] + tail)
+        end_r = np.hypot(rho, ends)
+        end_g = tail * np.exp(
+            -_GAUSSIAN_EXPONENT * ((end_r - centers[active]) / width) ** 2
+        )
+        # Share Gaussian samples across all requested Legendre degrees.
+        factors = _moment_factors(a, powers)
+        endpoints = _moment_factors(rho / end_r, powers)
+        # Zero samples beyond each center's own integration endpoint.
+        # Short dot products bound rounding error on long integration grids.
+        g[np.arange(u.size) > last[:, None]] = 0.0
+        width_nodes = 128
+        stop = u.size // width_nodes * width_nodes
+        integral = factors[:, stop:] @ g[:, stop:].T
+        if stop:
+            f_blocks = factors[:, :stop].reshape(len(powers), -1, width_nodes)
+            g_blocks = g[:, :stop].reshape(active.size, -1, width_nodes)
+            partials = f_blocks.swapaxes(0, 1) @ g_blocks.transpose(1, 2, 0)
+            integral += partials.sum(axis=0)
+        result[:, i, active] = integral + endpoints * end_g
+    return result
+
+
+def _moment_coefficients(
+    order: int, cosine: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], ...]:
+    """Angular weights of the shifted moments, in increasing degree."""
+    # Expand P_l(ac) around a²=1 to reduce cancellation near the
+    # angular roots for the highest-weight samples (a close to one).
+    t = cosine**2
+    return (
+        (np.ones_like(t),),
+        (cosine,),
+        (1.5 * t - 0.5, 1.5 * t),
+        (cosine * (2.5 * t - 1.5), 2.5 * t * cosine),
+        ((4.375 * t - 3.75) * t + 0.375, (8.75 * t - 3.75) * t, 4.375 * t * t),
+    )[order]

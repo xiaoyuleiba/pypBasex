@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from numbers import Real
 from typing import Sequence
@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike, NDArray
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.basis import gaussian_radial_basis, legendre_angular_basis
 from pypbasex.geometry import DetectorGeometry
+from pypbasex.uncertainty import Uncertainty
 
 _AXIS_CONVENTION = "theta from +y; x=column-cx; y=cy-row"
 _RECONSTRUCTION_BASIS_ELEMENTS = 1 << 20
@@ -110,6 +111,15 @@ class PBasexResult:
     origin: tuple[float, float]
     rmax: int
     axis_convention: str
+    uncertainty: Uncertainty | None = None
+
+    def normalized_combination(
+        self, weights: Mapping[int, Real]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return sum(w_l H_l)/H_0 and delta SD by radius, keyed by degree."""
+        if self.uncertainty is None:
+            raise ValueError("transform requires variance for uncertainty")
+        return self.uncertainty.normalized_combination(weights)
 
 
 def build_result(
@@ -146,7 +156,7 @@ def build_result(
     reconstruct : bool, optional
         Produce the Cartesian inverse central slice (default True).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
     advance : callable or None, optional
         Callback receiving the number of reconstructed pixels in each block.
 

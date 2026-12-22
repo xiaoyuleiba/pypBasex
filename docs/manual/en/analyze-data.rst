@@ -47,14 +47,19 @@ Key workflow choices
   energy window. The ``weights`` array specifies residual multipliers on
   the full native sampling grid (rather than raw counts). Use a common
   model and weighting for paired datasets.
-- **Regularization, precision, and performance.** The ``rcond`` argument to
-  ``transform()`` sets a relative singular-value cutoff; even when set to
-  zero, a dtype-dependent numerical-rank floor remains. Start in
-  ``float64``, inspect residuals and recovery on known inputs, and check
+- **Regularization, precision, and performance.** ``transform()`` accepts
+  ``rcond`` to set a relative singular-value cutoff; even when set to zero, a
+  machine-precision numerical-rank floor remains. All calculations run in
+  ``float64``; inspect residuals and recovery on known inputs, and check
   sensitivity to ``rcond``, ``radial_step``, and ``legendre_orders``.
   Although the prepared basis is sparse, factorization allocates dense SVD
   arrays, so test on a smaller crop first and reuse saved factors. The
   ``n_jobs`` option applies to ``prepare()`` and ``project()`` only.
+- **Uncertainty propagation.** Pass ``variance="poisson"`` or an explicit
+  per-pixel variance array to ``transform()`` to populate
+  ``result.uncertainty`` with pointwise standard deviations, same-radius
+  covariances, and linear error propagation for integrated radial bands; see
+  :doc:`uncertainty`.
 - **Outputs and forward checks.** ``result.fitted_input`` holds the fitted
   signal on the native solver grid, while ``model.project(result)``
   evaluates the fitted forward projection across the full Cartesian

@@ -6,7 +6,6 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from matplotlib import pyplot as plt
 from numpy.polynomial.legendre import leggauss
 
 from pypbasex import PBasexBasis
@@ -27,8 +26,8 @@ def analytic_harmonics(r):
 
     Use radii in pixels and two shells with fixed, independent Legendre amplitudes.
     """
-    inner = np.exp(-(((r - SHELLS[0]) / 7.5) ** 2))
-    outer = 0.62 * np.exp(-(((r - SHELLS[1]) / 10.0) ** 2))
+    inner = 20.0 * np.exp(-(((r - SHELLS[0]) / 8.5) ** 2))
+    outer = 10.0 * np.exp(-(((r - SHELLS[1]) / 10.0) ** 2))
     return (
         inner + outer,
         0.12 * inner - 0.08 * outer,
@@ -78,12 +77,7 @@ def detector_image(helicity):
 
 # begin-analysis
 def analyze():
-    """Prepare a shared polar basis and invert ordinary and paired-helicity data.
-
-    Return the basis, the three analytic detector images and their inversion
-    results in order (ordinary, positive, negative). The ordinary model uses
-    only degrees 0 and 2, and the helicity model uses degrees 0 through 3.
-    """
+    """Invert noiseless images in order 0, +1, -1 using one basis."""
     ordinary = detector_image(0)
     plus, minus = detector_image(+1), detector_image(-1)
     basis = PBasexBasis(
@@ -106,12 +100,7 @@ def analyze():
 
 
 def paired_beta(a, b, ell):
-    """Return the normalized odd harmonic for degree 1 or 3 at each radius.
-
-    Divide half the positive-minus-negative harmonic difference by the mean
-    degree-zero harmonic. Set entries with a mean H0 at or below five
-    percent of its maximum to NaN.
-    """
+    """Mask radii at or below 5% of peak mean H0."""
     if ell not in (1, 3):
         raise ValueError("ell must be 1 or 3 in this example")
     h0 = (a.harmonics[0] + b.harmonics[0]) / 2
@@ -120,6 +109,126 @@ def paired_beta(a, b, ell):
 
 
 # end-analysis
+
+
+# begin-poisson
+def poisson_example(basis, ordinary, plus, minus):
+    """Draw independent detector counts from the three synthetic mean images."""
+    rng = np.random.default_rng(42)
+    even = basis.factorize(legendre_orders=[0, 2], progress=False)
+    signed = basis.factorize(progress=False)
+
+    def fit(model, mean):
+        return model.transform(
+            rng.poisson(mean),
+            variance="poisson",
+            rcond=RCOND,
+            reconstruct=False,
+            progress=False,
+        )
+
+    return fit(even, ordinary), fit(signed, plus), fit(signed, minus)
+
+
+# end-poisson
+
+
+# begin-paired-error
+def paired_beta_std(a, b, ell):
+    """Pointwise delta-method SD for independent fits in order [0, 1, 2, 3]."""
+    ratio = paired_beta(a, b, ell)
+    denominator = a.harmonics[0] + b.harmonics[0]
+    variance = np.zeros_like(ratio)
+    for sign, result in ((1, a), (-1, b)):
+        cov = result.uncertainty.harmonics_cov
+        variance += (
+            cov[ell, ell] + ratio**2 * cov[0, 0] - 2 * sign * ratio * cov[ell, 0]
+        )
+    return np.divide(
+        np.sqrt(variance),
+        denominator,
+        out=np.full_like(ratio, np.nan),
+        where=np.isfinite(ratio),
+    )
+
+
+# end-paired-error
+
+
+def render_errors(output, vmi, a, b):
+    """Compare pointwise counting SDs with the analytic profiles near both shells."""
+    from matplotlib import pyplot as plt
+
+    r = vmi.radii
+    h0, h1, h2, h3 = analytic_harmonics(r)
+    u = vmi.uncertainty
+    curves = {
+        "vmi": [
+            ("dN/dr", vmi.intensity, u.intensity_std, 4 * np.pi * r**2 * h0),
+            (r"$\beta_2$", vmi.beta[0], u.beta_std[0], h2 / h0),
+        ],
+        "pecd": [
+            (rf"$b_{ell}$", paired_beta(a, b, ell), paired_beta_std(a, b, ell), h / h0)
+            for ell, h in ((1, h1), (3, h3))
+        ],
+    }
+    for name, profiles in curves.items():
+        sharey = "row" if name == "pecd" else False
+        fig, axes = plt.subplots(
+            2, 2, figsize=(8.2, 4.6), sharex="col", sharey=sharey, layout="constrained"
+        )
+        for row, (label, values, sd, truth) in enumerate(profiles):
+            is_ratio = not (name == "vmi" and row == 0)
+            for col, center in enumerate(SHELLS):
+                ax = axes[row, col]
+                sel = abs(r - center) <= 8
+                color = ("#105a81", "#a23e18")[row]
+                ax.grid(axis="y", color="#dae0e4", lw=0.6)
+                ax.set_axisbelow(True)
+                ax.spines[["top", "right"]].set_visible(False)
+                if is_ratio:
+                    ax.axhline(0, color="0.65", lw=0.8, zorder=1)
+                ax.errorbar(
+                    r[sel],
+                    values[sel],
+                    yerr=sd[sel],
+                    fmt="o",
+                    ms=3.2,
+                    lw=1.05,
+                    capsize=2.4,
+                    color=color,
+                    label=r"Fit $\pm 1\sigma$",
+                )
+                ax.plot(
+                    r[sel], truth[sel], "--", color="#26272a", lw=1.25, label="Analytic"
+                )
+                if is_ratio and not sharey:
+                    lo, hi = ax.get_ylim()
+                    lo, hi = min(lo, 0.0), max(hi, 0.0)
+                    pad = 0.08 * (hi - lo)
+                    ax.set_ylim(lo - pad, hi + pad)
+                ax.set_xticks(np.arange(center - 8, center + 9, 4))
+                if col == 0 or not sharey:
+                    ax.set_ylabel(label)
+                if row == 0:
+                    ax.set_title(f"r = {center} px", fontweight="bold", loc="left")
+                else:
+                    ax.set_xlabel("r (px)")
+                print(name, label, center, values[center], sd[center])
+            if row == 0:
+                handles, labels = axes[0, 1].get_legend_handles_labels()
+                axes[0, 1].legend(
+                    handles,
+                    labels,
+                    loc="lower right",
+                    bbox_to_anchor=(1, 1),
+                    frameon=False,
+                    ncols=2,
+                    fontsize=9,
+                    borderaxespad=0,
+                )
+        fig.savefig(output / f"{name}-errors.svg", metadata={"Date": None})
+        plt.close(fig)
 
 
 def check(ordinary, plus, minus, vmi, a, b):
@@ -165,6 +274,8 @@ def render(output, basis, ordinary, plus, minus, vmi, a, b):
     Use the prepared basis to sample the analytic detector arrays and use the
     three results for fitted input, slices and radial curves.
     """
+    from matplotlib import pyplot as plt
+
     grid = polar_sampling_grid(basis.geometry, n_theta=N_THETA)
     sampled = sample_polar_image(ordinary, grid)
     difference = sample_polar_image((plus - minus) / 2, grid)
@@ -253,8 +364,10 @@ def main():
     """Run the VMI and PECD example from the command line.
 
     Check reference agreement, print numeric comparisons at the shell radii
-    and write both SVG figures below the chosen output directory.
+    and write all four SVG figures below the chosen output directory.
     """
+    from matplotlib import pyplot as plt
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("docs/manual/figures"))
     args = parser.parse_args()
@@ -272,7 +385,8 @@ def main():
     print("PECD b1 at shells:", paired_beta(a, b, 1)[list(SHELLS)])
     print("PECD b3 at shells:", paired_beta(a, b, 3)[list(SHELLS)])
     render(args.output, basis, ordinary, plus, minus, vmi, a, b)
-    for name in ("vmi.svg", "pecd.svg"):
+    render_errors(args.output, *poisson_example(basis, ordinary, plus, minus))
+    for name in ("vmi.svg", "pecd.svg", "vmi-errors.svg", "pecd-errors.svg"):
         figure = args.output / name
         lines = figure.read_text(encoding="utf-8").splitlines()
         figure.write_text(

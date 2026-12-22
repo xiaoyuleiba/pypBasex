@@ -309,47 +309,47 @@ def test_cartesian_fitted_input_is_extracted_from_calculated_projection() -> Non
     )
 
 
-def test_forward_outputs_preserve_float32() -> None:
+def test_forward_outputs_preserve_float64() -> None:
     """Check that the fitted-input and direct full-detector
-    builders keep float32 output.
+    builders keep float64 output.
     """
     geometry = DetectorGeometry.create((5, 5), rmax=2)
-    grid = polar_sampling_grid(geometry, n_theta=4, dtype=np.float32)
+    grid = polar_sampling_grid(geometry, n_theta=4, dtype=np.float64)
     projected = {
         1: csr_array(
             project_polar_block(
                 grid.radii,
                 np.cos(grid.theta),
-                np.array([1.0], dtype=np.float32),
+                np.array([1.0], dtype=np.float64),
                 1,
                 fwhm=2.0,
                 projection_step=0.1,
                 projection_cutoff=10.0,
-                dtype=np.float32,
+                dtype=np.float64,
             ).reshape(-1, 1),
-            dtype=np.float32,
+            dtype=np.float64,
         ),
     }
     fitted = build_fitted_input(
         grid=grid,
         projected=projected,
         legendre_orders=np.array([1], dtype=np.int64),
-        coefficients=np.array([[2.0]], dtype=np.float32),
-        dtype=np.float32,
+        coefficients=np.array([[2.0]], dtype=np.float64),
+        dtype=np.float64,
     )
-    assert fitted.dtype == np.float32
+    assert fitted.dtype == np.float64
 
     calc = build_calc_projection(
         geometry=geometry,
-        radial_centers=np.array([1.0], dtype=np.float32),
+        radial_centers=np.array([1.0], dtype=np.float64),
         legendre_orders=np.array([1], dtype=np.int64),
-        coefficients=np.array([[2.0]], dtype=np.float32),
+        coefficients=np.array([[2.0]], dtype=np.float64),
         fwhm=2.0,
         projection_step=0.1,
         projection_cutoff=10.0,
-        dtype=np.float32,
+        dtype=np.float64,
     )
-    assert calc.dtype == np.float32
+    assert calc.dtype == np.float64
 
 
 def test_forward_progress_counts_completed_point_order_pairs() -> None:
@@ -475,3 +475,54 @@ def test_forward_bounded_memory_polar(
         advance=increments.append,
     )
     assert sum(increments) == 2 * native_rows
+
+
+@pytest.mark.parametrize("orders", [[4, 1, 0, 3, 2], [2, 4], [3], [0], [1, 6]])
+@pytest.mark.parametrize("origin", [(7.0, 7.0), (7.125, 6.75)])
+def test_grouped_projection_matches_direct_quadrature(orders, origin) -> None:
+    geometry = DetectorGeometry.create((15, 15), origin=origin, rmax=6)
+    centers = np.linspace(0.0, 6.0, 35)
+    params = dict(
+        geometry=geometry,
+        radial_centers=centers,
+        legendre_orders=orders,
+        coefficients=np.random.default_rng(24).normal(size=(len(orders), centers.size)),
+        fwhm=1.25,
+        projection_step=0.17,
+        projection_cutoff=10.0,
+    )
+    expected = build_calc_projection(**params, acceleration=False)
+    actual = build_calc_projection(**params)
+    np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-13)
+    rows, cols = np.indices(actual.shape)
+    outside = np.hypot(rows - origin[0], cols - origin[1]) > 6
+    np.testing.assert_array_equal(actual[outside], 0.0)
+
+
+def test_grouped_projection_parallel_progress_and_reuse(monkeypatch) -> None:
+    params = dict(
+        geometry=DetectorGeometry.create((51, 51), rmax=25),
+        radial_centers=[0.0, 8.0, 25.0],
+        legendre_orders=[1, 4],
+        coefficients=[[1.0, -2.0, 3.0], [0.4, 0.2, -0.5]],
+        fwhm=2.0,
+        projection_step=0.2,
+        projection_cutoff=10.0,
+    )
+    increments = []
+    parallel = build_calc_projection(**params, n_jobs=2, advance=increments.append)
+    calls = []
+    original = forward_module._polar_moments
+
+    def record(radii, *args):
+        calls.append(radii)
+        return original(radii, *args)
+
+    monkeypatch.setattr(forward_module, "_polar_moments", record)
+    serial = build_calc_projection(**params)
+    rho = np.hypot(*np.ogrid[-25:26, -25:26])
+    inside = rho[rho <= 25]
+    np.testing.assert_array_equal(np.concatenate(calls), np.unique(inside))
+    assert len(increments) > 1
+    assert sum(increments) == 2 * inside.size
+    np.testing.assert_array_equal(parallel, serial)

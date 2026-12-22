@@ -67,3 +67,68 @@ PBasexResult
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
    Identifier for the detector-axis convention: ``x`` increases rightward, ``y`` increases upward, and polar angle is measured from ``+y``.
+
+
+.. py:attribute:: pypbasex.PBasexResult.uncertainty
+
+   Propagated :py:class:`pypbasex.uncertainty.Uncertainty` object when ``variance`` was supplied to :py:meth:`pypbasex.PBasex.transform`, or ``None`` otherwise.
+
+.. py:method:: pypbasex.PBasexResult.normalized_combination(weights)
+
+   Evaluate a normalized linear combination of fitted harmonics, :math:`Q(r) = \bigl(\sum_\ell w_\ell H_\ell(r)\bigr) / H_0(r)`, together with its first-order standard deviation at each radius.
+
+   :param weights: Mapping from fitted Legendre orders to finite real weights. Requires ``uncertainty`` and order 0 in the fit.
+   :return: Tuple ``(values, std)`` of read-only ``float64`` arrays with shape ``(rmax + 1,)``, containing ``NaN`` where ``uncertainty.beta_valid`` is ``False``.
+
+Uncertainty
+-----------
+
+.. py:class:: pypbasex.uncertainty.Uncertainty
+
+   Propagated counting or pixel-variance uncertainties attached to :py:attr:`PBasexResult.uncertainty`. All returned arrays are read-only ``float64`` arrays. Standard deviations carry the units of the corresponding output, and covariances carry squared units.
+
+   .. py:attribute:: harmonics_std
+
+      Pointwise standard deviations of ``harmonics``; shape ``(n_orders, rmax + 1)``, ordered by ``legendre_orders``.
+
+   .. py:attribute:: harmonics_cov
+
+      Same-radius order-to-order covariance matrices of ``harmonics``; shape ``(n_orders, n_orders, rmax + 1)``, ordered by ``legendre_orders``.
+
+   .. py:attribute:: intensity_std
+
+      Pointwise standard deviations of the radial yield ``intensity``, or ``None`` if order 0 was omitted.
+
+   .. py:attribute:: beta_std
+
+      First-order standard deviations of ``beta``; shape ``(n_nonzero_orders, rmax + 1)`` ordered by ``beta_orders``, or ``None`` if order 0 was omitted. Entries are ``NaN`` where ``beta_valid`` is ``False``.
+
+   .. py:attribute:: beta_cov
+
+      Same-radius first-order covariance matrices of ``beta``; shape ``(n_nonzero_orders, n_nonzero_orders, rmax + 1)``, or ``None`` if order 0 was omitted.
+
+   .. py:attribute:: beta_valid
+
+      Boolean mask of shape ``(rmax + 1,)`` marking radii with finite, nonzero :math:`H_0(r)`, or ``None`` if order 0 was omitted.
+
+   .. py:attribute:: beta_snr
+
+      Denominator signal-to-noise ratio :math:`|H_0(r)| / \sigma_0(r)` by radius, or ``None`` if order 0 was omitted. Where :math:`\sigma_0(r) = 0`, entries are ``+inf`` for nonzero :math:`H_0(r)` and ``NaN`` for zero :math:`H_0(r)`. Use this array to apply an analysis-specific threshold, such as ``keep = u.beta_valid & (u.beta_snr > 5)``.
+
+   .. py:method:: adjoint(weights)
+
+      Return the detector-space sensitivity map :math:`T^\mathsf{T}\operatorname{vec}(A)` for a weight array ``weights`` shaped like ``harmonics``.
+
+   .. py:method:: linear_variance(weights)
+
+      Return the propagated variance of :math:`\sum_{\ell,r} A_{\ell r} H_\ell(r)` as a float, including all cross-radius covariances.
+
+   .. py:method:: linear_covariance(weights_a, weights_b)
+
+      Return the propagated covariance between two linear functionals of ``harmonics`` as a float, including all cross-radius covariances.
+
+   .. py:method:: normalized_combination(weights)
+
+      Same as :py:meth:`pypbasex.PBasexResult.normalized_combination`.
+
+Propagation assumes independent detector pixels and accounts for the fixed linear inversion only; external pixel-correlating smoothing, inversion bias, and centering uncertainty must be assessed separately. At low signal-to-noise ratios, the first-order ratio approximation can underestimate uncertainty, so verify interval coverage by simulating detector images from the count model and repeating the full inversion. For worked examples and cross-radius statistics, see :doc:`uncertainty`.

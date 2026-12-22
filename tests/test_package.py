@@ -9,7 +9,7 @@ import pypbasex
 
 def test_package_version() -> None:
     """Check that pypbasex publishes the expected release version."""
-    assert pypbasex.__version__ == "1.0.2"
+    assert pypbasex.__version__ == "2.0.0"
 
 
 def test_package_version_matches_pyproject() -> None:
@@ -101,3 +101,12 @@ def test_python_compatibility_metadata_is_declared() -> None:
     assert 'requires-python = ">=3.10"' in pyproject
     for minor in range(10, 16):
         assert f'"Programming Language :: Python :: 3.{minor}"' in pyproject
+
+
+def test_runtime_dependency_floors():
+    """Keep manual installations aligned with the tested runtime minimums."""
+    project = Path("pyproject.toml").read_text()
+    manual = Path("docs/manual/requirements.txt").read_text().splitlines()
+    for requirement in ("numpy>=2.0", "scipy>=1.13", "joblib>=1.4"):
+        assert f'"{requirement}"' in project
+        assert requirement in manual

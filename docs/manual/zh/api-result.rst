@@ -66,3 +66,68 @@ PBasexResult
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
    探测器坐标轴约定标识: ``x`` 向右为正, ``y`` 向上为正, 极角自 ``+y`` 起算.
+
+
+.. py:attribute:: pypbasex.PBasexResult.uncertainty
+
+   向 :py:meth:`pypbasex.PBasex.transform` 传入 ``variance`` 时返回的 :py:class:`pypbasex.uncertainty.Uncertainty` 对象; 否则为 ``None``.
+
+.. py:method:: pypbasex.PBasexResult.normalized_combination(weights)
+
+   计算已拟合谐波的归一化线性组合 :math:`Q(r) = \bigl(\sum_\ell w_\ell H_\ell(r)\bigr) / H_0(r)` 及其在各半径处的一阶近似标准差.
+
+   :param weights: 从已拟合勒让德阶数到有限实数权重的映射. 要求存在 ``uncertainty`` 且拟合包含 0 阶.
+   :return: 二元组 ``(values, std)``, 均为形状 ``(rmax + 1,)`` 的只读 ``float64`` 数组; 在 ``uncertainty.beta_valid`` 为 ``False`` 处填充 ``NaN``.
+
+Uncertainty
+-----------
+
+.. py:class:: pypbasex.uncertainty.Uncertainty
+
+   附着于 :py:attr:`PBasexResult.uncertainty` 的计数或像素方差传播结果. 所有返回数组均为只读 ``float64`` 数组; 标准差与对应输出同单位, 协方差单位为其平方.
+
+   .. py:attribute:: harmonics_std
+
+      ``harmonics`` 的逐点标准差; 形状 ``(n_orders, rmax + 1)``, 按 ``legendre_orders`` 排列.
+
+   .. py:attribute:: harmonics_cov
+
+      ``harmonics`` 在同一半径处的阶间协方差矩阵; 形状 ``(n_orders, n_orders, rmax + 1)``, 按 ``legendre_orders`` 排列.
+
+   .. py:attribute:: intensity_std
+
+      径向产额 ``intensity`` 的逐点标准差; 若未包含 0 阶则为 ``None``.
+
+   .. py:attribute:: beta_std
+
+      ``beta`` 的一阶近似标准差; 形状 ``(n_nonzero_orders, rmax + 1)``, 按 ``beta_orders`` 排列; 若未包含 0 阶则为 ``None``. 在 ``beta_valid`` 为 ``False`` 处为 ``NaN``.
+
+   .. py:attribute:: beta_cov
+
+      ``beta`` 在同一半径处的一阶协方差矩阵; 形状 ``(n_nonzero_orders, n_nonzero_orders, rmax + 1)``; 若未包含 0 阶则为 ``None``.
+
+   .. py:attribute:: beta_valid
+
+      形状 ``(rmax + 1,)`` 的布尔掩码, 标记 :math:`H_0(r)` 有限且非零的半径; 若未包含 0 阶则为 ``None``.
+
+   .. py:attribute:: beta_snr
+
+      按半径给出的分母信噪比 :math:`|H_0(r)| / \sigma_0(r)`; 若未包含 0 阶则为 ``None``. 当 :math:`\sigma_0(r) = 0` 时, 非零 :math:`H_0(r)` 对应 ``+inf``, 零 :math:`H_0(r)` 对应 ``NaN``. 可据此设置分析阈值, 例如 ``keep = u.beta_valid & (u.beta_snr > 5)``.
+
+   .. py:method:: adjoint(weights)
+
+      对与 ``harmonics`` 同形的权重数组 ``weights``, 返回探测器空间灵敏度分布 :math:`T^\mathsf{T}\operatorname{vec}(A)`.
+
+   .. py:method:: linear_variance(weights)
+
+      以浮点数返回线性泛函 :math:`\sum_{\ell,r} A_{\ell r} H_\ell(r)` 的传播方差, 包含所有跨半径协方差.
+
+   .. py:method:: linear_covariance(weights_a, weights_b)
+
+      以浮点数返回两个关于 ``harmonics`` 的线性泛函之间的传播协方差, 包含所有跨半径协方差.
+
+   .. py:method:: normalized_combination(weights)
+
+      同 :py:meth:`pypbasex.PBasexResult.normalized_combination`.
+
+不确定度传播假设各探测器像素相互独立, 且仅针对固定线性反演本身; 外部平滑引入的像素相关性, 反演偏差以及定心不确定度需要单独评估. 在低信噪比区域, 一阶比值近似可能低估不确定度, 建议按计数模型重复模拟探测器图像并执行完整反演以检验区间覆盖率. 完整示例与跨半径统计量请参阅 :doc:`uncertainty`.

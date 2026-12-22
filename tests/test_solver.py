@@ -51,10 +51,8 @@ def test_economy_factors_reconstruct_weighted_design_matrix() -> None:
     )
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_factorization_allows_progress_refreshes_during_svd(
     monkeypatch: pytest.MonkeyPatch,
-    dtype: type[np.floating],
 ) -> None:
     """Verify that progress output can refresh while the SVD call is in progress."""
     import pypbasex.solver as solver_module
@@ -88,12 +86,12 @@ def test_factorization_allows_progress_refreshes_during_svd(
         return result
 
     monkeypatch.setattr(solver_module, "svd", timed_svd)
-    design = np.random.default_rng(0).normal(size=(1800, 1200)).astype(dtype)
+    design = np.random.default_rng(0).normal(size=(1800, 1200))
     interval = 0.01
     with _ProgressReporter(
         "factorize", total=None, renderer=Renderer(), interval=interval
     ):
-        factorize_weighted(design, dtype=dtype)
+        factorize_weighted(design, dtype=np.float64)
 
     started, finished = svd_times
     assert any(started + interval < tick < finished - interval for tick in refreshes)
@@ -167,25 +165,11 @@ def test_factorization_owns_immutable_weights_and_factor_arrays() -> None:
         assert not values.flags.writeable
 
 
-def test_solver_preserves_float32() -> None:
-    """Check that factorization and solving both preserve float32."""
-    design = np.array([[1.0], [2.0]], dtype=np.float32)
-
-    factors = factorize_weighted(design, dtype=np.float32)
-    coefficients = solve_weighted(factors, np.array([3.0, 6.0], dtype=np.float32))
-
-    assert factors.u.dtype == np.float32
-    assert factors.s.dtype == np.float32
-    assert factors.vh.dtype == np.float32
-    assert factors.weights.dtype == np.float32
-    assert coefficients.dtype == np.float32
-    assert (
-        assemble_polar_design(
-            np.ones((1, 2, 2, 1), dtype=np.float32),
-            dtype=np.float32,
-        ).dtype
-        == np.float32
-    )
+def test_solver_rejects_float32_precision() -> None:
+    with pytest.raises(TypeError, match="float64"):
+        factorize_weighted(np.ones((2, 1)), dtype=np.float32)
+    with pytest.raises(TypeError, match="float64"):
+        assemble_polar_design(np.ones((1, 2, 2, 1)), dtype=np.float32)
 
 
 @pytest.mark.parametrize(
@@ -279,7 +263,7 @@ def test_invalid_polar_projection_array_is_rejected(
 @pytest.mark.parametrize("dtype", [int, np.float16, np.int64])
 def test_invalid_solver_dtype_is_rejected(dtype: object) -> None:
     """Reject computation dtypes other than the supported NumPy floating types."""
-    with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):
+    with pytest.raises(TypeError, match=r"numpy\.float64"):
         factorize_weighted(np.ones((2, 1)), dtype=dtype)
 
 

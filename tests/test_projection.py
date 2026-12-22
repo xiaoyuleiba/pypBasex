@@ -145,8 +145,8 @@ def test_projection_is_zero_beyond_the_gaussian_cutoff() -> None:
     assert value == 0.0
 
 
-def test_float32_projection_preserves_fixed_step_arithmetic() -> None:
-    """The optimized kernel must retain the established float32 convention."""
+def test_projection_rejects_float32() -> None:
+    """The point kernel rejects a float32 computation request."""
     arguments = {
         "detector_radius": 16.436779950377197,
         "detector_cosine": -0.9598605818412227,
@@ -157,9 +157,8 @@ def test_float32_projection_preserves_fixed_step_arithmetic() -> None:
         "projection_cutoff": 10.0,
         "dtype": np.float32,
     }
-    expected = fixed_step_reference(**arguments)
-    actual = project_basis_point(**arguments)
-    assert actual == expected
+    with pytest.raises(TypeError, match="float64"):
+        project_basis_point(**arguments)
 
 
 @pytest.mark.parametrize("order", [0, 1, 2, 3])
@@ -491,35 +490,9 @@ def test_multi_center_kernel_vectorizes_legendre_evaluation(
     assert call_count <= 2
 
 
-def test_chunked_kernel_float32_equivalence() -> None:
-    """Chunked kernel produces identical results in float32 vs float64
-    (within float32 tolerance)."""
-    centers = np.array([0.0, 2.0, 4.0, 6.0, 8.0], dtype=np.float32)
-    radii = np.array([0.0, 1.0, 2.0], dtype=np.float32)
-    cosine = np.array([1.0, 0.5, -0.5], dtype=np.float32)
-
-    block_f32 = project_polar_block(
-        radii,
-        cosine,
-        centers,
-        legendre_order=1,
-        projection_step=0.1,
-        dtype=np.float32,
-    )
-    block_f64 = project_polar_block(
-        radii.astype(np.float64),
-        cosine.astype(np.float64),
-        centers.astype(np.float64),
-        legendre_order=1,
-        projection_step=0.1,
-        dtype=np.float64,
-    )
-    np.testing.assert_allclose(
-        block_f32,
-        block_f64.astype(np.float32),
-        rtol=1e-6,
-        atol=1e-6,
-    )
+def test_chunked_kernel_rejects_float32() -> None:
+    with pytest.raises(TypeError, match="float64"):
+        project_polar_block([0.0], [1.0], [1.0], 1, dtype=np.float32)
 
 
 def test_chunked_kernel_odd_order_sign_preserved() -> None:
@@ -554,3 +527,19 @@ def test_chunked_kernel_odd_order_sign_preserved() -> None:
                 rtol=0,
                 atol=1e-15,
             )
+
+
+@pytest.mark.parametrize("degree", range(5))
+def test_polar_angular_polynomial(degree):
+    """Compare all 180 angles with direct quadrature on short angular grids."""
+    cosine = np.cos(np.arange(180) * np.pi / 180)
+    radii = np.array([0.0, 1.0, 3.5, 8.0, 9.0])
+    centers = np.array([0.0, 2.0, 6.0, 8.0])
+    actual = project_polar_block(radii, cosine, centers, degree)
+    direct = np.concatenate(
+        [
+            project_polar_block(radii, part, centers, degree)
+            for part in np.array_split(cosine, 12)
+        ]
+    )
+    np.testing.assert_allclose(actual, direct, atol=2e-14, rtol=2e-14)

@@ -17,3 +17,18 @@ calls the sampling helper directly to plot the intermediate radial curves.
    :language: python
    :start-after: # begin-analysis
    :end-before: # end-analysis
+
+Alongside the two noiseless figures, the script generates ``vmi-errors.svg``
+and ``pecd-errors.svg`` and prints the recovered values and pointwise
+standard deviations at both shell centers. The helpers below draw Poisson
+counts and propagate uncertainty for the paired PECD ratios.
+
+.. literalinclude:: ../examples/workflows.py
+   :language: python
+   :start-after: # begin-poisson
+   :end-before: # end-poisson
+
+.. literalinclude:: ../examples/workflows.py
+   :language: python
+   :start-after: # begin-paired-error
+   :end-before: # end-paired-error

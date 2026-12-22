@@ -67,3 +67,68 @@ PBasexResult
 .. py:attribute:: pypbasex.PBasexResult.axis_convention
 
    検出器軸の規約を示す識別子. ``x`` は右向きが正, ``y`` は上向きが正, 極角は ``+y`` から測ります.
+
+
+.. py:attribute:: pypbasex.PBasexResult.uncertainty
+
+   :py:meth:`pypbasex.PBasex.transform` に ``variance`` を渡した場合の :py:class:`pypbasex.uncertainty.Uncertainty` オブジェクト. 省略時は ``None``.
+
+.. py:method:: pypbasex.PBasexResult.normalized_combination(weights)
+
+   フィットした調和成分の規格化線形結合 :math:`Q(r) = \bigl(\sum_\ell w_\ell H_\ell(r)\bigr) / H_0(r)` と各半径での一次近似標準偏差を計算します.
+
+   :param weights: フィット済みルジャンドル次数から有限実数の重みへの辞書. ``uncertainty`` の存在と 0 次のフィットが必要です.
+   :return: 形状 ``(rmax + 1,)`` の読み取り専用 ``float64`` 配列の組 ``(values, std)``. ``uncertainty.beta_valid`` が ``False`` の要素は ``NaN``.
+
+Uncertainty
+-----------
+
+.. py:class:: pypbasex.uncertainty.Uncertainty
+
+   :py:attr:`PBasexResult.uncertainty` に格納される計数または画素分散の伝播結果. 返される配列はすべて読み取り専用の ``float64`` 配列です. 標準偏差は対応する出力と同じ単位, 共分散はその二乗の単位を持ちます.
+
+   .. py:attribute:: harmonics_std
+
+      ``harmonics`` の各点での標準偏差. 形状は ``(n_orders, rmax + 1)`` で ``legendre_orders`` の順に並びます.
+
+   .. py:attribute:: harmonics_cov
+
+      同一半径における ``harmonics`` の次数間共分散行列. 形状は ``(n_orders, n_orders, rmax + 1)`` で ``legendre_orders`` の順に並びます.
+
+   .. py:attribute:: intensity_std
+
+      動径収量 ``intensity`` の各点での標準偏差. 0 次を含まない場合は ``None``.
+
+   .. py:attribute:: beta_std
+
+      ``beta`` の一次近似標準偏差. 形状は ``(n_nonzero_orders, rmax + 1)`` で ``beta_orders`` の順に並び, 0 次を含まない場合は ``None``. ``beta_valid`` が ``False`` の要素は ``NaN``.
+
+   .. py:attribute:: beta_cov
+
+      同一半径における ``beta`` の一次近似共分散行列. 形状は ``(n_nonzero_orders, n_nonzero_orders, rmax + 1)``, 0 次を含まない場合は ``None``.
+
+   .. py:attribute:: beta_valid
+
+      :math:`H_0(r)` が有限かつ非ゼロである半径を示す形状 ``(rmax + 1,)`` のブールマスク. 0 次を含まない場合は ``None``.
+
+   .. py:attribute:: beta_snr
+
+      半径ごとの分母信号対雑音比 :math:`|H_0(r)| / \sigma_0(r)`. 0 次を含まない場合は ``None``. :math:`\sigma_0(r) = 0` のとき, 非ゼロの :math:`H_0(r)` には ``+inf``, ゼロの :math:`H_0(r)` には ``NaN`` が入ります. ``keep = u.beta_valid & (u.beta_snr > 5)`` のように解析に応じたしきい値を適用できます.
+
+   .. py:method:: adjoint(weights)
+
+      ``harmonics`` と同じ形状の重み配列 ``weights`` に対し, 検出器空間の感度マップ :math:`T^\mathsf{T}\operatorname{vec}(A)` を返します.
+
+   .. py:method:: linear_variance(weights)
+
+      線形汎関数 :math:`\sum_{\ell,r} A_{\ell r} H_\ell(r)` の伝播分散を浮動小数点数として返します (半径間の共分散をすべて含みます).
+
+   .. py:method:: linear_covariance(weights_a, weights_b)
+
+      ``harmonics`` に関する二つの線形汎関数間の伝播共分散を浮動小数点数として返します (半径間の共分散をすべて含みます).
+
+   .. py:method:: normalized_combination(weights)
+
+      :py:meth:`pypbasex.PBasexResult.normalized_combination` と同じです.
+
+不確かさ伝播は独立な検出器画素を仮定し, 固定された線形逆解析のみを対象とします. 外部の平滑化による画素間相関, 逆解析の偏り, および中心決定の不確かさは別途評価する必要があります. 信号対雑音比が低い領域では比の一次近似が不確かさを過小評価し得るため, 計数モデルから検出器画像を繰り返し模擬して逆解析全体を再実行し, 区間の被覆率を確認してください. 具体的な実行例と半径間統計量は :doc:`uncertainty` を参照してください.

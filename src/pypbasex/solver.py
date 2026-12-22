@@ -15,7 +15,7 @@ from pypbasex._validation import floating_dtype as _floating_dtype
 def _readonly_copy(
     values: ArrayLike,
     *,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> NDArray[np.floating]:
     """Copy array-like values to the requested floating dtype and freeze them.
 
@@ -64,7 +64,7 @@ def assemble_polar_design(
     projected : array-like
         Finite nonempty array shaped (n_orders, n_theta, n_radius, n_centers).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -104,7 +104,7 @@ def factorize_weighted(
         One finite nonnegative residual multiplier per sample. None means
         unit weights; otherwise at least one weight must be positive.
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -205,6 +205,16 @@ def solve_weighted(
         raise ValueError("data must contain only finite values")
     resolved_rcond = validate_rcond(rcond)
 
+    reciprocal = _inverse_singular_values(factors, resolved_rcond)
+    weighted_data = factors.weights * values
+    return factors.vh.T @ (reciprocal * (factors.u.T @ weighted_data))
+
+
+def _inverse_singular_values(
+    factors: SVDFactors, resolved_rcond: float
+) -> NDArray[np.floating]:
+    """Share the exact dtype-dependent truncation with the adjoint."""
+    dtype = factors.s.dtype
     numerical_rcond = np.finfo(dtype).eps * max(
         factors.u.shape[0],
         factors.vh.shape[1],
@@ -218,5 +228,4 @@ def solve_weighted(
         out=reciprocal,
         where=retained,
     )
-    weighted_data = factors.weights * values
-    return factors.vh.T @ (reciprocal * (factors.u.T @ weighted_data))
+    return reciprocal

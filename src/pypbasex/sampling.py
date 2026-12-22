@@ -16,7 +16,7 @@ from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
 def _finite_image(
     image: ArrayLike,
     *,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> NDArray[np.floating]:
     """Convert an image to a finite array of the requested floating dtype.
 
@@ -106,7 +106,7 @@ def cartesian_sampling_grid(
     geometry : DetectorGeometry
         Validated square detector geometry.
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -158,7 +158,7 @@ def sample_polar_image(
     grid : PolarSamplingGrid
         Native grid containing coordinates for both detector sides.
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -199,7 +199,7 @@ def sample_cartesian_image(
     grid : CartesianSamplingGrid
         Native grid containing coordinates for both detector sides.
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------

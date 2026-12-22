@@ -68,7 +68,7 @@ def radial_centers(
     radial_step : int, optional
         Positive built-in integer spacing (default 1 for this function).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -106,7 +106,7 @@ def gaussian_radial_basis(
     fwhm : float, optional
         Positive Gaussian full width at half maximum in pixels (default 2.0).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------
@@ -149,7 +149,7 @@ def legendre_angular_basis(
     legendre_orders : sequence of int
         Nonempty sequence of nonnegative built-in integer orders.
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------

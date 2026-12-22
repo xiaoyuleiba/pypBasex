@@ -54,7 +54,12 @@ from pypbasex.errors import (
 )
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid, polar_sampling_grid
 from pypbasex.model import PBasex
-from pypbasex.projection import project_cartesian_block, project_polar_block
+from pypbasex.projection import (
+    _moment_coefficients,
+    _polar_moments,
+    project_cartesian_block,
+    project_polar_block,
+)
 from pypbasex.sampling import CartesianSamplingGrid, cartesian_sampling_grid
 from pypbasex.solver import factorize_weighted
 
@@ -377,6 +382,44 @@ def _build_parallel_tasks(
     )
 
 
+def _polar_interpolation_tasks(
+    legendre_orders: NDArray[np.integer] | Sequence[int],
+    n_centers: int,
+    n_jobs: int,
+) -> list[tuple[int, int, int]]:
+    """Reuse serial quadrature blocks across the global low-order polar queue.
+
+    Keep the 64-center blocks when they supply at least two tasks per worker
+    across all orders. Otherwise split by radial cost to limit idle workers.
+    Each order interpolates from order // 2 + 1 angular quadratures.
+    """
+    workers = _effective_n_jobs(n_jobs)
+    count = len(legendre_orders)
+    target = min(n_centers, (2 * workers + count - 1) // count)
+    width = _PARALLEL_MAX_CENTERS_PER_TASK
+    if (n_centers + width - 1) // width >= target:
+        ranges = [
+            (start, min(start + width, n_centers))
+            for start in range(0, n_centers, width)
+        ]
+    else:
+        ranges = _cost_balanced_center_ranges(n_centers, target)
+
+    def priority(task: tuple[int, int, int]) -> tuple[int, int, int]:
+        order, start, stop = task
+        cost = _radial_work_prefix(stop) - _radial_work_prefix(start)
+        return (-(order // 2 + 1) * cost, order, start)
+
+    return sorted(
+        (
+            (int(order), start, stop)
+            for order in legendre_orders
+            for start, stop in ranges
+        ),
+        key=priority,
+    )
+
+
 def _parallel_worker(
     *,
     task_order: int,
@@ -441,12 +484,35 @@ def _parallel_worker(
     return col_stop - col_start
 
 
+def _polar_moment_csr(
+    order: int, radial: dict[int, NDArray[np.float64]], cosine: NDArray[np.float64]
+) -> csr_array:
+    """Expand shifted radial moments in angle-major CSR row order."""
+    coefficients = _moment_coefficients(order, cosine)
+    # Higher powers cannot extend the support of the lowest moment.
+    lowest = radial[order % 2]
+    rows, cols = np.nonzero(lowest)
+    shape = (cosine.size * lowest.shape[0], lowest.shape[1])
+    size = cosine.size * cols.size
+    index_dtype = np.int32 if max(size, *shape) <= np.iinfo(np.int32).max else np.int64
+    indices = np.tile(cols.astype(index_dtype), cosine.size)
+    indptr = np.empty(shape[0] + 1, dtype=index_dtype)
+    indptr[0] = 0
+    counts = np.bincount(rows, minlength=lowest.shape[0])
+    np.cumsum(np.tile(counts, cosine.size), out=indptr[1:])
+    values = np.stack([radial[n][rows, cols] for n in range(order % 2, order + 1, 2)])
+    data = np.einsum("na,nk->ak", coefficients, values)
+    block = csr_array((data.ravel(), indices, indptr), shape=shape)
+    block.eliminate_zeros()
+    return block
+
+
 def _make_weights(
     weights: NDArray[np.floating] | None,
     *,
     shape: tuple[int, int],
     valid: NDArray[np.bool_] | None,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> NDArray[np.floating]:
     """Construct a validated weight array in native grid order.
 
@@ -565,7 +631,7 @@ class PBasexBasis:
             Native solver grid. Both backends fold left and right detector sides,
             not the forward and backward halves along the symmetry axis.
         dtype : dtype-like, optional
-            Computation dtype, float32 or float64 (default float64).
+            Computation dtype. Only float64 is supported.
         fwhm : float, optional
             Gaussian radial full width at half maximum in pixels (default 2.0).
         radial_step : int, optional
@@ -675,6 +741,58 @@ class PBasexBasis:
             raise AttributeError("PBasexBasis configuration is immutable")
         object.__delattr__(self, name)
 
+    def _prepare_polar_moments(
+        self, n_jobs: int, advance: Callable[[int], None]
+    ) -> tuple[dict[int, csr_array], PolarSamplingGrid]:
+        """Share radial moments across orders and expand only supported CSR entries."""
+        grid = polar_sampling_grid(
+            self.geometry, n_theta=self.n_theta, dtype=self.dtype
+        )
+        orders = tuple(map(int, self.legendre_orders))
+        powers = tuple(sorted({n for order in orders for n in range(order, -1, -2)}))
+        count = self.radial_centers.size
+        moments = np.empty((len(powers), grid.radii.size, count))
+
+        centers = self.radial_centers
+        width, step, cutoff = self.fwhm, self.projection_step, self.projection_cutoff
+
+        def integrate(start: int, stop: int) -> tuple[int, int, NDArray[np.float64]]:
+            return (
+                start,
+                stop,
+                _polar_moments(
+                    grid.radii, centers[start:stop], powers, width, step, cutoff
+                ),
+            )
+
+        if n_jobs == 1:
+            chunk = _PARALLEL_MAX_CENTERS_PER_TASK
+            for start in range(0, count, chunk):
+                _, stop, block = integrate(start, min(start + chunk, count))
+                moments[:, :, start:stop] = block
+                advance((stop - start) * len(orders))
+        else:
+            from joblib import Parallel, delayed, parallel_config
+
+            ranges = _cost_balanced_center_ranges(
+                count, min(count, 2 * _effective_n_jobs(n_jobs))
+            )
+            with parallel_config(backend="loky", inner_max_num_threads=1):
+                with Parallel(
+                    n_jobs=n_jobs, return_as="generator_unordered", batch_size=1
+                ) as parallel:
+                    for start, stop, block in parallel(
+                        delayed(integrate)(a, b) for a, b in ranges
+                    ):
+                        moments[:, :, start:stop] = block
+                        advance((stop - start) * len(orders))
+
+        cosine = np.cos(grid.theta)
+        radial = dict(zip(powers, moments, strict=True))
+        return {
+            order: _polar_moment_csr(order, radial, cosine) for order in orders
+        }, grid
+
     def _prepare_serial(
         self,
         *,
@@ -748,6 +866,7 @@ class PBasexBasis:
         self,
         *,
         n_jobs: int,
+        accelerated: bool = False,
         on_columns_completed: Callable[[int], None],
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid | CartesianSamplingGrid]:
         """Generate projected basis using joblib parallel workers.
@@ -798,7 +917,10 @@ class PBasexBasis:
                 order_paths[order_int] = fpath
 
             # Build one global task list spanning all Legendre orders.
-            tasks = _build_parallel_tasks(
+            build_tasks = (
+                _polar_interpolation_tasks if accelerated else _build_parallel_tasks
+            )
+            tasks = build_tasks(
                 self.legendre_orders,
                 n_centers,
                 n_jobs,
@@ -852,6 +974,7 @@ class PBasexBasis:
         self,
         *,
         n_jobs: int | None = None,
+        acceleration: bool = True,
         progress: ProgressSetting = "auto",
     ) -> PBasexBasis:
         """Compute the projected basis and return this instance in the ready state.
@@ -861,6 +984,11 @@ class PBasexBasis:
         n_jobs : int or None, optional
             None and 1 run serially. Other nonzero built-in integers use
             Joblib worker semantics, including negative values.
+        acceleration : bool, optional
+            By default, optimize float64 polar preparation for at least 16 angles
+            and orders 0 through 4. Multiple orders share shifted radial
+            moments. Other configurations use the standard implementation.
+            Floating-point rounding may differ. This option does not set n_jobs.
         progress : {"auto", True, False}, optional
             Auto displays progress for interactive output. True forces progress
             output and False suppresses it.
@@ -876,6 +1004,8 @@ class PBasexBasis:
         without recomputing. Concurrent calls share one preparation with the
         leader's execution settings. A failed preparation can be retried.
         """
+        if type(acceleration) is not bool:
+            raise TypeError("acceleration must be a bool")
         resolved_progress = _validate_progress(progress)
         resolved_n_jobs = validate_n_jobs(n_jobs)
 
@@ -914,13 +1044,24 @@ class PBasexBasis:
         )
         try:
             with reporter:
-                if resolved_n_jobs == 1:
+                accelerated = (
+                    acceleration
+                    and self.sampling == "polar"
+                    and self.n_theta >= 16
+                    and np.max(self.legendre_orders) <= 4
+                )
+                if accelerated and self.legendre_orders.size > 1:
+                    projected, grid = self._prepare_polar_moments(
+                        resolved_n_jobs, reporter.advance
+                    )
+                elif resolved_n_jobs == 1:
                     projected, grid = self._prepare_serial(
                         on_columns_completed=reporter.advance,
                     )
                 else:
                     projected, grid = self._prepare_parallel(
                         n_jobs=resolved_n_jobs,
+                        accelerated=accelerated,
                         on_columns_completed=reporter.advance,
                     )
         except BaseException as exc:
@@ -1190,7 +1331,7 @@ class PBasexBasis:
 
     _SCHEMA_VERSION = 2
 
-    def save(self, path: str) -> None:
+    def save(self, path: str | os.PathLike[str]) -> None:
         """Atomically save a ready basis as a directory artifact.
 
         Parameters
@@ -1231,7 +1372,7 @@ class PBasexBasis:
                 )
 
     @classmethod
-    def load(cls, path: str) -> PBasexBasis:
+    def load(cls, path: str | os.PathLike[str]) -> PBasexBasis:
         """Open a validated, disk-supported basis artifact in the ready state.
 
         Parameters

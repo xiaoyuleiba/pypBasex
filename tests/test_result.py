@@ -242,19 +242,19 @@ def test_result_arrays_are_owned_and_read_only() -> None:
         assert not values.flags.writeable
 
 
-def test_result_preserves_float32() -> None:
-    """Check that the result retains single precision in its numerical output arrays."""
+def test_result_preserves_float64() -> None:
+    """Check that the result retains double precision in its numerical output arrays."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
-        radial_centers=np.array([0.0], dtype=np.float32),
+        radial_centers=np.array([0.0], dtype=np.float64),
         legendre_orders=np.array([0]),
-        coefficients=np.array([[1.0]], dtype=np.float32),
+        coefficients=np.array([[1.0]], dtype=np.float64),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry, dtype=np.float32),
+        fitted_input=_fitted_input(geometry, dtype=np.float64),
         sampling="polar",
         reconstruct=True,
-        dtype=np.float32,
+        dtype=np.float64,
     )
 
     for values in (
@@ -268,7 +268,7 @@ def test_result_preserves_float32() -> None:
         result.fitted_input,
     ):
         assert values is not None
-        assert values.dtype == np.float32
+        assert values.dtype == np.float64
 
 
 def test_result_requires_at_least_one_radial_center() -> None:
@@ -377,7 +377,7 @@ def test_result_can_skip_slice() -> None:
         ("coefficients", [[np.nan]], ValueError, "finite"),
         ("fwhm", 0.0, ValueError, "fwhm"),
         ("reconstruct", 1, TypeError, "reconstruct"),
-        ("dtype", np.float16, TypeError, r"numpy\.float32 or numpy\.float64"),
+        ("dtype", np.float16, TypeError, r"numpy\.float64"),
         ("sampling", "spherical", ValueError, "sampling"),
         ("sampling", 1, ValueError, "sampling"),
     ],

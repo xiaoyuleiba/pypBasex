@@ -68,4 +68,36 @@ Practical checks for experimental data
   independent odd-symmetric test shells to check for crosstalk between
   integration windows.
 
-:doc:`Run this workflow and download the script <run-examples>`.
+Uncertainty for paired helicity exposures
+-----------------------------------------
+
+Drawing independent Poisson counts for the :math:`h = +1` and :math:`h = -1`
+exposures from the same random stream, let :math:`D = H_0^{(+)} + H_0^{(-)}`
+and let :math:`C^{(s)}` denote ``harmonics_cov`` at radius :math:`r` for
+helicity :math:`s \in \{+1, -1\}`. Propagating both exposures to first order
+yields
+
+.. math::
+
+   \sigma^2(b_\ell) \simeq \frac{1}{D^2}
+   \sum_{s=\pm 1}\left(C^{(s)}_{\ell\ell}
+   + b_\ell^2 C^{(s)}_{00} - 2s\, b_\ell C^{(s)}_{\ell 0}\right).
+
+.. figure:: ../figures/pecd-errors.svg
+   :alt: Uncertainty for paired helicity exposures
+   :width: 100%
+
+   Columns span 8 px on either side of the 45 and 80 px shell centers. Points
+   show one paired inversion with :math:`\pm 1\sigma` error bars, and dashed
+   curves show the analytic values. Each row shares a vertical scale with a
+   gray zero baseline.
+
+At 45 px, this realization yields :math:`b_1 = 0.119\pm0.004` and
+:math:`b_3 = -0.055\pm0.005`. The cross term preserves the covariance between
+odd and isotropic harmonics within each fit, while any shared background
+between exposures would introduce additional cross-exposure covariance.
+Because the first-order ratio expansion degrades where :math:`D` approaches
+zero, the same 5% display mask is applied.
+
+:doc:`Run this workflow and download the script <run-examples>`, or see
+:doc:`uncertainty` for single-image combinations and integrated radial bands.

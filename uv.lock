@@ -298,7 +298,7 @@ wheels = [
 
 [[package]]
 name = "pypbasex"
-version = "1.0.2"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "joblib" },
@@ -320,7 +320,7 @@ dev = [
 requires-dist = [
     { name = "joblib", specifier = ">=1.4" },
     { name = "numpy", specifier = ">=2.0" },
-    { name = "scipy", specifier = ">=1.11" },
+    { name = "scipy", specifier = ">=1.13" },
 ]
 
 [package.metadata.requires-dev]
