@@ -12,8 +12,8 @@ abstract: >-
 authors:
   - name: xiaoyuleiba
     website: "https://github.com/xiaoyuleiba"
-version: 2.0.0
-date-released: "2026-12-22"
+version: 2.0.1
+date-released: "2026-12-23"
 license: MIT
 doi: 10.5281/zenodo.25195082
 identifiers:

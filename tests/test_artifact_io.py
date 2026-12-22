@@ -1,9 +1,13 @@
 """Tests for strict artifact file loading."""
 
+import ctypes
+
 import numpy as np
 import pytest
 
 from pypbasex._artifact_io import (
+    _rename_noreplace,
+    _validate_relative_path,
     load_metadata_json,
     sha256_hex,
     strict_load_npy,
@@ -91,3 +95,87 @@ def test_verify_digests_does_not_walk_artifact_directory(tmp_path, monkeypatch) 
     monkeypatch.setattr("pypbasex._artifact_io.os.walk", fail_walk)
 
     verify_digests(tmp_path, {"required.bin": sha256_hex(required)})
+
+
+def test_rename_noreplace_moves_directory_and_rejects_existing_target(
+    tmp_path,  # type: ignore[no-untyped-def]
+) -> None:
+    """_rename_noreplace moves a populated dir and raises FileExistsError on clash."""
+    src = tmp_path / "src_dir"
+    src.mkdir()
+    (src / "payload.txt").write_text("ok", encoding="utf-8")
+    dst = tmp_path / "dst_dir"
+
+    _rename_noreplace(str(src), str(dst))
+    assert not src.exists()
+    assert (dst / "payload.txt").read_text(encoding="utf-8") == "ok"
+
+    src2 = tmp_path / "src_dir_2"
+    src2.mkdir()
+    (src2 / "payload.txt").write_text("new", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        _rename_noreplace(str(src2), str(dst))
+    assert (dst / "payload.txt").read_text(encoding="utf-8") == "ok"
+    assert src2.exists()
+
+    existing_file = tmp_path / "existing_file"
+    existing_file.write_text("file", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        _rename_noreplace(str(src2), str(existing_file))
+    assert existing_file.read_text(encoding="utf-8") == "file"
+
+
+def test_rename_noreplace_win32_does_not_call_cdll_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows rename must use kernel32.MoveFileW without calling ctypes.CDLL(None)."""
+    calls: list[tuple[str, str]] = []
+    state = {"ret": 1, "last_error": 0}
+
+    def fail_cdll(*args: object, **kwargs: object) -> object:
+        raise AssertionError("ctypes.CDLL must not be called on win32")
+
+    class FakeMoveFileW:
+        argtypes: object = None
+        restype: object = None
+
+        def __call__(self, src: str, dst: str) -> int:
+            calls.append((src, dst))
+            return state["ret"]
+
+    class FakeKernel32:
+        def __init__(self, name: str, use_last_error: bool = False) -> None:
+            assert name == "kernel32"
+            assert use_last_error is True
+            self.MoveFileW = FakeMoveFileW()
+
+    def fake_get_last_error() -> int:
+        return state["last_error"]
+
+    def fake_win_error(code: int) -> OSError:
+        return PermissionError(code, "access denied")
+
+    monkeypatch.setattr("pypbasex._artifact_io.sys.platform", "win32")
+    monkeypatch.setattr(ctypes, "CDLL", fail_cdll)
+    monkeypatch.setattr(ctypes, "WinDLL", FakeKernel32, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", fake_get_last_error, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", fake_win_error, raising=False)
+
+    _rename_noreplace("C:/tmp/src", "C:/tmp/dst")
+    assert calls == [("C:/tmp/src", "C:/tmp/dst")]
+
+    state["ret"] = 0
+    for code in (80, 183):
+        state["last_error"] = code
+        with pytest.raises(FileExistsError):
+            _rename_noreplace("C:/tmp/src", "C:/tmp/dst")
+
+    state["last_error"] = 5
+    with pytest.raises(PermissionError):
+        _rename_noreplace("C:/tmp/src", "C:/tmp/dst")
+
+
+def test_validate_relative_path_rejects_rooted_posix_path() -> None:
+    """Leading '/' must be rejected as non-relative on every platform."""
+    with pytest.raises(PBasexArtifactFormatError, match="relative"):
+        _validate_relative_path("/etc/passwd")

@@ -256,7 +256,11 @@ def _validate_relative_path(rel_path: str) -> str:
     """
     if not rel_path or not isinstance(rel_path, str):
         raise PBasexArtifactFormatError(f"invalid artifact path: {rel_path!r}")
-    if os.path.isabs(rel_path):
+    if (
+        os.path.isabs(rel_path)
+        or rel_path.startswith("/")
+        or os.path.splitdrive(rel_path)[0]
+    ):
         raise PBasexArtifactFormatError(f"artifact path must be relative: {rel_path!r}")
     # Reject backslash on all platforms for portability.
     if "\\" in rel_path:
@@ -442,11 +446,10 @@ def _rename_noreplace(src: str, dst: str) -> None:
     """
     import ctypes
 
-    libc = ctypes.CDLL(None, use_errno=True)
-    encoded_src = os.fsencode(src)
-    encoded_dst = os.fsencode(dst)
-
     if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        encoded_src = os.fsencode(src)
+        encoded_dst = os.fsencode(dst)
         RENAME_EXCL = 0x00000004
         rename = libc.renamex_np
         rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
@@ -462,6 +465,9 @@ def _rename_noreplace(src: str, dst: str) -> None:
                 raise FileExistsError(err, "target already exists", dst)
             raise OSError(err, os.strerror(err), dst)
     elif sys.platform == "linux":
+        libc = ctypes.CDLL(None, use_errno=True)
+        encoded_src = os.fsencode(src)
+        encoded_dst = os.fsencode(dst)
         AT_FDCWD = -100
         RENAME_NOREPLACE = 1  # RENAME_NOREPLACE = (1 << 0)
         try:
