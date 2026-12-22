@@ -12,13 +12,18 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.sparse import csr_array
 
 from pypbasex._validation import floating_dtype as _floating_dtype
-from pypbasex._validation import validate_n_jobs
+from pypbasex._validation import positive_real, validate_n_jobs
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-from pypbasex.projection import project_cartesian_block
+from pypbasex.projection import (
+    _moment_coefficients,
+    _polar_moments,
+    project_cartesian_block,
+)
 from pypbasex.sampling import CartesianSamplingGrid
 
 ProgressAdvance: TypeAlias = Callable[[int], None]
 _FORWARD_BASIS_ELEMENTS = 1 << 20
+_MOMENT_CENTER_CHUNK = 32
 
 
 def build_fitted_input(
@@ -43,7 +48,7 @@ def build_fitted_input(
     coefficients : array-like
         Basis weights shaped (n_orders, n_centers).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
     advance : callable or None, optional
         Callback receives the number of sample rows evaluated for each order.
 
@@ -121,6 +126,92 @@ def _project_coordinate_block(
     return start, stop, values
 
 
+def _contract_moments(
+    start: int,
+    radii: NDArray[np.float64],
+    centers: NDArray[np.float64],
+    powers: tuple[int, ...],
+    terms: list[tuple[int, int]],
+    coefficients: NDArray[np.float64],
+    width: float,
+    step: float,
+    cutoff: float,
+) -> tuple[int, NDArray[np.float64]]:
+    """Sum over centers before expanding each (order index, power) in angle."""
+    values = np.zeros((len(terms), radii.size))
+    for offset in range(0, centers.size, _MOMENT_CENTER_CHUNK):
+        chunk = slice(offset, offset + _MOMENT_CENTER_CHUNK)
+        moments = _polar_moments(radii, centers[chunk], powers, width, step, cutoff)
+        for row, (index, power) in enumerate(terms):
+            values[row] += moments[powers.index(power)] @ coefficients[index, chunk]
+    return start, values
+
+
+def _project_by_radius(
+    radii: NDArray[np.float64],
+    cosine: NDArray[np.float64],
+    centers: NDArray[np.float64],
+    orders: NDArray[np.int64],
+    coefficients: NDArray[np.float64],
+    width: float,
+    step: float,
+    cutoff: float,
+    jobs: int,
+    update: ProgressAdvance,
+) -> NDArray[np.float64]:
+    """Group equal float64 radii without interpolation. Keep signed pixel cosines."""
+    unique, inverse, counts = np.unique(radii, return_inverse=True, return_counts=True)
+    terms = [
+        (i, n) for i, order in enumerate(orders) for n in range(order % 2, order + 1, 2)
+    ]
+    powers = tuple(sorted({n for _, n in terms}))
+    radial = np.empty((len(terms), unique.size))
+    # Small radii have longer integration grids. Submit those blocks first.
+    size = min(
+        128, max(1, _FORWARD_BASIS_ELEMENTS // (_MOMENT_CENTER_CHUNK * len(powers)))
+    )
+    tasks = (
+        (
+            start,
+            unique[start : start + size],
+            centers,
+            powers,
+            terms,
+            coefficients,
+            width,
+            step,
+            cutoff,
+        )
+        for start in range(0, unique.size, size)
+    )
+
+    def collect(start: int, values: NDArray[np.float64]) -> None:
+        block = slice(start, start + values.shape[1])
+        radial[:, block] = values
+        update(int(counts[block].sum()) * orders.size)
+
+    if jobs == 1:
+        for args in tasks:
+            collect(*_contract_moments(*args))
+    else:
+        with parallel_config(backend="loky", inner_max_num_threads=1):
+            completed = Parallel(n_jobs=jobs, return_as="generator_unordered")(
+                delayed(_contract_moments)(*args) for args in tasks
+            )
+            for start, values in completed:
+                collect(start, values)
+
+    image = np.zeros_like(radii)
+    for start in range(0, radii.size, 65536):
+        pixels = slice(start, start + 65536)
+        row = 0
+        for order in orders:
+            for weight in _moment_coefficients(int(order), cosine[pixels]):
+                image[pixels] += weight * radial[row, inverse[pixels]]
+                row += 1
+    return image
+
+
 def build_calc_projection(
     *,
     geometry: DetectorGeometry,
@@ -132,6 +223,7 @@ def build_calc_projection(
     projection_cutoff: Real,
     dtype: object = np.float64,
     n_jobs: int | None = None,
+    acceleration: bool = True,
     advance: ProgressAdvance | None = None,
 ) -> NDArray[np.floating]:
     """Evaluate a fitted forward projection directly on full detector pixels.
@@ -151,9 +243,11 @@ def build_calc_projection(
     projection_cutoff : float
         Positive dimensionless Gaussian exponent cutoff.
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
     n_jobs : int or None, optional
         None and 1 are serial. Other nonzero integers follow Joblib semantics.
+    acceleration : bool, optional
+        Reuse shifted moments for orders 0 through 4 on larger grids.
     advance : callable or None, optional
         Callback receives the number of pixel-order evaluations completed.
 
@@ -191,6 +285,22 @@ def build_calc_projection(
 
     calc_flat = np.zeros(radii.size, dtype=resolved_dtype)
     inside = np.flatnonzero(radii.ravel() <= geometry.rmax)
+    if acceleration and inside.size >= 64 and orders.min() >= 0 and orders.max() <= 4:
+        if not np.all(np.isfinite(centers)) or np.any(centers < 0):
+            raise ValueError("centers must be finite and nonnegative")
+        calc_flat[inside] = _project_by_radius(
+            radii.ravel()[inside],
+            cosine.ravel()[inside],
+            centers,
+            orders,
+            coefficient_values,
+            positive_real(fwhm, name="fwhm"),
+            positive_real(projection_step, name="projection_step"),
+            positive_real(projection_cutoff, name="projection_cutoff"),
+            resolved_n_jobs,
+            update,
+        )
+        return calc_flat.reshape(geometry.image_shape)
     full_block_size = max(1, _FORWARD_BASIS_ELEMENTS // max(centers.size, 1))
     if resolved_n_jobs == 1:
         for order_index, order in enumerate(orders):

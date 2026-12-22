@@ -280,17 +280,10 @@ class TestPBasexBasisPrepare:
             assert basis._state is _BasisState.READY
             assert basis._projected is not None
 
-    def test_prepare_preserves_float32(self) -> None:
-        """Check that the prepared basis and its projected blocks retain float32."""
-        basis = PBasexBasis(
-            (10, 10),
-            legendre_orders=[0],
-            rmax=3,
-            n_theta=4,
-            dtype=np.float32,
-        )
-        basis.prepare()
-        assert basis._projected[0].dtype == np.float32
+    @pytest.mark.parametrize("dtype", [np.float32, "float32", np.dtype("f4")])
+    def test_reject_float32(self, dtype: object) -> None:
+        with pytest.raises(TypeError, match="float64"):
+            PBasexBasis((10, 10), dtype=dtype)
 
     def test_prepare_failure_rolls_back_to_configured(self) -> None:
         """When projection fails, state returns to CONFIGURED."""
@@ -1087,13 +1080,16 @@ class TestPBasexBasisPersistence:
         with pytest.raises(PBasexArtifactFormatError, match="fwhm"):
             PBasexBasis.load(artifact)
 
-    def test_save_and_load_round_trip(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize("path_type", [str, Path])
+    def test_save_and_load_round_trip(
+        self, tmp_path: Path, path_type: type[str] | type[Path]
+    ) -> None:
         """Save a ready polar basis, load it, then check its
         recovered configuration and state.
         """
         basis = PBasexBasis((10, 10), rmax=3, n_theta=4, radial_step=2)
         basis.prepare()
-        target = str(tmp_path / "test_basis")
+        target = path_type(tmp_path / "test_basis")
         basis.save(target)
         loaded = PBasexBasis.load(target)
         assert loaded._state is _BasisState.READY
@@ -2249,15 +2245,44 @@ class TestJoblibParallel:
         assert basis._grid is None
         assert basis._prepare_inflight is None
 
+    def test_polar_tasks_reuse_serial_blocks_and_prioritize_angular_work(self) -> None:
+        from pypbasex.basis_model import _polar_interpolation_tasks
+
+        tasks = _polar_interpolation_tasks(range(5), 151, 6)
+        assert tasks[0] == (4, 64, 128)
+        assert sorted(tasks) == [
+            (order, start, stop)
+            for order in range(5)
+            for start, stop in [(0, 64), (64, 128), (128, 151)]
+        ]
+
+    @pytest.mark.parametrize("centers", [1, 7, 151, 1000])
+    def test_polar_tasks_share_workers_across_orders(
+        self, monkeypatch: pytest.MonkeyPatch, centers: int
+    ) -> None:
+        from pypbasex.basis_model import _polar_interpolation_tasks
+
+        monkeypatch.setattr("joblib.effective_n_jobs", lambda jobs: 6)
+        tasks = _polar_interpolation_tasks([2], centers, -1)
+        assert len(tasks) >= min(centers, 12)
+        assert all(0 < stop - start <= 64 for _, start, stop in tasks)
+        assert sorted(i for _, a, b in tasks for i in range(a, b)) == list(
+            range(centers)
+        )
+
+    @pytest.mark.parametrize(
+        ("angles", "builder"),
+        [(4, "_build_parallel_tasks"), (16, "_polar_interpolation_tasks")],
+    )
     def test_parallel_prepare_builds_and_dispatches_one_global_queue(
-        self, monkeypatch
-    ) -> None:  # type: ignore[no-untyped-def]
+        self, monkeypatch: pytest.MonkeyPatch, angles: int, builder: str
+    ) -> None:
         """Global queue builds tasks once and dispatches one Parallel call."""
         import joblib
 
         import pypbasex.basis_model as basis_module
 
-        original_build = basis_module._build_parallel_tasks
+        original_build = getattr(basis_module, builder)
         submitted_orders: list[tuple[int, ...]] = []
 
         def recording_build_tasks(
@@ -2274,7 +2299,7 @@ class TestJoblibParallel:
 
         monkeypatch.setattr(
             basis_module,
-            "_build_parallel_tasks",
+            builder,
             recording_build_tasks,
         )
 
@@ -2314,15 +2339,16 @@ class TestJoblibParallel:
 
         monkeypatch.setattr(joblib, "Parallel", _InstrumentedParallel)
 
+        orders = [2] if angles == 16 else [0, 2]
         PBasexBasis(
             (10, 10),
-            legendre_orders=[0, 2],
+            legendre_orders=orders,
             rmax=3,
-            n_theta=4,
+            n_theta=angles,
             radial_step=2,
-        ).prepare(n_jobs=2)
+        ).prepare(n_jobs=2, acceleration=True)
 
-        assert submitted_orders == [(0, 2)]
+        assert submitted_orders == [tuple(orders)]
         assert parallel_constructor_calls == [
             {
                 "n_jobs": 2,
@@ -2562,13 +2588,14 @@ class TestJoblibParallel:
         basis.prepare(n_jobs=-1)
         assert basis._state is _BasisState.READY
 
-    def test_serial_vs_parallel_numerical_equivalence_polar(self) -> None:
+    @pytest.mark.parametrize("angles", [6, 16])
+    def test_serial_vs_parallel_numerical_equivalence_polar(self, angles: int) -> None:
         """n_jobs=1 and n_jobs=2 produce numerically identical CSR projections."""
         cfg = {
             "image_shape": (10, 10),
             "legendre_orders": [0, 1],
             "rmax": 3,
-            "n_theta": 6,
+            "n_theta": angles,
             "radial_step": 1,
             "projection_step": 0.05,
         }
@@ -2942,3 +2969,143 @@ class TestJoblibParallel:
         )
 
         assert completed == 2
+
+
+@pytest.mark.parametrize("orders", [(0, 1, 2, 3, 4), (2, 4), (1, 3), (3, 4)])
+@pytest.mark.parametrize("step", [0.17, 30.0])
+def test_polar_moments_match_direct_quadrature(orders, step):
+    """Check all rows against single-angle trapezoids, including short tails."""
+    from pypbasex.projection import project_polar_block
+
+    basis = PBasexBasis(
+        (25, 25),
+        legendre_orders=orders,
+        n_theta=17,
+        projection_step=step,
+        fwhm=1.7,
+        radial_step=3,
+    ).prepare(acceleration=True)
+    grid = basis._grid
+    for order in orders:
+        # Small batches bypass the angular interpolation fast path.
+        expected = np.concatenate(
+            [
+                project_polar_block(
+                    grid.radii,
+                    c,
+                    basis.radial_centers,
+                    order,
+                    fwhm=basis.fwhm,
+                    projection_step=step,
+                    projection_cutoff=basis.projection_cutoff,
+                    dtype=basis.dtype,
+                )
+                for c in np.array_split(np.cos(grid.theta), 2)
+            ]
+        )
+        block = basis._projected[order]
+        assert block.has_canonical_format
+        assert np.all(block.data != 0)
+        np.testing.assert_allclose(
+            block.toarray(), expected.reshape(block.shape), atol=1e-13, rtol=1e-13
+        )
+
+
+def test_polar_moments_share_center_chunks(monkeypatch):
+    """Each serial chunk computes only the needed powers, once across orders."""
+    import pypbasex.basis_model as bm
+
+    original = bm._polar_moments
+    calls = []
+
+    def record(radii, centers, powers, *args):
+        calls.append((len(centers), powers))
+        return original(radii, centers, powers, *args)
+
+    monkeypatch.setattr(bm, "_polar_moments", record)
+    config = dict(
+        image_shape=(133, 133),
+        legendre_orders=[2, 4],
+        n_theta=16,
+        radial_step=1,
+        projection_step=0.31,
+    )
+    serial = PBasexBasis(**config).prepare(acceleration=True)
+    assert calls == [(64, (0, 2, 4)), (3, (0, 2, 4))]
+    parallel = PBasexBasis(**config).prepare(n_jobs=2, acceleration=True)
+    for order in [2, 4]:
+        a, b = serial._projected[order], parallel._projected[order]
+        np.testing.assert_array_equal(a.indptr, b.indptr)
+        np.testing.assert_array_equal(a.indices, b.indices)
+        np.testing.assert_allclose(a.data, b.data, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("model", [False, True])
+def test_float32_artifact_rejected(tmp_path: Path, model: bool) -> None:
+    import json
+
+    basis = PBasexBasis((9, 9), n_theta=16).prepare()
+    obj = basis.factorize() if model else basis
+    path = tmp_path / "saved"
+    obj.save(path)
+    manifest = path / "metadata.json"
+    metadata = json.loads(manifest.read_text())
+    metadata["dtype"] = "float32"
+    manifest.write_text(json.dumps(metadata))
+    with pytest.raises(PBasexArtifactFormatError, match="float64"):
+        type(obj).load(path)
+
+
+@pytest.mark.parametrize("invalid", [0, 1, None, "auto", np.bool_(True)])
+def test_acceleration_bool_required_even_when_ready(invalid: object) -> None:
+    basis = PBasexBasis((9, 9), n_theta=16)
+    for ready in (False, True):
+        if ready:
+            basis.prepare()
+        with pytest.raises(TypeError, match="acceleration"):
+            basis.prepare(acceleration=invalid)
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_acceleration_dispatch_and_equivalence(monkeypatch, jobs: int) -> None:
+    cfg = dict(
+        image_shape=(41, 41),
+        n_theta=19,
+        legendre_orders=range(5),
+        radial_step=3,
+        projection_step=0.07,
+    )
+    accelerated = PBasexBasis(**cfg).prepare(n_jobs=jobs)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected accelerated preparation")
+
+    monkeypatch.setattr(PBasexBasis, "_prepare_polar_moments", forbidden)
+    import pypbasex.basis_model as bm
+
+    monkeypatch.setattr(bm, "_polar_interpolation_tasks", forbidden)
+    standard = PBasexBasis(**cfg).prepare(acceleration=False, n_jobs=jobs)
+    assert standard.prepare(acceleration=True) is standard
+    for order in range(5):
+        np.testing.assert_allclose(
+            accelerated._projected[order].toarray(),
+            standard._projected[order].toarray(),
+            atol=1e-13,
+            rtol=1e-13,
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"sampling": "cartesian"},
+        {"n_theta": 15},
+        {"legendre_orders": [0, 6]},
+    ],
+)
+def test_acceleration_falls_back(monkeypatch, options) -> None:
+    def forbidden(*args, **kwargs):
+        pytest.fail("unsupported moment expansion")
+
+    monkeypatch.setattr(PBasexBasis, "_prepare_polar_moments", forbidden)
+    PBasexBasis((9, 9), **options).prepare(acceleration=True)
