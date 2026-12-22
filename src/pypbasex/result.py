@@ -156,7 +156,7 @@ def build_result(
     reconstruct : bool, optional
         Produce the Cartesian inverse central slice (default True).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
     advance : callable or None, optional
         Callback receiving the number of reconstructed pixels in each block.
 

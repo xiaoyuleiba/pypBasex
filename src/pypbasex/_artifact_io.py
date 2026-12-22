@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pypbasex._validation import floating_dtype
 from pypbasex.errors import (
     PBasexArtifactFormatError,
     PBasexArtifactIntegrityError,
@@ -363,7 +364,7 @@ def validate_artifact_metadata(
 ) -> None:
     """Shared metadata validation for basis and model artifacts.
 
-    Checks schema version, artifact kind, and presence of *required_keys*.
+    Check schema version, artifact kind, required keys and working precision.
     Raises the appropriate ``PBasexArtifact*Error`` subclass on failure.
     """
     # Schema version
@@ -384,6 +385,16 @@ def validate_artifact_metadata(
     for key in required_keys:
         if key not in metadata:
             raise PBasexArtifactFormatError(f"metadata missing required key: {key}")
+
+    try:
+        if not isinstance(metadata["dtype"], str):
+            raise TypeError
+        floating_dtype(metadata["dtype"])
+    except (ValueError, TypeError) as exc:
+        raise PBasexArtifactFormatError(
+            "Only float64 artifacts are supported. Regenerate the basis or model "
+            "with dtype=numpy.float64."
+        ) from exc
 
 
 def validate_canonical_legendre_orders(value: object) -> np.ndarray:
@@ -546,7 +557,7 @@ def cross_validate_polar_coordinates(
     loaded_grid: object,
     geometry: object,
     n_theta: int,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> None:
     """Compare loaded polar-grid arrays to the canonical geometry-derived coordinates.
 
@@ -569,7 +580,7 @@ def cross_validate_polar_coordinates(
 def cross_validate_cartesian_coordinates(
     loaded_grid: object,
     geometry: object,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> None:
     """Compare loaded right-half Cartesian grid arrays to canonical coordinates.
 
@@ -850,7 +861,7 @@ def strict_load_polar_grid(
     *,
     arrays_meta: dict[str, dict[str, object]],
     rmax: int,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> object:
     """Load a ``PolarSamplingGrid`` using strict validation.
 
@@ -912,7 +923,7 @@ def strict_load_cartesian_grid(
     arrays_meta: dict[str, dict[str, object]],
     image_shape: tuple[int, int],
     origin_column: float,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> object:
     """Load the right-half Cartesian sampling grid from validated array entries.
 

@@ -90,11 +90,11 @@ def test_gaussian_basis_uses_centers_first_layout_and_dtype() -> None:
         np.array([0.0, 1.0, 2.0]),
         np.array([0.0, 2.0]),
         fwhm=1.0,
-        dtype=np.float32,
+        dtype=np.float64,
     )
 
     assert values.shape == (2, 3)
-    assert values.dtype == np.float32
+    assert values.dtype == np.float64
     np.testing.assert_array_equal(values[:, [0, 2]].diagonal(), [1.0, 1.0])
 
 

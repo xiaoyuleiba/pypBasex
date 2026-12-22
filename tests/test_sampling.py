@@ -63,16 +63,16 @@ def test_cartesian_sampler_averages_reflected_detector_values() -> None:
     np.testing.assert_allclose(sampled[2], [12.0, 12.0, 12.0], atol=1e-12)
 
 
-def test_sampling_preserves_float32() -> None:
-    """Verify that both sampling paths preserve float32 output."""
+def test_sampling_preserves_float64() -> None:
+    """Verify that both sampling paths preserve float64 output."""
     geometry = DetectorGeometry.create((5, 5), rmax=1)
-    polar = polar_sampling_grid(geometry, n_theta=2, dtype=np.float32)
-    cartesian = cartesian_sampling_grid(geometry, dtype=np.float32)
-    image = np.ones((5, 5), dtype=np.float32)
+    polar = polar_sampling_grid(geometry, n_theta=2, dtype=np.float64)
+    cartesian = cartesian_sampling_grid(geometry, dtype=np.float64)
+    image = np.ones((5, 5), dtype=np.float64)
 
-    assert sample_polar_image(image, polar, dtype=np.float32).dtype == np.float32
+    assert sample_polar_image(image, polar, dtype=np.float64).dtype == np.float64
     assert (
-        sample_cartesian_image(image, cartesian, dtype=np.float32).dtype == np.float32
+        sample_cartesian_image(image, cartesian, dtype=np.float64).dtype == np.float64
     )
 
 
@@ -112,9 +112,9 @@ def test_invalid_sampling_dtype_is_rejected(dtype: object) -> None:
     geometry = DetectorGeometry.create((5, 5), rmax=1)
     polar = polar_sampling_grid(geometry, n_theta=2)
 
-    with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):
+    with pytest.raises(TypeError, match=r"numpy\.float64"):
         cartesian_sampling_grid(geometry, dtype=dtype)
-    with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):
+    with pytest.raises(TypeError, match=r"numpy\.float64"):
         sample_polar_image(np.ones((5, 5)), polar, dtype=dtype)
 
 

@@ -81,13 +81,13 @@ def test_polar_sampling_grid_preserves_selected_dtype() -> None:
     """Check that every polar coordinate array uses the requested floating dtype."""
     geometry = DetectorGeometry.create((5, 5))
 
-    grid = polar_sampling_grid(geometry, n_theta=3, dtype=np.float32)
+    grid = polar_sampling_grid(geometry, n_theta=3, dtype=np.float64)
 
-    assert grid.radii.dtype == np.float32
-    assert grid.theta.dtype == np.float32
-    assert grid.rows.dtype == np.float32
-    assert grid.columns_positive.dtype == np.float32
-    assert grid.columns_negative.dtype == np.float32
+    assert grid.radii.dtype == np.float64
+    assert grid.theta.dtype == np.float64
+    assert grid.rows.dtype == np.float64
+    assert grid.columns_positive.dtype == np.float64
+    assert grid.columns_negative.dtype == np.float64
 
 
 @pytest.mark.parametrize(
@@ -126,8 +126,8 @@ def test_invalid_polar_grid_count_is_rejected(n_theta: object) -> None:
 
 @pytest.mark.parametrize("dtype", [int, np.float16, np.int64])
 def test_invalid_computation_dtype_is_rejected(dtype: object) -> None:
-    """Reject a dtype outside the supported float32 and float64 precisions."""
+    """Reject a dtype outside the supported float64 precision."""
     geometry = DetectorGeometry.create((5, 5))
 
-    with pytest.raises(TypeError, match=r"numpy\.float32 or numpy\.float64"):
+    with pytest.raises(TypeError, match=r"numpy\.float64"):
         polar_sampling_grid(geometry, n_theta=4, dtype=dtype)

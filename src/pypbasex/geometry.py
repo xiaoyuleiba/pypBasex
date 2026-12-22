@@ -186,7 +186,7 @@ def polar_sampling_grid(
         Number of equally spaced angles in [0, pi), from detector +y
         (default 180).
     dtype : dtype-like, optional
-        Float32 or float64 (default float64).
+        Only float64 is supported.
 
     Returns
     -------

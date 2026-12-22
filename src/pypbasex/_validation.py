@@ -8,15 +8,14 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 
-def floating_dtype(dtype: object) -> np.dtype[np.float32] | np.dtype[np.float64]:
+def floating_dtype(dtype: object) -> np.dtype[np.float64]:
     """Resolve a NumPy dtype specifier to the supported computation precision.
 
-    All arrays created by numerical kernels use float32 or float64. Raise
-    TypeError for any other dtype.
+    Raise TypeError for any precision other than float64.
     """
     resolved = np.dtype(dtype)
-    if resolved not in (np.dtype(np.float32), np.dtype(np.float64)):
-        raise TypeError("dtype must be numpy.float32 or numpy.float64")
+    if resolved != np.dtype(np.float64):
+        raise TypeError("dtype must be numpy.float64")
     return resolved
 
 
@@ -67,7 +66,7 @@ def nonnegative_vector(
     values: ArrayLike,
     *,
     name: str,
-    dtype: np.dtype[np.float32] | np.dtype[np.float64],
+    dtype: np.dtype[np.float64],
 ) -> NDArray[np.floating]:
     """Convert array-like values to a one-dimensional array of ``dtype``.
 
@@ -75,7 +74,7 @@ def nonnegative_vector(
     non-finite entries. A matching input ndarray may share the returned storage.
     Use ``name`` to identify the input in error messages.
     """
-    result = np.asarray(values, dtype=dtype)
+    result = np.asarray(values, dtype=floating_dtype(dtype))
     if result.ndim != 1:
         raise ValueError(f"{name} must be one-dimensional")
     if not np.all(np.isfinite(result)):

@@ -12,14 +12,14 @@ from pypbasex._validation import (
 )
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("dtype", [float, np.float64, "float64"])
 def test_floating_dtype_accepts_supported_types(dtype: object) -> None:
-    """Resolve supported dtype arguments to NumPy float32 or float64 dtype objects."""
+    """Resolve supported dtype arguments to NumPy float64 dtype objects."""
     assert floating_dtype(dtype) == np.dtype(dtype)
 
 
 def test_floating_dtype_rejects_unsupported_type() -> None:
-    """Reject any dtype outside the two supported floating precisions."""
+    """Reject any dtype outside float64."""
     with pytest.raises(TypeError, match="dtype"):
         floating_dtype(np.float16)
 
@@ -39,8 +39,8 @@ def test_finite_real_rejects_boolean() -> None:
 
 def test_nonnegative_vector_returns_typed_one_dimensional_values() -> None:
     """Convert a sequence of nonnegative values to a vector of the requested dtype."""
-    result = nonnegative_vector([0, 2], name="weights", dtype=np.dtype(np.float32))
-    np.testing.assert_array_equal(result, np.array([0, 2], dtype=np.float32))
+    result = nonnegative_vector([0, 2], name="weights", dtype=np.dtype(np.float64))
+    np.testing.assert_array_equal(result, np.array([0, 2], dtype=np.float64))
 
 
 @pytest.mark.parametrize("values", [[1, -1], [1, np.nan], [[1, 2]]])
