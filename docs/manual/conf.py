@@ -9,7 +9,7 @@ from sphinx.errors import ConfigError
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 project = "pypBasex"
-release = "2.0.0"
+release = "2.0.1"
 root_doc = "index"
 extensions = [
     "sphinx.ext.mathjax",

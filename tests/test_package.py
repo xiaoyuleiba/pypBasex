@@ -9,7 +9,7 @@ import pypbasex
 
 def test_package_version() -> None:
     """Check that pypbasex publishes the expected release version."""
-    assert pypbasex.__version__ == "2.0.0"
+    assert pypbasex.__version__ == "2.0.1"
 
 
 def test_package_version_matches_pyproject() -> None:

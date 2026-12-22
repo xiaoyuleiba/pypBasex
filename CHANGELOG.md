@@ -1,5 +1,20 @@
 # Release notes
 
+## 2.0.1 (2026-12-23)
+
+### Bug fixes
+
+* Fixed `PBasex.save()` and `PBasexBasis.save()` failing on Windows with
+  `TypeError: LoadLibrary() argument 1 must be str, not None` by loading POSIX
+  `libc` via `ctypes.CDLL(None)` only on `darwin` and `linux` rather than before
+  platform dispatch in `_rename_noreplace`.
+* Fixed artifact relative-path validation on Windows so rooted POSIX paths
+  (starting with `/`) and drive-qualified paths are consistently rejected as
+  non-relative paths.
+* Closed temporary memory-mapped arrays explicitly in `finally` during parallel
+  basis CSR assembly so temporary directories are cleanly removed on Windows if
+  conversion fails.
+
 ## 2.0.0 (2026-12-22)
 
 ### Breaking changes
