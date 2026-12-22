@@ -959,8 +959,13 @@ class PBasexBasis:
                 order_int = int(order)
                 fpath = order_paths[order_int]
                 dense = np.load(fpath, mmap_mode="r", allow_pickle=False)
-                projected[order_int] = csr_array(np.asarray(dense))
-                del dense
+                try:
+                    projected[order_int] = csr_array(np.asarray(dense))
+                finally:
+                    mmap_handle = getattr(dense, "_mmap", None)
+                    if mmap_handle is not None:
+                        mmap_handle.close()
+                    del dense
                 os.unlink(fpath)
         finally:
             # Clean up private temp directory
