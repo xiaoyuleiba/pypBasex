@@ -177,6 +177,7 @@ to each version and a concept DOI that always resolves to the latest version:
 
 * All versions (concept DOI):
   [10.5281/zenodo.25195082](https://doi.org/10.5281/zenodo.25195082)
+* v2.0.0: [10.5281/zenodo.25527673](https://doi.org/10.5281/zenodo.25527673)
 * v1.0.2: [10.5281/zenodo.25324660](https://doi.org/10.5281/zenodo.25324660)
 * v1.0.1: [10.5281/zenodo.25299603](https://doi.org/10.5281/zenodo.25299603)
 * v1.0.0: [10.5281/zenodo.25195083](https://doi.org/10.5281/zenodo.25195083)
@@ -195,9 +196,9 @@ version you used and the original pBasex method paper:
   title     = {pypBasex: A Python implementation of the pBasex image inversion method},
   year      = {2026},
   publisher = {Zenodo},
-  version   = {v1.0.2},
-  doi       = {10.5281/zenodo.25324660},
-  url       = {https://doi.org/10.5281/zenodo.25324660}
+  version   = {v2.0.0},
+  doi       = {10.5281/zenodo.25527673},
+  url       = {https://doi.org/10.5281/zenodo.25527673}
 }
 ```
 
