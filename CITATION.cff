@@ -21,6 +21,9 @@ identifiers:
     value: 10.5281/zenodo.25195082
     description: Concept DOI for all versions of pypBasex (resolves to the latest).
   - type: doi
+    value: 10.5281/zenodo.25533498
+    description: Version DOI for pypBasex v2.0.1.
+  - type: doi
     value: 10.5281/zenodo.25527673
     description: Version DOI for pypBasex v2.0.0.
   - type: doi
