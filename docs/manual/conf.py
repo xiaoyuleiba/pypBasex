@@ -24,6 +24,8 @@ latex_use_xindy = False
 # need a full-width column in print.
 LATEX_PREAMBLE = r"""
 \setlength{\emergencystretch}{2em}
+\setlength{\headheight}{13pt}
+\addtolength{\topmargin}{-1pt}
 \tracinglostchars=3
 \usepackage{etoolbox}
 \makeatletter
@@ -33,9 +35,19 @@ LATEX_PREAMBLE = r"""
 \makeatother
 """
 LATIN_FONTS = r"""
+\IfFontExistsTF{DejaVu Serif}{
 \setmainfont{DejaVu Serif}
 \setsansfont{DejaVu Sans}
 \setmonofont{DejaVu Sans Mono}
+}{
+% TeX Live can supply the font files without registering OS font families.
+\setmainfont{DejaVuSerif}[Extension=.ttf, BoldFont=*-Bold,
+    ItalicFont=*-Italic, BoldItalicFont=*-BoldItalic]
+\setsansfont{DejaVuSans}[Extension=.ttf, BoldFont=*-Bold,
+    ItalicFont=*-Oblique, BoldItalicFont=*-BoldOblique]
+\setmonofont{DejaVuSansMono}[Extension=.ttf, BoldFont=*-Bold,
+    ItalicFont=*-Oblique, BoldItalicFont=*-BoldOblique]
+}
 """
 autodoc_member_order = "bysource"
 autodoc_typehints = "signature"

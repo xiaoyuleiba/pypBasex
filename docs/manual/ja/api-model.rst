@@ -12,24 +12,26 @@ PBasex
 
 .. automethod:: pypbasex.PBasex.transform
 
-   モデルを変更せずに 1 枚の検出器画像を逆解析します.
+   モデルを変更せずに 1 枚の検出器画像を逆解析します. ``variance`` を指定すると,
+   フィットされる調和係数を変えずに独立な画素分散を ``result.uncertainty`` へ
+   伝播します.
 
-   :param image: ``geometry.image_shape`` に一致する有限実数の二次元配列様入力. モデルの浮動小数点型に変換されます.
-   :param variance: 独立な画素分散または非負の観測計数に対する ``'poisson'``。既定の ``None`` は伝播を省略します。
-   :param uncertainty_block_size: 一度に処理する半径の数。正の整数で既定値は 1 です。
+   :param image: ``geometry.image_shape`` に一致する有限実数の二次元配列様入力. 内部で ``float64`` に変換されます.
+   :param variance: 画像単位の二乗で表した独立な画素分散配列, または非負の観測計数に対する ``"poisson"`` (整数性は検査せず画素値をそのまま分散として使用するため, ゲイン補正後や背景差し引き後のデータには明示的な分散配列を指定してください). 既定の ``None`` では不確かさ伝播を省略します.
+   :param uncertainty_block_size: 不確かさ伝播で 1 バッチあたりに処理する出力半径の数を指定する正整数 (既定値は ``1``).
    :param rcond: 有限で非負の相対特異値打ち切りしきい値. ``max(rcond, eps(dtype) * max(m, n)) * s_max`` 以下の特異値は除外されます. ここで ``(m, n)`` はマスク適用後の設計行列の形状です.
    :param reconstruct: 再構成した直交座標の中心断面を計算するかどうかを指定するブール値. ``False`` にすると ``sliced`` を省略し, 動径出力と ``fitted_input`` のみを返します.
    :param progress: ``"auto"``, ``True``, または ``False``.
    :return: :py:class:`pypbasex.PBasexResult`.
    :raises TypeError: 引数の型が不正な場合.
-   :raises ValueError: 画像形状の不一致, 非有限値の混入, または ``rcond`` や ``progress`` が不正な場合.
+   :raises ValueError: 画像形状の不一致, 非有限値の混入, または ``variance``, ``uncertainty_block_size``, ``rcond``, ``progress`` が不正な場合.
 
 .. automethod:: pypbasex.PBasex.project
 
-   フィットした分布の順投影を検出器の直交座標格子全体で評価します. ``rmax`` の外側の画素は 0 です.
+   フィットした分布の順投影を検出器の直交座標格子全体で評価します. ``rmax`` の外側の画素は 0 です. 次数 0 から 4 の直接順投影では, ``float64`` 半径が等しい画素で動径積分を共有してから角度重みを適用します. 画素ごとの直接積分と浮動小数点丸め誤差の範囲で一致します (:ref:`opt-project-radii` を参照).
 
    :param result: 幾何, サンプリング, ルジャンドル次数, 動径中心, 配列形状, および型が一致する :py:class:`pypbasex.PBasexResult`.
-   :param n_jobs: ワーカー設定. :py:meth:`pypbasex.PBasexBasis.prepare` と同じです. 直交座標の整数鏡映高速経路では直列実行される場合があります.
+   :param n_jobs: ワーカー設定. :py:meth:`pypbasex.PBasexBasis.prepare` と同じです.
    :param progress: ``"auto"``, ``True``, または ``False``.
    :return: 検出器画像と同じ形状の浮動小数点配列.
    :raises TypeError: 引数の型が不正な場合.
@@ -48,7 +50,7 @@ PBasex
 
 .. automethod:: pypbasex.PBasex.load
 
-   再分解せずに保存済みモデルとその SVD 因子を復元します.
+   保存済みの ``float64`` モデルとその SVD 因子を再分解なしに復元します.
 
    :param path: 既存の保存済みモデルディレクトリへのパス.
    :return: すぐに使用可能な :py:class:`PBasex` モデル.

@@ -42,10 +42,20 @@ Preview the site locally with `python -m http.server --directory _build/manual`.
 
 ## Running the examples
 
-To reproduce the ordinary VMI and PECD figures using `pypbasex`:
+To run the uncertainty propagation example from the repository root (embedded
+in the [English](en/uncertainty.rst), [Chinese](zh/uncertainty.rst), and
+[Japanese](ja/uncertainty.rst) chapters — keep all three reference outputs
+synchronized if the script changes):
 
 ```sh
-python -m pip install -e . matplotlib
+uv run python docs/manual/_shared/uncertainty.py
+```
+
+To reproduce the ordinary VMI and PECD figures (`vmi.svg`, `pecd.svg`,
+`vmi-errors.svg`, and `pecd-errors.svg`):
+
+```sh
+python -m pip install pypbasex matplotlib
 MPLBACKEND=Agg python docs/manual/examples/workflows.py --output _build/figures
 ```
 

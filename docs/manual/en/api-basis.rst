@@ -13,7 +13,7 @@ models.
    :param image_shape: Square detector image dimensions ``(rows, columns)`` as positive Python integers.
    :param legendre_orders: Nonempty sequence of nonnegative Python integer orders, sorted and deduplicated automatically. ``None`` selects ``[0, 2]``. Include odd orders explicitly for PECD.
    :param sampling: Native solver grid, either ``"polar"`` or ``"cartesian"``. Both modes average left–right reflections across the vertical axis while keeping upper and lower hemispheres separate.
-   :param dtype: NumPy floating-point dtype, ``float64`` (default) or ``float32``.
+   :param dtype: Floating-point precision; only ``float64`` is supported.
    :param fwhm: Positive finite full width at half maximum of the radial Gaussian basis functions, in pixels.
    :param radial_step: Positive integer spacing between radial basis centers, in pixels. The final center always includes ``rmax`` even if it is not a multiple of ``radial_step``.
    :param n_theta: Positive integer number of polar angles spanning ``[0, π)`` measured from detector ``+y``. Applies to ``"polar"`` sampling only.
@@ -31,6 +31,7 @@ Methods
 
    Compute the projected basis columns and return this instance in the ready state. Repeated calls validate arguments and reuse the existing basis; concurrent calls share a single preparation.
 
+   :param acceleration: Enable accelerated polar projection when supported (default ``True``), sharing shifted radial moments for polar grids with at least 16 angles and orders in 0 through 4. Set ``False`` to use standard per-order quadrature; floating-point rounding may differ at machine precision (see :ref:`opt-polar-moments`).
    :param n_jobs: ``None`` or ``1`` runs serially. Other nonzero Python integers follow Joblib's worker convention; ``-1`` uses all available CPUs.
    :param progress: ``"auto"`` displays progress in interactive sessions, ``True`` forces display, and ``False`` disables it.
    :return: This instance. A failed call leaves the basis unprepared.
@@ -62,7 +63,7 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.load
 
-   Restore a prepared basis without recomputing projections. Projected arrays for each order are loaded lazily on first access.
+   Restore a prepared ``float64`` basis without recomputing projections. Projected arrays for each order are loaded lazily on first access.
 
    :param path: Path to an existing saved basis directory.
    :return: An independent, ready basis instance.
