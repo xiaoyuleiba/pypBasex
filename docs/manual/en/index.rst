@@ -1,7 +1,7 @@
 pypBasex User Manual
 ====================
 
-**English · pypBasex 1.0.2**
+**English · pypBasex 2.0.0**
 
 pypBasex reconstructs cylindrically symmetric three-dimensional
 charged-particle distributions from two-dimensional velocity-map images
