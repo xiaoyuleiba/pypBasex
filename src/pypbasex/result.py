@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Real
 from typing import Sequence
 
@@ -51,6 +51,24 @@ def _canonical_orders(
             "legendre_orders must be in canonical strictly increasing order"
         )
     return orders
+
+
+class _DeferredImage:
+    """Memoize a read-only image without retaining the model after evaluation."""
+
+    def __init__(self, build):
+        from threading import Lock
+
+        self.lock = Lock()
+        self.build = build
+        self.value = None
+
+    def get(self):
+        with self.lock:
+            if self.build is not None:
+                self.value = _readonly(self.build())
+                self.build = None
+            return self.value
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,14 +122,20 @@ class PBasexResult:
     intensity: NDArray[np.floating] | None
     beta_orders: NDArray[np.int64] | None
     beta: NDArray[np.floating] | None
-    fitted_input: NDArray[np.floating]
-    sliced: NDArray[np.floating] | None
+    fitted_input: NDArray[np.floating] = field(repr=False)
+    sliced: NDArray[np.floating] | None = field(repr=False)
     sampling: str
     image_shape: tuple[int, int]
     origin: tuple[float, float]
     rmax: int
     axis_convention: str
     uncertainty: Uncertainty | None = None
+
+    def __getattribute__(self, name):
+        value = object.__getattribute__(self, name)
+        if name in ("fitted_input", "sliced") and isinstance(value, _DeferredImage):
+            return value.get()
+        return value
 
     def normalized_combination(
         self, weights: Mapping[int, Real]
@@ -190,11 +214,16 @@ def build_result(
         raise ValueError("coefficients must contain only finite values")
 
     # --- Validate fitted_input ---
-    resolved_fitted = np.asarray(fitted_input, dtype=resolved_dtype)
-    if resolved_fitted.ndim != 2:
-        raise ValueError("fitted_input must be two-dimensional")
-    if not np.all(np.isfinite(resolved_fitted)):
-        raise ValueError("fitted_input must contain only finite values")
+    if isinstance(fitted_input, _DeferredImage):
+        resolved_fitted = fitted_input
+    else:
+        resolved_fitted = np.asarray(fitted_input, dtype=resolved_dtype)
+        if resolved_fitted.ndim != 2:
+            raise ValueError("fitted_input must be two-dimensional")
+        if not np.all(np.isfinite(resolved_fitted)):
+            raise ValueError("fitted_input must contain only finite values")
+
+        resolved_fitted = _readonly(resolved_fitted)
 
     update = advance if advance is not None else lambda completed: None
 
@@ -231,8 +260,7 @@ def build_result(
             where=isotropic[np.newaxis, :] != 0.0,
         )
 
-    sliced = None
-    if reconstruct:
+    def make_slice():
         rows, columns = np.indices(geometry.image_shape, dtype=resolved_dtype)
         origin_row = resolved_dtype.type(geometry.origin[0])
         origin_column = resolved_dtype.type(geometry.origin[1])
@@ -269,7 +297,15 @@ def build_result(
                 dtype=resolved_dtype,
             )
             update(int(selected.size))
-        sliced = sliced_flat.reshape(geometry.image_shape)
+        return sliced_flat.reshape(geometry.image_shape)
+
+    sliced = None
+    if reconstruct:
+        sliced = (
+            _DeferredImage(make_slice)
+            if isinstance(fitted_input, _DeferredImage)
+            else _readonly(make_slice())
+        )
 
     return PBasexResult(
         radii=_readonly(radii),
@@ -280,8 +316,8 @@ def build_result(
         intensity=None if intensity is None else _readonly(intensity),
         beta_orders=None if beta_orders is None else _readonly(beta_orders),
         beta=None if beta is None else _readonly(beta),
-        fitted_input=_readonly(resolved_fitted),
-        sliced=(None if sliced is None else _readonly(sliced)),
+        fitted_input=resolved_fitted,
+        sliced=sliced,
         sampling=sampling,
         image_shape=geometry.image_shape,
         origin=geometry.origin,

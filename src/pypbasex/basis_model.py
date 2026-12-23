@@ -61,7 +61,7 @@ from pypbasex.projection import (
     project_polar_block,
 )
 from pypbasex.sampling import CartesianSamplingGrid, cartesian_sampling_grid
-from pypbasex.solver import factorize_weighted
+from pypbasex.solver import SVDFactors, factorize_weighted
 
 
 def _write_basis_artifact(
@@ -80,6 +80,10 @@ def _write_basis_artifact(
     projected = basis._projected
     grid = basis._grid
     assert projected is not None and grid is not None
+    if basis._angular is not None:
+        projected = {
+            l_: expand_block(block, basis._angular) for l_, block in projected.items()
+        }
 
     target_dir.mkdir(parents=True, exist_ok=True)
     digests: dict[str, str] = {}
@@ -484,6 +488,13 @@ def _parallel_worker(
     return col_stop - col_start
 
 
+def expand_block(block: csr_array, q: NDArray) -> csr_array:
+    """Expand a compressed block for legacy artifacts or angle-dependent weights."""
+    return csr_array(
+        (q @ block.toarray().reshape(q.shape[1], -1)).reshape(-1, block.shape[1])
+    )
+
+
 def _polar_moment_csr(
     order: int, radial: dict[int, NDArray[np.float64]], cosine: NDArray[np.float64]
 ) -> csr_array:
@@ -585,6 +596,7 @@ class PBasexBasis:
         "_order_locks",
         "_prepare_inflight",
         "_prepare_lock",
+        "_angular",
         "_projected",
         "_projected_loaded",
         "_grid",
@@ -713,6 +725,7 @@ class PBasexBasis:
         self.projection_step = resolved_projection_step
         self.projection_cutoff = resolved_projection_cutoff
         self._state = _BasisState.CONFIGURED
+        self._angular = None
         self._projected: dict[int, csr_array] | None = None
         self._projected_loaded: dict[int, csr_array] = {}
         self._grid: PolarSamplingGrid | CartesianSamplingGrid | None = None
@@ -742,7 +755,7 @@ class PBasexBasis:
         object.__delattr__(self, name)
 
     def _prepare_polar_moments(
-        self, n_jobs: int, advance: Callable[[int], None]
+        self, n_jobs: int, advance: Callable[[int], None], compressed: bool = False
     ) -> tuple[dict[int, csr_array], PolarSamplingGrid]:
         """Share radial moments across orders and expand only supported CSR entries."""
         grid = polar_sampling_grid(
@@ -789,6 +802,19 @@ class PBasexBasis:
 
         cosine = np.cos(grid.theta)
         radial = dict(zip(powers, moments, strict=True))
+        if compressed:
+            # Include every lower power of the same parity even for sparse orders.
+            q, _ = np.linalg.qr(cosine[:, None] ** np.asarray(powers))
+            q.setflags(write=False)
+            blocks = {}
+            for order in orders:
+                angular = q.T @ np.stack(_moment_coefficients(order, cosine), axis=1)
+                values = np.stack(
+                    [radial[j].ravel() for j in range(order % 2, order + 1, 2)]
+                )
+                blocks[order] = csr_array((angular @ values).reshape(-1, count))
+            self._angular = q
+            return blocks, grid
         return {
             order: _polar_moment_csr(order, radial, cosine) for order in orders
         }, grid
@@ -980,6 +1006,7 @@ class PBasexBasis:
         *,
         n_jobs: int | None = None,
         acceleration: bool = True,
+        compressed: bool = False,
         progress: ProgressSetting = "auto",
     ) -> PBasexBasis:
         """Compute the projected basis and return this instance in the ready state.
@@ -989,6 +1016,11 @@ class PBasexBasis:
         n_jobs : int or None, optional
             None and 1 run serially. Other nonzero built-in integers use
             Joblib worker semantics, including negative values.
+        compressed : bool, optional
+            Store projected moments in an orthonormal angular basis. Requires
+            accelerated polar preparation with at least 16 angles and orders
+            through four. Choose on first preparation. Saving expands to the
+            existing artifact format. Angle-dependent weights use dense SVD.
         acceleration : bool, optional
             By default, optimize float64 polar preparation for at least 16 angles
             and orders 0 through 4. Multiple orders share shifted radial
@@ -1009,6 +1041,17 @@ class PBasexBasis:
         without recomputing. Concurrent calls share one preparation with the
         leader's execution settings. A failed preparation can be retried.
         """
+        if type(compressed) is not bool:
+            raise TypeError("compressed must be a bool")
+        if compressed and (
+            not acceleration
+            or self.sampling != "polar"
+            or self.n_theta < 16
+            or max(self.legendre_orders) > 4
+        ):
+            raise ValueError(
+                "compressed preparation requires accelerated polar sampling, n_theta >= 16 and orders <= 4"
+            )
         if type(acceleration) is not bool:
             raise TypeError("acceleration must be a bool")
         resolved_progress = _validate_progress(progress)
@@ -1055,7 +1098,11 @@ class PBasexBasis:
                     and self.n_theta >= 16
                     and np.max(self.legendre_orders) <= 4
                 )
-                if accelerated and self.legendre_orders.size > 1:
+                if compressed:
+                    projected, grid = self._prepare_polar_moments(
+                        resolved_n_jobs, reporter.advance, True
+                    )
+                elif accelerated and self.legendre_orders.size > 1:
                     projected, grid = self._prepare_polar_moments(
                         resolved_n_jobs, reporter.advance
                     )
@@ -1071,6 +1118,7 @@ class PBasexBasis:
                     )
         except BaseException as exc:
             with self._prepare_lock:
+                self._angular = None
                 self._state = _BasisState.CONFIGURED
                 self._projected = None
                 self._grid = None
@@ -1283,6 +1331,15 @@ class PBasexBasis:
             total=None,
         )
         with reporter:
+            q = self._angular
+            fit_weights = solver_weights
+            if q is not None:
+                native = solver_weights.reshape(self.n_theta, -1)
+                if np.all(native == native[:1]):
+                    fit_weights = np.tile(native[0], q.shape[1])
+                    row_selector = np.tile(row_mask_2d[0], q.shape[1])
+                else:
+                    q = None
             design_blocks = []
             model_projected: dict[int, csr_array] = {}
             for order in selected_orders:
@@ -1294,6 +1351,8 @@ class PBasexBasis:
                     source_csr = projected_source[order]
                 # Independent full-native CSR copy for the model
                 selected_csr = source_csr[:, center_mask].copy()
+                if self._angular is not None and q is None:
+                    selected_csr = expand_block(selected_csr, self._angular)
                 selected_csr.eliminate_zeros()
                 selected_csr.sort_indices()
                 selected_csr.data.setflags(write=False)
@@ -1312,7 +1371,11 @@ class PBasexBasis:
                     "selection must retain at least one solver row and one basis column"
                 )
 
-            factors = factorize_weighted(design, solver_weights, dtype=resolved_dtype)
+            factors = factorize_weighted(design, fit_weights, dtype=resolved_dtype)
+            if q is not None:
+                factors = SVDFactors(
+                    factors.u, factors.s, factors.vh, solver_weights, q
+                )
 
             selected_order_array = np.array(selected_orders, dtype=np.int64)
             selected_order_array.setflags(write=False)
@@ -1575,6 +1638,7 @@ class PBasexBasis:
                 dtype=resolved_dtype,
             )
 
+        object.__setattr__(instance, "_angular", None)
         object.__setattr__(instance, "_projected", None)
         object.__setattr__(instance, "_projected_loaded", {})
         object.__setattr__(instance, "_grid", grid)

@@ -152,7 +152,7 @@ class _Adjoint:
         """Map coefficient weights (batch, basis) to (samples, batch)."""
         f = self.factors
         modes = (coefficients @ f.vh.T) * self.inverse
-        samples = f.u @ modes.T
+        samples = f.expand(f.u @ modes.T)
         samples *= f.weights[:, None]
         return samples
 
@@ -305,12 +305,52 @@ def _covariance_domain(
     return replace(op, scatter=scatter, shape=root.shape), root
 
 
+class _OperatorCache:
+    """One immutable geometry per model. Publish only complete kernels."""
+
+    def __init__(self):
+        from threading import Lock
+
+        self.lock = Lock()
+        self.scatter = None
+        self.kernel = None
+
+    def stencil(self, grid, mask, shape):
+        with self.lock:
+            if self.scatter is None:
+                self.scatter = _scatter(grid, mask, shape)
+            return self.scatter
+
+    def covariance(self, domain, root, n, block, advance, rcond, budget):
+        nr = domain.radial.shape[1]
+        count = n * (n + 1) // 2
+        needed = 8 * nr * count * root.size
+        if needed > budget:
+            return _point_covariance(domain, root, n, block, advance)
+        with self.lock:
+            if self.kernel is None or self.kernel[0] != rcond:
+                self.kernel = None
+                packed = np.empty((nr, count, root.size))
+                cov = _point_covariance(domain, root, n, block, advance, packed)
+                packed.setflags(write=False)
+                self.kernel = (rcond, packed)
+                return cov
+            packed = self.kernel[1]
+        i, j = np.triu_indices(n)
+        cov = np.empty((n, n, nr))
+        values = (packed @ np.square(root.ravel())).T
+        cov[i, j] = cov[j, i] = values
+        advance(nr)
+        return cov
+
+
 def _point_covariance(
     op: _Adjoint,
     root: Array,
     n: int,
     block: int,
     advance: Callable[[int], None],
+    packed: Array | None = None,
 ) -> Array:
     """Use wide SVD products and independently bounded detector batches."""
     nr = op.radial.shape[1]
@@ -318,7 +358,7 @@ def _point_covariance(
     root = root.ravel()
     # U can exceed a gigabyte. Amortize each traversal over multiple
     # detector batches, targeting 64 MiB of sample-space sensitivities.
-    columns = (64 << 20) // (8 * max(op.factors.u.shape[0], op.factors.vh.shape[1]))
+    columns = (64 << 20) // (8 * max(op.factors.weights.size, op.factors.vh.shape[1]))
     width = block * max(1, columns // (block * n))
     workers = min(6, cpu_count() or 1) if root.size >= 65536 else 1
     with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
@@ -330,6 +370,15 @@ def _point_covariance(
             for offset in range(0, len(basis), block):
                 part = samples[:, offset * n : (offset + block) * n]
                 pixels = op.to_pixels(part, pool)
+                if packed is not None:
+                    raw = pixels.reshape(len(root), -1, n)
+                    first = start + offset
+                    for k, (i, j) in enumerate(zip(*np.triu_indices(n), strict=True)):
+                        np.multiply(
+                            raw[:, :, i].T,
+                            raw[:, :, j].T,
+                            out=packed[first : first + raw.shape[1], k],
+                        )
                 pixels *= root[:, None]
                 rows = pixels.reshape(len(root), -1, n).transpose(1, 2, 0)
                 index = start + offset
@@ -353,8 +402,12 @@ def propagate(
     block: int,
     *,
     advance: Callable[[int], None],
+    cache: _OperatorCache | None = None,
+    cache_bytes: int = 0,
 ) -> Uncertainty:
     """Accumulate Gram matrices in float64 and report completed output radii."""
+    if cache is None:
+        cache = _OperatorCache()
     h = result.harmonics
     radial = gaussian_radial_basis(
         result.radii, result.radial_centers, fwhm=fwhm, dtype=h.dtype
@@ -363,11 +416,11 @@ def propagate(
         factors,
         _inverse_singular_values(factors, rcond),
         radial,
-        _scatter(grid, mask, variance.shape),
+        cache.stencil(grid, mask, variance.shape),
         variance.shape,
     )
     domain, root = _covariance_domain(op, variance, result.origin[1])
-    cov = _point_covariance(domain, root, h.shape[0], block, advance)
+    cov = cache.covariance(domain, root, h.shape[0], block, advance, rcond, cache_bytes)
     std = _sd(cov)
     valid = snr = bc = bs = intensity = None
     if result.beta is not None:

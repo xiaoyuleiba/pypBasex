@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from dataclasses import replace
 from numbers import Real
 from pathlib import Path
 
@@ -35,14 +34,15 @@ from pypbasex._validation import validate_n_jobs
 from pypbasex.errors import PBasexArtifactFormatError
 from pypbasex.forward import build_calc_projection, build_fitted_input
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-from pypbasex.result import PBasexResult, build_result
+from pypbasex.result import PBasexResult, _DeferredImage, build_result
 from pypbasex.sampling import (
     CartesianSamplingGrid,
+    _sample_cached,
     sample_cartesian_image,
     sample_polar_image,
 )
 from pypbasex.solver import SVDFactors, solve_weighted, validate_rcond
-from pypbasex.uncertainty import pixel_variance, propagate
+from pypbasex.uncertainty import _OperatorCache, pixel_variance, propagate
 
 
 def _validate_projected_csr_block(
@@ -132,6 +132,7 @@ class PBasex:
     __slots__ = (
         "_arrays_meta_at_load",
         "_digests_at_load",
+        "_cache",
         "_grid",
         "_initialized",
         "_loaded_from",
@@ -190,6 +191,7 @@ class PBasex:
         self.dtype = dtype
         self.projection_step = projection_step
         self.projection_cutoff = projection_cutoff
+        self._cache = _OperatorCache()
         self._grid = grid
         self.factors = factors
         self.weights = weights
@@ -236,6 +238,8 @@ class PBasex:
         uncertainty_block_size: int | np.integer = 1,
         rcond: Real = 0.0,
         reconstruct: bool = True,
+        output: str = "full",
+        variance_cache_bytes: int = 0,
         progress: ProgressSetting = "auto",
     ) -> PBasexResult:
         """Invert a detector image using this model's fixed sampling and weighting.
@@ -245,6 +249,12 @@ class PBasex:
         image : array-like
             Finite two-dimensional detector image matching the configured shape
             (rows, columns). No centering or rotation is estimated here.
+        output : {"full", "spectra"}, optional
+            Spectra defers fitted_input and the requested slice until access.
+            Explicit reconstruct=False still omits the slice.
+        variance_cache_bytes : int, optional
+            Opt-in byte cap for one packed covariance kernel. If it does not
+            fit, stream the calculation. The interpolation stencil is separate.
         variance : array-like, "poisson" or None, optional
             Independent detector variances in squared image units or observed
             nonnegative counts via "poisson". None skips propagation.
@@ -291,6 +301,11 @@ class PBasex:
         >>> model.project(result, progress=False).shape
         (21, 21)
         """
+        if output not in ("full", "spectra"):
+            raise ValueError("output must be full or spectra")
+        if type(variance_cache_bytes) is not int or variance_cache_bytes < 0:
+            raise ValueError("variance_cache_bytes must be a nonnegative integer")
+        lazy = output == "spectra"
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
         resolved_progress = _validate_progress(progress)
@@ -311,12 +326,14 @@ class PBasex:
         noise = pixel_variance(source, variance)
 
         # --- Compute determinate progress total ---
-        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
-        radius = np.hypot(
-            columns - self.geometry.origin[1],
-            self.geometry.origin[0] - rows,
-        )
-        inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
+        inside_count = 0
+        if reconstruct and not lazy:
+            rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+            radius = np.hypot(
+                columns - self.geometry.origin[1],
+                self.geometry.origin[0] - rows,
+            )
+            inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
         native_rows = (
             self._grid.theta.size * self._grid.radii.size
             if isinstance(self._grid, PolarSamplingGrid)
@@ -326,6 +343,8 @@ class PBasex:
             inside_count if reconstruct else 0
         )
 
+        if lazy:
+            total = 1
         reporter = _make_progress_reporter(
             "transform",
             resolved_progress,
@@ -334,7 +353,11 @@ class PBasex:
 
         with reporter:
             # --- Sample and solve ---
-            if self.sampling == "polar":
+            cached = lazy or self.factors.angular is not None
+            if cached:
+                scatter = self._cache.stencil(self._grid, self._row_mask, source.shape)
+                sampled = _sample_cached(source, scatter)
+            elif self.sampling == "polar":
                 if not isinstance(self._grid, PolarSamplingGrid):
                     raise RuntimeError("polar transform has an inconsistent grid")
                 sampled = sample_polar_image(
@@ -352,7 +375,7 @@ class PBasex:
                 )
                 sampled = sampled_rectangle[self._grid.valid]
 
-            if self._row_mask is not None:
+            if not cached and self._row_mask is not None:
                 sampled = sampled[self._row_mask]
 
             coefficient_vector = solve_weighted(
@@ -365,20 +388,34 @@ class PBasex:
                 self.radial_centers.size,
             )
 
-            # --- Evaluate fitted input using model-owned CSR operators ---
-            projected = {
-                int(order): self._get_projected_order(int(order))
-                for order in self.legendre_orders
-            }
-            fitted_input = build_fitted_input(
-                grid=self._grid,
-                projected=projected,
-                legendre_orders=self.legendre_orders,
-                coefficients=coefficients,
-                dtype=self.dtype,
-                advance=reporter.advance,
-            )
+            def fit():
+                projected = {
+                    int(order): self._get_projected_order(int(order))
+                    for order in self.legendre_orders
+                }
+                q = self.factors.angular
+                if q is not None:
+                    flat = sum(
+                        projected[int(l_)] @ c
+                        for l_, c in zip(
+                            self.legendre_orders, coefficients, strict=True
+                        )
+                    )
+                    if not lazy:
+                        reporter.advance(native_rows * self.legendre_orders.size)
+                    return q @ flat.reshape(q.shape[1], -1)
+                return build_fitted_input(
+                    grid=self._grid,
+                    projected=projected,
+                    legendre_orders=self.legendre_orders,
+                    coefficients=coefficients,
+                    dtype=self.dtype,
+                    advance=None if lazy else reporter.advance,
+                )
 
+            fitted_input = _DeferredImage(fit) if lazy else fit()
+            if lazy:
+                reporter.advance(1)
             result = build_result(
                 geometry=self.geometry,
                 radial_centers=self.radial_centers,
@@ -389,7 +426,7 @@ class PBasex:
                 sampling=self.sampling,
                 reconstruct=reconstruct,
                 dtype=self.dtype,
-                advance=reporter.advance,
+                advance=None if lazy else reporter.advance,
             )
 
         if noise is None:
@@ -407,9 +444,18 @@ class PBasex:
                 resolved_rcond,
                 noise,
                 uncertainty_block_size,
+                cache=self._cache,
+                cache_bytes=variance_cache_bytes,
                 advance=reporter.advance,
             )
-            return replace(result, uncertainty=uncertainty)
+            # A dataclass replace would read and materialize both lazy fields.
+            object.__setattr__(result, "uncertainty", uncertainty)
+            return result
+
+    def clear_variance_cache(self) -> None:
+        """Release the packed covariance kernel, retaining the sampling stencil."""
+        with self._cache.lock:
+            self._cache.kernel = None
 
     def _get_projected_order(self, order: int) -> object:
         """Return the read-only CSR projection block for one Legendre order.
@@ -997,6 +1043,15 @@ class PBasex:
 
         # Factor shape consistency
         m_u, k_u = factors.u.shape
+        q = factors.angular
+        if q is not None:
+            if (
+                not isinstance(grid, PolarSamplingGrid)
+                or q.shape[0] != grid.theta.size
+                or m_u % q.shape[1]
+            ):
+                raise PBasexArtifactFormatError("invalid angular compression")
+            m_u = m_u // q.shape[1] * q.shape[0]
         k_s = factors.s.shape[0]
         k_vh, n_vh = factors.vh.shape
         m_w = weights.shape[0]
@@ -1120,7 +1175,7 @@ class PBasex:
                 _validate_projected_csr_block(
                     order=order,
                     block=block,
-                    full_rows=full_rows,
+                    full_rows=full_rows if q is None else q.shape[1] * grid.radii.size,
                     n_centers=n_centers,
                     dtype=resolved_dtype,
                 )
@@ -1153,6 +1208,7 @@ class PBasex:
         object.__setattr__(instance, "dtype", resolved_dtype)
         object.__setattr__(instance, "projection_step", projection_step)
         object.__setattr__(instance, "projection_cutoff", projection_cutoff)
+        object.__setattr__(instance, "_cache", _OperatorCache())
         object.__setattr__(instance, "_grid", grid)
         object.__setattr__(instance, "factors", factors)
         object.__setattr__(instance, "weights", weights)
@@ -1206,12 +1262,22 @@ def _write_model_artifact(
         np.save(str(fpath), arr, allow_pickle=False)
         digests[fname] = sha256_hex(fpath)
 
+    # Preserve the legacy on-disk schema for older readers.
+    native_u = model.factors.expand(model.factors.u)
+
+    def native_block(order):
+        from pypbasex.basis_model import expand_block
+
+        block = model._get_projected_order(order)
+        q = model.factors.angular
+        return block if q is None else expand_block(block, q)
+
     _write_and_digest("radial_centers.npy", model.radial_centers)
     _write_and_digest("weights.npy", model.weights)
 
     if compression == "compressed":
         for name, arr in [
-            ("svd_u", model.factors.u),
+            ("svd_u", native_u),
             ("svd_s", model.factors.s),
             ("svd_vh", model.factors.vh),
         ]:
@@ -1219,7 +1285,7 @@ def _write_model_artifact(
             np.savez_compressed(str(fpath), data=arr)
             digests[f"{name}.npz"] = sha256_hex(fpath)
     else:
-        _write_and_digest("svd_u.npy", model.factors.u)
+        _write_and_digest("svd_u.npy", native_u)
         _write_and_digest("svd_s.npy", model.factors.s)
         _write_and_digest("svd_vh.npy", model.factors.vh)
 
@@ -1241,7 +1307,7 @@ def _write_model_artifact(
     projected_dir.mkdir()
     for order in model.legendre_orders:
         order_int = int(order)
-        block = model._get_projected_order(order_int)
+        block = native_block(order_int)
         rel = f"projected/order_{order_int}.npz"
         from scipy.sparse import save_npz
 
@@ -1279,11 +1345,11 @@ def _write_model_artifact(
             )
 
     if compression == "compressed":
-        arrays["svd_u.npz"] = _build_arrays_entry("matrix", model.factors.u)
+        arrays["svd_u.npz"] = _build_arrays_entry("matrix", native_u)
         arrays["svd_s.npz"] = _build_arrays_entry("vector", model.factors.s)
         arrays["svd_vh.npz"] = _build_arrays_entry("matrix", model.factors.vh)
     else:
-        arrays["svd_u.npy"] = _build_arrays_entry("matrix", model.factors.u)
+        arrays["svd_u.npy"] = _build_arrays_entry("matrix", native_u)
         arrays["svd_s.npy"] = _build_arrays_entry("vector", model.factors.s)
         arrays["svd_vh.npy"] = _build_arrays_entry("matrix", model.factors.vh)
     if model._row_mask is not None:
@@ -1294,7 +1360,7 @@ def _write_model_artifact(
         )
     for order in model.legendre_orders:
         order_int = int(order)
-        block = model._get_projected_order(order_int)
+        block = native_block(order_int)
         rel = f"projected/order_{order_int}.npz"
         arrays[rel] = {
             "layout": "csr",
