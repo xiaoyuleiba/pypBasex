@@ -14,6 +14,7 @@ References
   *J. Chem. Phys.* **125**, 114309 (2006), photoelectron circular dichroism (PECD),
   `doi:10.1063/1.2336432 <https://doi.org/10.1063/1.2336432>`_.
 - `pypBasex software archive (all versions) <https://doi.org/10.5281/zenodo.25195082>`_.
+- `pypBasex v3.0.0 software archive <https://doi.org/10.5281/zenodo.25581821>`_.
 - `pypBasex v2.0.1 software archive <https://doi.org/10.5281/zenodo.25533498>`_.
 - `pypBasex v2.0.0 software archive <https://doi.org/10.5281/zenodo.25527673>`_.
 - `pypBasex v1.0.2 software archive <https://doi.org/10.5281/zenodo.25324660>`_.

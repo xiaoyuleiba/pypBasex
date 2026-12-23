@@ -312,6 +312,7 @@ to each version and a concept DOI that always resolves to the latest version:
 
 * All versions (concept DOI):
   [10.5281/zenodo.25195082](https://doi.org/10.5281/zenodo.25195082)
+* v3.0.0: [10.5281/zenodo.25581821](https://doi.org/10.5281/zenodo.25581821)
 * v2.0.1: [10.5281/zenodo.25533498](https://doi.org/10.5281/zenodo.25533498)
 * v2.0.0: [10.5281/zenodo.25527673](https://doi.org/10.5281/zenodo.25527673)
 * v1.0.2: [10.5281/zenodo.25324660](https://doi.org/10.5281/zenodo.25324660)
@@ -324,8 +325,7 @@ Citation metadata is provided in
 GitHub's "Cite this repository" button renders it in APA and BibTeX formats.
 
 If you use `pypBasex` in published work, please cite both the archived software
-version you used and the original pBasex method paper. The 3.0.0 example
-uses the concept DOI pending its version-specific archive.
+version you used and the original pBasex method paper:
 
 ```bibtex
 @software{pypbasex,
@@ -334,8 +334,8 @@ uses the concept DOI pending its version-specific archive.
   year      = {2026},
   publisher = {Zenodo},
   version   = {v3.0.0},
-  doi       = {10.5281/zenodo.25195082},
-  url       = {https://doi.org/10.5281/zenodo.25195082}
+  doi       = {10.5281/zenodo.25581821},
+  url       = {https://doi.org/10.5281/zenodo.25581821}
 }
 ```
 
