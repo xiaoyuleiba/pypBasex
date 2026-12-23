@@ -43,3 +43,75 @@ jobs:
           uv venv --python 3.10
           uv pip install . numpy==2.0.0 scipy==1.13.0 joblib==1.4.0 pytest
           uv run --no-sync pytest
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Build all HTML editions with warnings as errors
+        run: uv run --locked --with-requirements docs/manual/requirements.txt python docs/manual/build.py --html-only --output build/manual
+      - name: Run the figure workflows
+        env:
+          MPLBACKEND: Agg
+        run: uv run --locked --with matplotlib python docs/manual/examples/workflows.py --output build/example-figures
+
+  distribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Test sdist and wheel in separate runtime environments
+        run: |
+          uv build --out-dir build/dist
+          uv venv build/wheel-env
+          uv pip install --python build/wheel-env/bin/python build/dist/*.whl
+          uv pip check --python build/wheel-env/bin/python
+          build/wheel-env/bin/python -I tests/check_distribution.py
+          uv venv build/sdist-env
+          uv pip install --python build/sdist-env/bin/python build/dist/*.tar.gz
+          uv pip check --python build/sdist-env/bin/python
+          build/sdist-env/bin/python -I tests/check_distribution.py
+
+  compatibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: bf6dacc88462bbb8f0335dd6d215e34f6b38670f
+          path: build/baseline
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Verify both artifact directions and benchmark modes
+        env:
+          PYPBASEX_BASELINE_SRC: build/baseline/src
+        run: uv run --locked pytest tests/test_polar_workflows.py
+      - name: Check propagation against Poisson trials and run small benchmarks
+        run: |
+          uv run --locked python benchmarks/validate_pecd.py --trials 2000
+          uv run --locked python benchmarks/benchmark_model_lifecycle.py --smoke --sampling both --repeats 1
+          uv run --locked python benchmarks/benchmark_result_memory.py --size 25 --native
+          uv run --locked python benchmarks/benchmark_result_memory.py --size 25
+          uv run --locked python benchmarks/benchmark_tools.py
+
+  platform:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Exercise persistence, parallel projection and spectral workflows
+        run: uv run --locked pytest tests/test_polar_qr.py tests/test_polar_workflows.py tests/test_examples.py tests/test_forward.py tests/test_artifact_io.py tests/test_result.py
+      - name: Check model and basis persistence and cleanup
+        run: uv run --locked pytest tests/test_model.py tests/test_basis_model.py -k "save or cleanup or cleans_temp or temporary"
