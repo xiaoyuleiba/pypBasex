@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-from dataclasses import replace
 from numbers import Real
 from pathlib import Path
+from weakref import ref
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -33,16 +33,21 @@ from pypbasex._progress import (
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex._validation import validate_n_jobs
 from pypbasex.errors import PBasexArtifactFormatError
-from pypbasex.forward import build_calc_projection, build_fitted_input
+from pypbasex.forward import (
+    _project_fitted_input,
+    build_calc_projection,
+    build_fitted_input,
+)
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-from pypbasex.result import PBasexResult, build_result
+from pypbasex.result import PBasexResult, _DeferredImage, _readonly, build_result
 from pypbasex.sampling import (
     CartesianSamplingGrid,
+    _sample_cached,
     sample_cartesian_image,
     sample_polar_image,
 )
 from pypbasex.solver import SVDFactors, solve_weighted, validate_rcond
-from pypbasex.uncertainty import pixel_variance, propagate
+from pypbasex.uncertainty import _OperatorCache, pixel_variance, propagate
 
 
 def _validate_projected_csr_block(
@@ -130,8 +135,10 @@ class PBasex:
     """
 
     __slots__ = (
+        "__weakref__",
         "_arrays_meta_at_load",
         "_digests_at_load",
+        "_cache",
         "_grid",
         "_initialized",
         "_loaded_from",
@@ -190,6 +197,7 @@ class PBasex:
         self.dtype = dtype
         self.projection_step = projection_step
         self.projection_cutoff = projection_cutoff
+        self._cache = _OperatorCache()
         self._grid = grid
         self.factors = factors
         self.weights = weights
@@ -232,10 +240,12 @@ class PBasex:
         self,
         image: ArrayLike,
         *,
-        variance: ArrayLike | str | None = None,
+        variance: bool = False,
         uncertainty_block_size: int | np.integer = 1,
         rcond: Real = 0.0,
         reconstruct: bool = True,
+        output: str = "full",
+        variance_cache_bytes: int = 0,
         progress: ProgressSetting = "auto",
     ) -> PBasexResult:
         """Invert a detector image using this model's fixed sampling and weighting.
@@ -245,12 +255,15 @@ class PBasex:
         image : array-like
             Finite two-dimensional detector image matching the configured shape
             (rows, columns). No centering or rotation is estimated here.
-        variance : array-like, "poisson" or None, optional
-            Independent detector variances in squared image units or observed
-            nonnegative counts via "poisson". None skips propagation.
-            "poisson" uses each pixel value as its variance without checking
-            integrality. For gain-scaled or background-subtracted data,
-            supply explicit variances in squared image units.
+        output : {"full", "spectra"}, optional
+            Spectra defers fitted_input and both requested slices until access.
+            Explicit reconstruct=False still omits both slices.
+        variance_cache_bytes : int, optional
+            Opt-in byte cap for one packed covariance kernel. If it does not
+            fit, stream the calculation. The interpolation stencil is separate.
+        variance : bool, optional
+            True propagates independent Poisson variances estimated from
+            nonnegative detector counts. False skips propagation.
         uncertainty_block_size : int or numpy.integer, optional
             Positive Python or NumPy integer giving the radii per batch.
         rcond : float, optional
@@ -258,18 +271,18 @@ class PBasex:
             The effective cutoff is at least machine epsilon for the model
             dtype times the larger dimension of the solver matrix.
         reconstruct : bool, optional
-            Also produce the Cartesian inverse central slice (default True).
+            Also produce Cartesian and polar inverse central slices (default True).
             False still computes radial outputs and the fitted native projection.
         progress : {"auto", True, False}, optional
             Show interactive progress automatically, force it or suppress it.
-            When variance is supplied, show a separate propagation status
+            When variance is True, show a separate propagation status
             based on the number of completed output radii.
 
         Returns
         -------
         PBasexResult
-            Fitted coefficients, native forward projection, radial quantities
-            and optional inverse slice. Coefficients and harmonics are
+            Fitted coefficients, sampled and fitted inputs, radial quantities
+            and optional inverse slices. Coefficients and harmonics are
             Legendre-order-first.
 
         Raises
@@ -288,9 +301,40 @@ class PBasex:
         >>> result = model.transform(np.ones((21, 21)), progress=False)
         >>> result.fitted_input.shape
         (12, 11)
-        >>> model.project(result, progress=False).shape
+        >>> model.project_cartesian(result, progress=False).shape
         (21, 21)
         """
+        if type(variance) is not bool:
+            raise TypeError("variance must be a Boolean")
+        return self._transform(
+            image,
+            variance=image if variance else None,
+            uncertainty_block_size=uncertainty_block_size,
+            rcond=rcond,
+            reconstruct=reconstruct,
+            output=output,
+            variance_cache_bytes=variance_cache_bytes,
+            progress=progress,
+        )
+
+    def _transform(
+        self,
+        image: ArrayLike,
+        *,
+        variance: ArrayLike | None = None,
+        uncertainty_block_size: int | np.integer = 1,
+        rcond: Real = 0.0,
+        reconstruct: bool = True,
+        output: str = "full",
+        variance_cache_bytes: int = 0,
+        progress: ProgressSetting = "auto",
+    ) -> PBasexResult:
+        """Invert with explicit independent pixel variances for numerical validation."""
+        if output not in ("full", "spectra"):
+            raise ValueError("output must be full or spectra")
+        if type(variance_cache_bytes) is not int or variance_cache_bytes < 0:
+            raise ValueError("variance_cache_bytes must be a nonnegative integer")
+        lazy = output == "spectra"
         if type(reconstruct) is not bool:
             raise TypeError("reconstruct must be a Boolean")
         resolved_progress = _validate_progress(progress)
@@ -311,12 +355,14 @@ class PBasex:
         noise = pixel_variance(source, variance)
 
         # --- Compute determinate progress total ---
-        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
-        radius = np.hypot(
-            columns - self.geometry.origin[1],
-            self.geometry.origin[0] - rows,
-        )
-        inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
+        inside_count = 0
+        if reconstruct and not lazy:
+            rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+            radius = np.hypot(
+                columns - self.geometry.origin[1],
+                self.geometry.origin[0] - rows,
+            )
+            inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
         native_rows = (
             self._grid.theta.size * self._grid.radii.size
             if isinstance(self._grid, PolarSamplingGrid)
@@ -326,6 +372,8 @@ class PBasex:
             inside_count if reconstruct else 0
         )
 
+        if lazy:
+            total = 1
         reporter = _make_progress_reporter(
             "transform",
             resolved_progress,
@@ -334,23 +382,28 @@ class PBasex:
 
         with reporter:
             # --- Sample and solve ---
-            if self.sampling == "polar":
-                if not isinstance(self._grid, PolarSamplingGrid):
-                    raise RuntimeError("polar transform has an inconsistent grid")
-                sampled = sample_polar_image(
-                    source,
-                    self._grid,
-                    dtype=self.dtype,
-                ).ravel()
+            # A masked stencil only covers the fit interval. Sample the whole
+            # native grid before selecting rows for the weighted solve.
+            cached = self._row_mask is None and (
+                lazy or self.factors.angular is not None
+            )
+            if cached:
+                scatter = self._cache.stencil(self._grid, None, source.shape)
+                sampled = _sample_cached(source, scatter)
+                if isinstance(self._grid, PolarSamplingGrid):
+                    sampled_input = sampled.reshape(self._grid.rows.shape)
+                else:
+                    sampled_input = np.zeros(self._grid.valid.shape, dtype=self.dtype)
+                    sampled_input[self._grid.valid] = sampled
+            elif isinstance(self._grid, PolarSamplingGrid):
+                sampled_input = sample_polar_image(source, self._grid, dtype=self.dtype)
+                sampled = sampled_input.ravel()
             else:
-                if not isinstance(self._grid, CartesianSamplingGrid):
-                    raise RuntimeError("Cartesian transform has an inconsistent grid")
-                sampled_rectangle = sample_cartesian_image(
-                    source,
-                    self._grid,
-                    dtype=self.dtype,
+                sampled_input = sample_cartesian_image(
+                    source, self._grid, dtype=self.dtype
                 )
-                sampled = sampled_rectangle[self._grid.valid]
+                sampled_input[~self._grid.valid] = 0.0
+                sampled = sampled_input[self._grid.valid]
 
             if self._row_mask is not None:
                 sampled = sampled[self._row_mask]
@@ -365,33 +418,52 @@ class PBasex:
                 self.radial_centers.size,
             )
 
-            # --- Evaluate fitted input using model-owned CSR operators ---
-            projected = {
-                int(order): self._get_projected_order(int(order))
-                for order in self.legendre_orders
-            }
-            fitted_input = build_fitted_input(
-                grid=self._grid,
-                projected=projected,
-                legendre_orders=self.legendre_orders,
-                coefficients=coefficients,
-                dtype=self.dtype,
-                advance=reporter.advance,
-            )
+            def fit():
+                projected = {
+                    int(order): self._get_projected_order(int(order))
+                    for order in self.legendre_orders
+                }
+                q = self.factors.angular
+                if q is not None:
+                    flat = sum(
+                        projected[int(l_)] @ c
+                        for l_, c in zip(
+                            self.legendre_orders, coefficients, strict=True
+                        )
+                    )
+                    if not lazy:
+                        reporter.advance(native_rows * self.legendre_orders.size)
+                    return q @ flat.reshape(q.shape[1], -1)
+                return build_fitted_input(
+                    grid=self._grid,
+                    projected=projected,
+                    legendre_orders=self.legendre_orders,
+                    coefficients=coefficients,
+                    dtype=self.dtype,
+                    advance=None if lazy else reporter.advance,
+                )
 
+            fitted_input = _DeferredImage(fit) if lazy else fit()
+            if lazy:
+                reporter.advance(1)
             result = build_result(
                 geometry=self.geometry,
                 radial_centers=self.radial_centers,
                 legendre_orders=self.legendre_orders,
                 coefficients=coefficients,
                 fwhm=self.fwhm,
+                sampled_input=sampled_input,
                 fitted_input=fitted_input,
                 sampling=self.sampling,
                 reconstruct=reconstruct,
                 dtype=self.dtype,
-                advance=reporter.advance,
+                advance=None if lazy else reporter.advance,
             )
 
+        # Preserve the inversion context without materializing deferred images.
+        object.__setattr__(result, "original", _readonly(source))
+        object.__setattr__(result, "_model_ref", ref(self))
+        object.__setattr__(result, "_rcond", resolved_rcond)
         if noise is None:
             return result
         reporter = _make_progress_reporter(
@@ -407,9 +479,18 @@ class PBasex:
                 resolved_rcond,
                 noise,
                 uncertainty_block_size,
+                cache=self._cache,
+                cache_bytes=variance_cache_bytes,
                 advance=reporter.advance,
             )
-            return replace(result, uncertainty=uncertainty)
+            # A dataclass replace would read and materialize both lazy fields.
+            object.__setattr__(result, "uncertainty", uncertainty)
+            return result
+
+    def clear_variance_cache(self) -> None:
+        """Release the packed covariance kernel, retaining the sampling stencil."""
+        with self._cache.lock:
+            self._cache.kernel = None
 
     def _get_projected_order(self, order: int) -> object:
         """Return the read-only CSR projection block for one Legendre order.
@@ -482,6 +563,11 @@ class PBasex:
             if isinstance(self._grid, CartesianSamplingGrid)
             else (self._grid.theta.size, self._grid.radii.size)
         )
+        # Deferred fits share the sampled grid. Validate its layout without
+        # constructing an unused native projection for coefficient evaluation.
+        fitted = object.__getattribute__(result, "fitted_input")
+        if isinstance(fitted, _DeferredImage):
+            fitted = result.sampled_input
         compatible = (
             result.image_shape == self.geometry.image_shape
             and result.origin == self.geometry.origin
@@ -492,12 +578,45 @@ class PBasex:
             and result.coefficients.shape
             == (self.legendre_orders.size, self.radial_centers.size)
             and result.coefficients.dtype == self.dtype
-            and result.fitted_input.dtype == self.dtype
-            and result.fitted_input.shape == expected_fitted_shape
+            and fitted is not None
+            and fitted.dtype == self.dtype
+            and fitted.shape == expected_fitted_shape
         )
         if not compatible:
             raise ValueError("result is incompatible with this PBasex model")
         return result
+
+    def project_cartesian(
+        self,
+        result: PBasexResult,
+        *,
+        use_fitting: bool = False,
+        n_jobs: int | None = None,
+        progress: ProgressSetting = "auto",
+    ) -> NDArray[np.floating]:
+        """Return the reconstructed VMI forward projection on the full detector.
+
+        For polar models the default evaluates the fitted coefficients directly.
+        With use_fitting=True, recover the Legendre expansion of fitted_input
+        and interpolate its radial coefficients with cubic splines. This is
+        approximate between integer radii and requires adequate angular sampling.
+
+        Cartesian models always copy the native fit and mirror missing columns.
+        Fractional reflections use linear interpolation within each row.
+        Both interpolation paths use Joblib threads for parallel row blocks.
+        None and 1 run serially. Integer reflection is a direct copy.
+
+        The read-only image has shape geometry.image_shape and is zero outside
+        rmax. Set progress to True, False or "auto" for reporting.
+        """
+        if type(use_fitting) is not bool:
+            raise TypeError("use_fitting must be a bool")
+        return self._project_detector(
+            result,
+            use_fitting or isinstance(self._grid, CartesianSamplingGrid),
+            n_jobs,
+            progress,
+        )
 
     def project(
         self,
@@ -506,71 +625,48 @@ class PBasex:
         n_jobs: int | None = None,
         progress: ProgressSetting = "auto",
     ) -> NDArray[np.floating]:
-        """Evaluate a fitted forward projection on the full Cartesian detector grid.
+        """Legacy projection retaining direct evaluation for fractional mirrors."""
+        reuse = (
+            isinstance(self._grid, CartesianSamplingGrid)
+            and (2 * self.geometry.origin[1]).is_integer()
+        )
+        return self._project_detector(result, reuse, n_jobs, progress)
 
-        Parameters
-        ----------
-        result : PBasexResult
-            A result compatible with this model's geometry, backend, dtype,
-            Legendre orders and radial centers.
-        n_jobs : int or None, optional
-            None and 1 run serially. Other nonzero built-in integers use
-            Joblib semantics when the direct-projection path is needed. The
-            Cartesian integer-reflection fast path can remain serial.
-        progress : {"auto", True, False}, optional
-            Show interactive progress automatically, force it or suppress it.
-
-        Returns
-        -------
-        ndarray
-            Forward projection of shape ``geometry.image_shape``, zero outside
-            rmax. This is neither the inverse central slice nor the sampled
-            native-grid array from ``result.fitted_input``.
-
-        Raises
-        ------
-        TypeError
-            Result type or execution option type is invalid.
-        ValueError
-            Result is incompatible with this model or an option is invalid.
-        """
+    def _project_detector(
+        self,
+        result: PBasexResult,
+        reuse: bool,
+        n_jobs: int | None,
+        progress: ProgressSetting,
+    ) -> NDArray[np.floating]:
         resolved_progress = _validate_progress(progress)
         resolved_n_jobs = validate_n_jobs(n_jobs)
         resolved_result = self._validate_project_result(result)
-        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+        rows, columns = np.indices(
+            self.geometry.image_shape, dtype=self.dtype, sparse=True
+        )
         radius = np.hypot(
             columns - self.geometry.origin[1],
             self.geometry.origin[0] - rows,
         )
         inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
 
-        if isinstance(self._grid, CartesianSamplingGrid):
-            reflected = self._grid.reflected_columns[self._grid.valid]
-            rounded = np.rint(reflected)
-            in_bounds = (
-                np.all(reflected == rounded)
-                and np.all(rounded >= 0)
-                and np.all(rounded < self.geometry.image_shape[1])
+        if reuse:
+            reporter = _make_progress_reporter(
+                "project", resolved_progress, total=inside_count
             )
-            if in_bounds:
-                reporter = _make_progress_reporter(
-                    "project", resolved_progress, total=inside_count
+            with reporter:
+                projected = _project_fitted_input(
+                    self._grid,
+                    resolved_result.fitted_input,
+                    self.legendre_orders,
+                    self.geometry,
+                    radius,
+                    resolved_n_jobs,
+                    reporter.advance,
                 )
-                with reporter:
-                    projected = np.zeros(
-                        self.geometry.image_shape,
-                        dtype=self.dtype,
-                    )
-                    valid = self._grid.valid
-                    image_rows = self._grid.rows[valid].astype(np.intp)
-                    image_columns = self._grid.columns[valid].astype(np.intp)
-                    reflected_columns = rounded.astype(np.intp)
-                    values = resolved_result.fitted_input[valid]
-                    projected[image_rows, image_columns] = values
-                    projected[image_rows, reflected_columns] = values
-                    reporter.advance(inside_count)
-                projected.setflags(write=False)
-                return projected
+            projected.setflags(write=False)
+            return projected
 
         total = self.legendre_orders.size * inside_count
         reporter = _make_progress_reporter("project", resolved_progress, total=total)
@@ -997,6 +1093,15 @@ class PBasex:
 
         # Factor shape consistency
         m_u, k_u = factors.u.shape
+        q = factors.angular
+        if q is not None:
+            if (
+                not isinstance(grid, PolarSamplingGrid)
+                or q.shape[0] != grid.theta.size
+                or m_u % q.shape[1]
+            ):
+                raise PBasexArtifactFormatError("invalid angular compression")
+            m_u = m_u // q.shape[1] * q.shape[0]
         k_s = factors.s.shape[0]
         k_vh, n_vh = factors.vh.shape
         m_w = weights.shape[0]
@@ -1120,7 +1225,7 @@ class PBasex:
                 _validate_projected_csr_block(
                     order=order,
                     block=block,
-                    full_rows=full_rows,
+                    full_rows=full_rows if q is None else q.shape[1] * grid.radii.size,
                     n_centers=n_centers,
                     dtype=resolved_dtype,
                 )
@@ -1153,6 +1258,7 @@ class PBasex:
         object.__setattr__(instance, "dtype", resolved_dtype)
         object.__setattr__(instance, "projection_step", projection_step)
         object.__setattr__(instance, "projection_cutoff", projection_cutoff)
+        object.__setattr__(instance, "_cache", _OperatorCache())
         object.__setattr__(instance, "_grid", grid)
         object.__setattr__(instance, "factors", factors)
         object.__setattr__(instance, "weights", weights)
@@ -1206,12 +1312,22 @@ def _write_model_artifact(
         np.save(str(fpath), arr, allow_pickle=False)
         digests[fname] = sha256_hex(fpath)
 
+    # Preserve the legacy on-disk schema for older readers.
+    native_u = model.factors.expand(model.factors.u)
+
+    def native_block(order):
+        from pypbasex.basis_model import expand_block
+
+        block = model._get_projected_order(order)
+        q = model.factors.angular
+        return block if q is None else expand_block(block, q)
+
     _write_and_digest("radial_centers.npy", model.radial_centers)
     _write_and_digest("weights.npy", model.weights)
 
     if compression == "compressed":
         for name, arr in [
-            ("svd_u", model.factors.u),
+            ("svd_u", native_u),
             ("svd_s", model.factors.s),
             ("svd_vh", model.factors.vh),
         ]:
@@ -1219,7 +1335,7 @@ def _write_model_artifact(
             np.savez_compressed(str(fpath), data=arr)
             digests[f"{name}.npz"] = sha256_hex(fpath)
     else:
-        _write_and_digest("svd_u.npy", model.factors.u)
+        _write_and_digest("svd_u.npy", native_u)
         _write_and_digest("svd_s.npy", model.factors.s)
         _write_and_digest("svd_vh.npy", model.factors.vh)
 
@@ -1241,7 +1357,7 @@ def _write_model_artifact(
     projected_dir.mkdir()
     for order in model.legendre_orders:
         order_int = int(order)
-        block = model._get_projected_order(order_int)
+        block = native_block(order_int)
         rel = f"projected/order_{order_int}.npz"
         from scipy.sparse import save_npz
 
@@ -1279,11 +1395,11 @@ def _write_model_artifact(
             )
 
     if compression == "compressed":
-        arrays["svd_u.npz"] = _build_arrays_entry("matrix", model.factors.u)
+        arrays["svd_u.npz"] = _build_arrays_entry("matrix", native_u)
         arrays["svd_s.npz"] = _build_arrays_entry("vector", model.factors.s)
         arrays["svd_vh.npz"] = _build_arrays_entry("matrix", model.factors.vh)
     else:
-        arrays["svd_u.npy"] = _build_arrays_entry("matrix", model.factors.u)
+        arrays["svd_u.npy"] = _build_arrays_entry("matrix", native_u)
         arrays["svd_s.npy"] = _build_arrays_entry("vector", model.factors.s)
         arrays["svd_vh.npy"] = _build_arrays_entry("matrix", model.factors.vh)
     if model._row_mask is not None:
@@ -1294,7 +1410,7 @@ def _write_model_artifact(
         )
     for order in model.legendre_orders:
         order_int = int(order)
-        block = model._get_projected_order(order_int)
+        block = native_block(order_int)
         rel = f"projected/order_{order_int}.npz"
         arrays[rel] = {
             "layout": "csr",

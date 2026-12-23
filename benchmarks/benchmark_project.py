@@ -1,4 +1,4 @@
-"""Time the direct detector stage of model.project, excluding fitting and setup.
+"""Time the direct detector stage of model.project_cartesian, excluding fitting and setup.
 
 Run with uv run python benchmarks/benchmark_project.py
 Use --radius 599 --samples 256 to check a subset against direct quadrature.

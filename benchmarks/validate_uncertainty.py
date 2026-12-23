@@ -54,7 +54,7 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
     truth = c[:, None] * gaussian_radial_basis(r, [PEAK], fwhm=2)
 
     def solve(x, variance=None):
-        return model.transform(
+        return model._transform(
             x, variance=variance, reconstruct=False, progress=False, rcond=cut
         )
 
@@ -167,7 +167,13 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
             plugin = (
                 np.array(
                     [
-                        solve(draw(), "poisson").uncertainty.harmonics_std[0, PEAK]
+                        model.transform(
+                            draw(),
+                            variance=True,
+                            reconstruct=False,
+                            progress=False,
+                            rcond=cut,
+                        ).uncertainty.harmonics_std[0, PEAK]
                         for _ in range(100)
                     ]
                 )

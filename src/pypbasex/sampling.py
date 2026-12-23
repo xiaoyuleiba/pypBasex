@@ -221,3 +221,11 @@ def sample_cartesian_image(
     positive = _sample(values, grid.rows, grid.columns)
     negative = _sample(values, grid.rows, grid.reflected_columns)
     return (positive + negative) * resolved_dtype.type(0.5)
+
+
+def _sample_cached(image, scatter):
+    """Apply the transpose of the cached adjoint stencil to spline coefficients."""
+    from scipy.ndimage import spline_filter
+
+    values = _finite_image(image, dtype=np.dtype(np.float64))
+    return scatter.T @ spline_filter(values, order=3, mode="mirror").ravel()

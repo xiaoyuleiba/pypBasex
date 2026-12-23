@@ -9,7 +9,7 @@ import pypbasex
 
 def test_package_version() -> None:
     """Check that pypbasex publishes the expected release version."""
-    assert pypbasex.__version__ == "2.0.1"
+    assert pypbasex.__version__ == "3.0.0"
 
 
 def test_package_version_matches_pyproject() -> None:
@@ -49,6 +49,7 @@ def test_public_exports() -> None:
         "PBasexBasis",
         "PBasex",
         "PBasexResult",
+        "tools",
         "__version__",
     ]
     from pypbasex import PBasex, PBasexBasis, PBasexResult
@@ -56,6 +57,12 @@ def test_public_exports() -> None:
     assert PBasexBasis is not None
     assert PBasex is not None
     assert PBasexResult is not None
+
+
+def test_spectrum_exports_are_scoped_to_tools() -> None:
+    for name in ("energy_spectrum", "EnergySpectrum", "EnergySpectrumWithStd"):
+        assert name in pypbasex.tools.__all__
+        assert not hasattr(pypbasex, name)
 
 
 def test_no_pbasex_transform() -> None:
@@ -110,3 +117,24 @@ def test_runtime_dependency_floors():
     for requirement in ("numpy>=2.0", "scipy>=1.13", "joblib>=1.4"):
         assert f'"{requirement}"' in project
         assert requirement in manual
+
+
+def test_pecd_exports_are_scoped_to_tools() -> None:
+    tools = pypbasex.tools
+    assert {"pecd", "PECDResult"} <= set(tools.__all__)
+    assert tools.PECDResult is tools.pecd.PECDResult
+    assert tools.pecd.LPECDResult._fields == ("lpecd", "lpecd_std", "calc_order")
+    assert not hasattr(pypbasex, "PECDResult")
+
+
+def test_release_companions_match():
+    """Keep the lockfile, citation example and three manuals on the package version."""
+    version = pypbasex.__version__
+    lock = Path("uv.lock").read_text()
+    assert f'name = "pypbasex"\nversion = "{version}"' in lock
+    assert f"## {version} (" in Path("CHANGELOG.md").read_text()
+    assert f"version   = {{v{version}}}" in Path("README.md").read_text()
+    manual = Path("docs/manual")
+    assert f'release = "{version}"' in (manual / "conf.py").read_text()
+    for lang in ("en", "zh", "ja"):
+        assert f"pypBasex {version}" in (manual / lang / "index.rst").read_text()

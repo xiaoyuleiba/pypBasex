@@ -526,3 +526,42 @@ def test_grouped_projection_parallel_progress_and_reuse(monkeypatch) -> None:
     assert len(increments) > 1
     assert sum(increments) == 2 * inside.size
     np.testing.assert_array_equal(parallel, serial)
+
+
+def test_fitted_polar_zero_radius_and_progress() -> None:
+    geometry = DetectorGeometry.create((3, 3), rmax=0)
+    grid = polar_sampling_grid(geometry, n_theta=1)
+    progress = []
+    actual = forward_module._project_fitted_input(
+        grid,
+        np.array([[2.5]]),
+        np.array([0]),
+        geometry,
+        np.hypot(*np.indices((3, 3)) - 1),
+        1,
+        progress.append,
+    )
+    expected = np.zeros((3, 3))
+    expected[1, 1] = 2.5
+    np.testing.assert_array_equal(actual, expected)
+    assert progress == [1]
+
+
+def test_fractional_reflection_uses_nearest_sampled_row_and_reports_pixels() -> None:
+    geometry = DetectorGeometry.create((9, 9), origin=(4.01, 4.1), rmax=3)
+    grid = cartesian_sampling_grid(geometry)
+    rows, cols = np.indices(geometry.image_shape)
+    radius = np.hypot(rows - 4.01, cols - 4.1)
+    progress = []
+    actual = forward_module._project_fitted_input(
+        grid,
+        np.where(grid.valid, grid.rows + 1.0, 0.0),
+        np.array([0]),
+        geometry,
+        radius,
+        2,
+        progress.append,
+    )
+    assert not grid.valid[7].any()
+    assert actual[7, 4] == actual[6, 5] == 7.0
+    assert sum(progress) == np.count_nonzero(radius <= geometry.rmax)

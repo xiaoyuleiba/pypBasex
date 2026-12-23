@@ -36,7 +36,7 @@ def main() -> None:
             start = perf_counter()
             result = model.transform(
                 image,
-                variance="poisson",
+                variance=True,
                 reconstruct=False,
                 progress=False,
                 uncertainty_block_size=args.block,

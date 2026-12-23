@@ -7,8 +7,9 @@ from numbers import Real
 from typing import TypeAlias
 
 import numpy as np
-from joblib import Parallel, delayed, parallel_config
+from joblib import Parallel, delayed, effective_n_jobs, parallel_config
 from numpy.typing import ArrayLike, NDArray
+from scipy.interpolate import CubicSpline
 from scipy.sparse import csr_array
 
 from pypbasex._validation import floating_dtype as _floating_dtype
@@ -87,6 +88,102 @@ def build_fitted_input(
     fitted = np.zeros(grid.valid.shape, dtype=resolved_dtype)
     fitted[grid.valid] = flat
     return fitted
+
+
+def _polar_fit_spline(
+    grid: PolarSamplingGrid,
+    orders: NDArray[np.int64],
+    fitted: NDArray[np.float64],
+) -> CubicSpline:
+    """Recover projected angular coefficients at the integer detector radii."""
+    # A projected degree l includes every lower degree of the same parity.
+    degrees = sorted({n for order in orders for n in range(int(order), -1, -2)})
+    angular = np.polynomial.legendre.legvander(np.cos(grid.theta), degrees[-1])
+    coeff, _, rank, _ = np.linalg.lstsq(angular[:, degrees], fitted, rcond=None)
+    if rank < len(degrees):
+        raise ValueError(
+            "n_theta cannot resolve the projected angular terms. "
+            "Use use_fitting=False or increase n_theta."
+        )
+    radial = np.zeros((degrees[-1] + 1, grid.radii.size))
+    radial[degrees] = coeff
+    return CubicSpline(grid.radii, radial, axis=1, extrapolate=False)
+
+
+def _project_fitted_input(
+    grid: PolarSamplingGrid | CartesianSamplingGrid,
+    fitted: NDArray[np.float64],
+    orders: NDArray[np.int64],
+    geometry: DetectorGeometry,
+    radius: NDArray[np.float64],
+    jobs: int,
+    advance: ProgressAdvance,
+) -> NDArray[np.float64]:
+    """Expand a native fit onto detector pixels in independent row blocks."""
+    cy, cx = geometry.origin
+    image = np.zeros_like(radius)
+    inside = radius <= geometry.rmax
+    if isinstance(grid, PolarSamplingGrid):
+        if geometry.rmax == 0:
+            image[inside] = fitted[0, 0]
+            advance(int(inside.sum()))
+            return image
+        spline = _polar_fit_spline(grid, orders, fitted)
+
+        def evaluate(block: slice) -> int:
+            rows, cols = np.nonzero(inside[block])
+            rows += block.start
+            rho = radius[rows, cols]
+            mu = np.divide(cy - rows, rho, out=np.zeros_like(rho), where=rho > 0)
+            image[rows, cols] = np.polynomial.legendre.legval(
+                mu, spline(rho), tensor=False
+            )
+            return rows.size
+    else:
+        first = int(grid.columns[0, 0])
+        image[:, first:] = fitted
+        image[~inside] = 0
+        if (2 * cx).is_integer():
+            rows, cols = np.nonzero(grid.valid)
+            image[rows, int(2 * cx) - first - cols] = fitted[rows, cols]
+            advance(int(inside.sum()))
+            return image
+
+        # Mirror into the native half. Clamp to the nearest valid sample
+        # at the axis and rim instead of mixing in zero padding.
+        counts = grid.valid.sum(axis=1)
+        valid_rows = np.flatnonzero(counts)
+        if not valid_rows.size:
+            raise ValueError("no valid Cartesian fitted samples for reflection")
+        source = np.arange(image.shape[0])
+        for row in np.flatnonzero((counts == 0) & inside.any(axis=1)):
+            source[row] = valid_rows[np.argmin(abs(valid_rows - row))]
+
+        def evaluate(block: slice) -> int:
+            rows, cols = np.nonzero(inside[block, :first])
+            rows += block.start
+            src = source[rows]
+            end = counts[src] - 1
+            x = np.clip(2 * cx - cols - first, 0, end)
+            lo = x.astype(np.intp)
+            hi = np.minimum(lo + 1, end)
+            left = fitted[src, lo]
+            image[rows, cols] = left + (x - lo) * (fitted[src, hi] - left)
+            return int(inside[block].sum())
+
+    height, width = image.shape
+    size = min(max(1, 65536 // width), max(1, height // effective_n_jobs(jobs)))
+    blocks = (slice(i, min(i + size, height)) for i in range(0, height, size))
+    if jobs == 1:
+        for block in blocks:
+            advance(evaluate(block))
+    else:
+        completed = Parallel(
+            n_jobs=jobs, require="sharedmem", return_as="generator_unordered"
+        )(delayed(evaluate)(block) for block in blocks)
+        for count in completed:
+            advance(count)
+    return image
 
 
 def _project_coordinate_block(

@@ -9,6 +9,7 @@ import numpy as np
 from numpy.linalg import svd
 from numpy.typing import ArrayLike, NDArray
 
+from pypbasex._result_state import readonly_state
 from pypbasex._validation import floating_dtype as _floating_dtype
 
 
@@ -27,14 +28,16 @@ def _readonly_copy(
     return result
 
 
+@readonly_state
 @dataclass(frozen=True, slots=True)
 class SVDFactors:
     """Hold economy SVD factors of the residual-weighted design matrix.
 
     Attributes
     ----------
-    u : ndarray, shape (n_samples, k)
-        Left singular vectors.
+    u : ndarray, shape (m, k)
+        Left singular vectors. The stored row count m is n_samples for
+        the dense path or n_modes * n_fit_radii for angular compression.
     s : ndarray, shape (k,)
         Singular values in descending order.
     vh : ndarray, shape (k, n_basis)
@@ -42,7 +45,11 @@ class SVDFactors:
     weights : ndarray, shape (n_samples,)
         Residual multipliers used to scale the design rows and the data.
 
-    Here k is min(n_samples, n_basis). Arrays produced by
+    angular : ndarray or None
+        Orthonormal columns on the original angular grid, shape
+        (n_theta, n_modes). Weights always refer to native sample rows.
+
+    Here k is min(m, n_basis). Arrays produced by
     ``factorize_weighted()`` are read-only.
     """
 
@@ -50,6 +57,15 @@ class SVDFactors:
     s: NDArray[np.floating]
     vh: NDArray[np.floating]
     weights: NDArray[np.floating]
+    # Q maps compressed angular rows back to the original sampling grid.
+    angular: NDArray[np.floating] | None = None
+
+    def expand(self, rows: NDArray) -> NDArray:
+        """Lift (angular modes * radii, batch) to native sample rows."""
+        if self.angular is None:
+            return rows
+        q = self.angular
+        return (q @ rows.reshape(q.shape[1], -1)).reshape(-1, rows.shape[1])
 
 
 def assemble_polar_design(
@@ -199,7 +215,7 @@ def solve_weighted(
     values = np.asarray(data, dtype=dtype)
     if values.ndim != 1:
         raise ValueError("data must be one-dimensional")
-    if values.size != factors.u.shape[0]:
+    if values.size != factors.weights.size:
         raise ValueError("data must have one entry per factor row")
     if not np.all(np.isfinite(values)):
         raise ValueError("data must contain only finite values")
@@ -207,6 +223,9 @@ def solve_weighted(
 
     reciprocal = _inverse_singular_values(factors, resolved_rcond)
     weighted_data = factors.weights * values
+    if factors.angular is not None:
+        q = factors.angular
+        weighted_data = (q.T @ weighted_data.reshape(q.shape[0], -1)).ravel()
     return factors.vh.T @ (reciprocal * (factors.u.T @ weighted_data))
 
 
@@ -216,7 +235,7 @@ def _inverse_singular_values(
     """Share the exact dtype-dependent truncation with the adjoint."""
     dtype = factors.s.dtype
     numerical_rcond = np.finfo(dtype).eps * max(
-        factors.u.shape[0],
+        factors.weights.size,
         factors.vh.shape[1],
     )
     effective_rcond = max(resolved_rcond, numerical_rcond)

@@ -1,6 +1,6 @@
 {% extends "!layout.html" %}
 {% block document %}
-  <nav class="manual-editions" aria-label="Language">
+  <nav class="manual-editions" aria-label="{{ _('Language') }}">
   {% for slug, label in editions.items() %}
     {% if slug == edition %}
     <span aria-current="true">{{ label }}</span>

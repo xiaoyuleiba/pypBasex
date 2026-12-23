@@ -1,14 +1,16 @@
 pypBasex User Manual
 ====================
 
-**English · pypBasex 2.0.1**
+**English · pypBasex 3.0.0**
 
 pypBasex reconstructs cylindrically symmetric three-dimensional
-charged-particle distributions from two-dimensional velocity-map images
-(VMI). This manual introduces the line-of-sight projection, traces how
-detector pixels map onto radial curves and design-matrix rows, explains
-analytical uncertainty propagation, and works through complete synthetic
-examples for both ordinary VMI and photoelectron circular dichroism (PECD).
+charged-particle distributions from two-dimensional velocity-map imaging
+(VMI) detector data. This manual introduces detector coordinates and image
+preparation, formulates the line-of-sight projection and linear inverse
+problem, outlines the end-to-end analysis workflow, details analytical
+uncertainty propagation alongside exact numerical optimizations, and works
+through ordinary VMI, photoelectron circular dichroism (PECD), calibrated
+energy-spectrum, and step-by-step matrix examples.
 
 .. toctree::
    :maxdepth: 2
@@ -16,18 +18,14 @@ examples for both ordinary VMI and photoelectron circular dichroism (PECD).
 
    getting-started
    principle
-   matrix-walkthrough
    analyze-data
    uncertainty
-   numerical-optimizations
 
 .. toctree::
    :maxdepth: 2
    :caption: Examples
 
-   vmi
-   pecd
-   run-examples
+   examples
 
 .. toctree::
    :maxdepth: 2

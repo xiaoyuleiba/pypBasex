@@ -73,7 +73,7 @@ def measure(folder: Path, mode: str, block: int) -> dict:
     def run(x, v=None):
         return model.transform(
             x,
-            variance=v,
+            variance=v is not None,
             reconstruct=False,
             progress=False,
             uncertainty_block_size=block,

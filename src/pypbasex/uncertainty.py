@@ -15,6 +15,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.ndimage import spline_filter1d
 from scipy.sparse import csr_matrix
 
+from pypbasex._result_state import readonly_state
 from pypbasex.basis import gaussian_radial_basis
 from pypbasex.geometry import PolarSamplingGrid
 from pypbasex.sampling import CartesianSamplingGrid
@@ -42,16 +43,12 @@ def _values(data: ArrayLike, shape: tuple[int, ...], name: str) -> Array:
     return a
 
 
-def pixel_variance(image: np.ndarray, variance: ArrayLike | str | None) -> Array | None:
+def pixel_variance(image: np.ndarray, variance: ArrayLike | None) -> Array | None:
     """Validate independent pixel variances before fitting."""
     if variance is None:
         return None
     if np.iscomplexobj(image):
         raise ValueError("image must be real")
-    if isinstance(variance, str):
-        if variance != "poisson":
-            raise ValueError("variance string must be 'poisson'")
-        variance = image
     v = _values(variance, image.shape, "variance")
     if (v < 0).any():
         raise ValueError("variance or Poisson counts must be nonnegative")
@@ -148,11 +145,18 @@ class _Adjoint:
     scatter: csr_matrix
     shape: tuple[int, int]
 
+    def gradient(self, weights: ArrayLike) -> Array:
+        """Map order-by-radius weights back to the original detector pixels."""
+        shape = (self.factors.vh.shape[1] // self.radial.shape[0], self.radial.shape[1])
+        a = _values(weights, shape, "weights")
+        c = a @ self.radial.T
+        return _freeze(self.apply(c.reshape(1, -1)).reshape(self.shape))
+
     def samples(self, coefficients: Array) -> Array:
         """Map coefficient weights (batch, basis) to (samples, batch)."""
         f = self.factors
         modes = (coefficients @ f.vh.T) * self.inverse
-        samples = f.u @ modes.T
+        samples = f.expand(f.u @ modes.T)
         samples *= f.weights[:, None]
         return samples
 
@@ -174,6 +178,7 @@ def _sd(cov: Array) -> Array:
     return _freeze(np.sqrt(cov.diagonal().T))
 
 
+@readonly_state
 @dataclass(frozen=True, slots=True)
 class Uncertainty:
     """Same-radius covariances (degree, degree, radius) and SDs (degree, radius).
@@ -192,27 +197,35 @@ class Uncertainty:
     beta_snr: Array | None
     intensity_std: Array | None
     _operator: _Adjoint = field(repr=False)
-    _variance: Array = field(repr=False)
+    _variance: Array | None = field(repr=False)
     _orders: np.ndarray = field(repr=False)
     _harmonics: np.ndarray = field(repr=False)
 
+    _normalized: tuple[tuple[Array, float], ...] = field(default=(), repr=False)
+
     def adjoint(self, weights: ArrayLike) -> Array:
         """Return detector gradient T.T @ weights for weights shaped like H."""
-        a = _values(weights, self._harmonics.shape, "weights")
-        c = a @ self._operator.radial.T
-        return _freeze(
-            self._operator.apply(c.reshape(1, -1)).reshape(self._variance.shape)
-        )
+        return self._operator.gradient(weights)
 
     def linear_variance(self, weights: ArrayLike) -> float:
         """Variance of sum(weights * H), including cross-radius terms."""
-        return float(np.sum(self._variance * self.adjoint(weights) ** 2))
+        g = self.adjoint(weights)
+        return self._pixel_covariance(g, g)
 
     def linear_covariance(self, weights_a: ArrayLike, weights_b: ArrayLike) -> float:
         """Covariance of two weighted sums, each with weights shaped like H."""
-        return float(
-            np.sum(self._variance * self.adjoint(weights_a) * self.adjoint(weights_b))
-        )
+        return self._pixel_covariance(self.adjoint(weights_a), self.adjoint(weights_b))
+
+    def _pixel_covariance(self, a: Array, b: Array) -> float:
+        if self._variance is not None:
+            return float(np.sum(self._variance * a * b))
+        # Each normalized exposure contributes with squared weight 1/4.
+        total = 0.0
+        for p, n in self._normalized:
+            da = a - np.sum(p * a)
+            db = b - np.sum(p * b)
+            total += np.sum(p * da * db) / (4 * n)
+        return float(total)
 
     def normalized_combination(
         self, weights: Mapping[int, Real]
@@ -305,12 +318,52 @@ def _covariance_domain(
     return replace(op, scatter=scatter, shape=root.shape), root
 
 
+class _OperatorCache:
+    """One immutable geometry per model. Publish only complete kernels."""
+
+    def __init__(self):
+        from threading import Lock
+
+        self.lock = Lock()
+        self.scatter = None
+        self.kernel = None
+
+    def stencil(self, grid, mask, shape):
+        with self.lock:
+            if self.scatter is None:
+                self.scatter = _scatter(grid, mask, shape)
+            return self.scatter
+
+    def covariance(self, domain, root, n, block, advance, rcond, budget):
+        nr = domain.radial.shape[1]
+        count = n * (n + 1) // 2
+        needed = 8 * nr * count * root.size
+        if needed > budget:
+            return _point_covariance(domain, root, n, block, advance)
+        with self.lock:
+            if self.kernel is None or self.kernel[0] != rcond:
+                self.kernel = None
+                packed = np.empty((nr, count, root.size))
+                cov = _point_covariance(domain, root, n, block, advance, packed)
+                packed.setflags(write=False)
+                self.kernel = (rcond, packed)
+                return cov
+            packed = self.kernel[1]
+        i, j = np.triu_indices(n)
+        cov = np.empty((n, n, nr))
+        values = (packed @ np.square(root.ravel())).T
+        cov[i, j] = cov[j, i] = values
+        advance(nr)
+        return cov
+
+
 def _point_covariance(
     op: _Adjoint,
     root: Array,
     n: int,
     block: int,
     advance: Callable[[int], None],
+    packed: Array | None = None,
 ) -> Array:
     """Use wide SVD products and independently bounded detector batches."""
     nr = op.radial.shape[1]
@@ -318,7 +371,7 @@ def _point_covariance(
     root = root.ravel()
     # U can exceed a gigabyte. Amortize each traversal over multiple
     # detector batches, targeting 64 MiB of sample-space sensitivities.
-    columns = (64 << 20) // (8 * max(op.factors.u.shape[0], op.factors.vh.shape[1]))
+    columns = (64 << 20) // (8 * max(op.factors.weights.size, op.factors.vh.shape[1]))
     width = block * max(1, columns // (block * n))
     workers = min(6, cpu_count() or 1) if root.size >= 65536 else 1
     with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
@@ -330,6 +383,15 @@ def _point_covariance(
             for offset in range(0, len(basis), block):
                 part = samples[:, offset * n : (offset + block) * n]
                 pixels = op.to_pixels(part, pool)
+                if packed is not None:
+                    raw = pixels.reshape(len(root), -1, n)
+                    first = start + offset
+                    for k, (i, j) in enumerate(zip(*np.triu_indices(n), strict=True)):
+                        np.multiply(
+                            raw[:, :, i].T,
+                            raw[:, :, j].T,
+                            out=packed[first : first + raw.shape[1], k],
+                        )
                 pixels *= root[:, None]
                 rows = pixels.reshape(len(root), -1, n).transpose(1, 2, 0)
                 index = start + offset
@@ -340,6 +402,28 @@ def _point_covariance(
                 del rows, pixels, part
             del samples
     return cov
+
+
+def _make_adjoint(
+    result: PBasexResult,
+    grid: Grid,
+    mask: np.ndarray | None,
+    factors: SVDFactors,
+    fwhm: float,
+    rcond: float,
+    cache: _OperatorCache,
+) -> _Adjoint:
+    """Use the fit's sampling, weights and singular-value cutoff without noise."""
+    radial = gaussian_radial_basis(
+        result.radii, result.radial_centers, fwhm=fwhm, dtype=result.harmonics.dtype
+    )
+    return _Adjoint(
+        factors,
+        _inverse_singular_values(factors, rcond),
+        radial,
+        cache.stencil(grid, mask, result.image_shape),
+        result.image_shape,
+    )
 
 
 def propagate(
@@ -353,21 +437,28 @@ def propagate(
     block: int,
     *,
     advance: Callable[[int], None],
+    cache: _OperatorCache | None = None,
+    cache_bytes: int = 0,
 ) -> Uncertainty:
     """Accumulate Gram matrices in float64 and report completed output radii."""
+    if cache is None:
+        cache = _OperatorCache()
     h = result.harmonics
-    radial = gaussian_radial_basis(
-        result.radii, result.radial_centers, fwhm=fwhm, dtype=h.dtype
-    ).astype(float)
-    op = _Adjoint(
-        factors,
-        _inverse_singular_values(factors, rcond),
-        radial,
-        _scatter(grid, mask, variance.shape),
-        variance.shape,
-    )
+    op = _make_adjoint(result, grid, mask, factors, fwhm, rcond, cache)
     domain, root = _covariance_domain(op, variance, result.origin[1])
-    cov = _point_covariance(domain, root, h.shape[0], block, advance)
+    cov = cache.covariance(domain, root, h.shape[0], block, advance, rcond, cache_bytes)
+    return _from_covariance(result, cov, op, variance)
+
+
+def _from_covariance(
+    result: PBasexResult,
+    cov: Array,
+    op: _Adjoint,
+    variance: Array | None,
+    normalized: tuple[tuple[Array, float], ...] = (),
+) -> Uncertainty:
+    """Build radial uncertainties from same-radius harmonic covariance."""
+    h = result.harmonics
     std = _sd(cov)
     valid = snr = bc = bs = intensity = None
     if result.beta is not None:
@@ -385,4 +476,5 @@ def propagate(
         variance,
         result.legendre_orders,
         h,
+        normalized,
     )

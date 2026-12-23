@@ -63,7 +63,7 @@ def main() -> None:
                     start = perf_counter()
                     cov = model.transform(
                         image,
-                        variance="poisson",
+                        variance=True,
                         uncertainty_block_size=2,
                         progress=False,
                         reconstruct=False,

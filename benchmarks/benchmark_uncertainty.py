@@ -35,7 +35,7 @@ def benchmark(size: int, block: int) -> None:
     def run(x, variance=None):
         return model.transform(
             x,
-            variance=variance,
+            variance=variance is not None,
             uncertainty_block_size=block,
             reconstruct=False,
             progress=False,

@@ -8,6 +8,7 @@ __pycache__/
 .mypy_cache/
 .coverage
 htmlcov/
+/docs/manual/locale/*/LC_MESSAGES/*.mo
 /build/
 /dist/
 *.egg-info/
@@ -21,3 +22,12 @@ htmlcov/
 
 # Local agent worktrees and settings
 /.claude/
+
+# Local study materials
+/MISSION.md
+/NOTES.md
+/RESOURCES.md
+/assets/
+/learning-records/
+/lessons/
+/reference/
