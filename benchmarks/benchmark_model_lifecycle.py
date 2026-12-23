@@ -429,12 +429,18 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         results["transform"] = _timed(_do_transform, warmup=1, repeats=repeats)
 
+        results["spectra"] = _timed(
+            lambda: model.transform(image, output="spectra", progress=False),
+            warmup=1,
+            repeats=repeats,
+        )
+
         # --- 7b. Project ---
         transform_result = model.transform(image, progress=False)
 
         def _do_project() -> None:
             """Reproject the fixed inversion result with progress reporting disabled."""
-            model.project(transform_result, progress=False)
+            model.project_cartesian(transform_result, progress=False)
 
         results["project"] = _timed(_do_project, warmup=1, repeats=repeats)
 
@@ -458,8 +464,8 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
             ),
             "in_memory_vs_loaded_projection_match": bool(
                 np.allclose(
-                    model.project(orig_r, progress=False),
-                    loaded_uncomp.project(
+                    model.project_cartesian(orig_r, progress=False),
+                    loaded_uncomp.project_cartesian(
                         loaded_uncomp.transform(image, progress=False),
                         progress=False,
                     ),

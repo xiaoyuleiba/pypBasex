@@ -13,7 +13,7 @@ for image in frames:
     result = model.transform(
         image,
         output="spectra",
-        variance="poisson",
+        variance=True,
         variance_cache_bytes=4 << 30,
     )
     spectrum = result.intensity
@@ -40,8 +40,8 @@ model.clear_variance_cache()
   memory for interpolation stencils, scratch arrays, results and the SVD.
   Changing rcond rebuilds a requested kernel. Call `clear_variance_cache()`
   to free it early. The model keeps its interpolation stencil.
-* Use an explicit variance array when Poisson counts do not describe the
-  input, for example after background subtraction. The same-radius cache never
+* Public transforms require independent raw counts for Poisson propagation.
+  Do not pass variance arrays or background-subtracted data as counts. The cache never
   replaces the full adjoint used for cross-radius linear statistics.
 
 ## Numerical method
@@ -138,3 +138,52 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 PYTHONPATH="$work/src" python benchmarks/benchmark_polar_qr.py baseline "$work" 129 257 513
 PYTHONPATH="$PWD/src" python benchmarks/benchmark_polar_qr.py fast "$work" 129 257 513
 ```
+
+## Development checkout recheck
+
+The preceding historical table describes 7913395. The following run uses
+bf6dacc and the working tree based on 138f373, including original detector
+retention and tools. To distinguish uncommitted sources, the SHA256 of
+`find src/pypbasex -name '*.py' | sort | xargs shasum -a 256 | shasum -a 256`
+is `df58fa69aa13b9c44d0879ad1c826555eafdea013daf169b28eedf1cbfb4cd18`.
+Environment: macOS arm64, Python 3.14.4, NumPy 2.5.5, SciPy 1.18.1,
+joblib 1.5.3. Also export `VECLIB_MAXIMUM_THREADS=1` on this host.
+Baseline uses the legacy Poisson string and the candidate uses True.
+
+| Operation (ms) | 129 old | 129 QR | 257 old | 257 QR | 513 old | 513 QR |
+|---|---:|---:|---:|---:|---:|---:|
+| Prepare | 11.391 | 9.324 | 47.482 | 40.576 | 235.117 | 191.751 |
+| Factorize | 103.361 | 5.814 | 511.644 | 20.917 | 2778.044 | 101.798 |
+| First | 5.287 | 8.825 | 11.952 | 16.829 | 41.512 | 35.567 |
+| Warm | 3.446 | .668 | 12.044 | 2.025 | 40.883 | 6.994 |
+| Full | 6.001 | 2.952 | 26.789 | 16.733 | 136.603 | 105.530 |
+| Streaming | 127.069 | 111.807 | 708.386 | 663.515 | 2734.685 | 2686.544 |
+| Kernel build | n/a | 125.634 | n/a | 743.009 | n/a | 3933.850 |
+| Kernel reuse | n/a | 3.349 | n/a | 21.204 | n/a | 166.303 |
+
+All three comparisons passed. At 513 px relative norm errors were
+3.76e−14 for harmonics, 3.71e−14 for their covariance, 2.65e−11 for
+beta covariance and 1.73e−15 for integrated odd variance.
+
+### Memory and post-processing
+
+Run these separately from the repository root on macOS or Linux.
+
+```sh
+uv run python benchmarks/benchmark_result_memory.py --size 65
+uv run python benchmarks/benchmark_tools.py
+uv run python benchmarks/benchmark_model_lifecycle.py --smoke --sampling both --repeats 1
+```
+
+For a 65 × 65 detector, cumulative peak RSS (MiB) reached 82.38 at QR
+construction, 89.44 after a full fit, 89.45 after one spectral result,
+95.14 after 100 and 111.28 after pairing. Live traced allocations for
+1, 10 and 100 retained spectral results were 2.64, 3.42 and 11.24 MiB.
+First fitted-image access took 0.107 ms. Clearing the kernel reduced live
+traced memory from 10.96 to 2.86 MiB. RSS is a high-water mark and cannot
+show release. Tracing excludes some native allocations and affects timing.
+After saving expanded rows, loading took 15.13 ms and the first spectral
+fit took 4.68 ms. Warm loaded and QR fits took 0.75 and 0.69 ms.
+Separate median timings without tracing for energy, LPECD and pairing
+were 0.0041, 0.0081 and 1.5002 ms without variance and 0.0048, 0.0244
+and 1.7580 ms with variance. Input fits are excluded.

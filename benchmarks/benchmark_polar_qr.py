@@ -45,17 +45,31 @@ def run(n, folder, fast):
     timed("first", spectra)
     timed("warm", spectra, 9)
     result = timed("full", lambda: model.transform(image), 3)
-    noise = timed("poisson", lambda: spectra(variance="poisson"), 3).uncertainty
+    noise = timed(
+        "poisson", lambda: spectra(variance=True if fast else "poisson"), 3
+    ).uncertainty
     if fast and n <= 513:
 
         def cached():
-            return spectra(variance="poisson", variance_cache_bytes=4 << 30)
+            return spectra(variance=True, variance_cache_bytes=4 << 30)
 
         timed("cache_build", cached)
         hot = timed("cached", cached, 5).uncertainty
         np.testing.assert_allclose(
             hot.harmonics_cov, noise.harmonics_cov, rtol=1e-9, atol=1e-12
         )
+    if fast:
+        direct = timed("direct", lambda: model.project_cartesian(result, n_jobs=1), 3)
+        preview = timed(
+            "preview",
+            lambda: model.project_cartesian(result, use_fitting=True, n_jobs=1),
+            3,
+        )
+        print(
+            "projection_relative_l2",
+            np.linalg.norm(preview - direct) / np.linalg.norm(direct),
+        )
+        print("projection_max_abs", np.max(np.abs(preview - direct)))
     data = {
         key: getattr(result, key)
         for key in (

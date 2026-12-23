@@ -10,20 +10,15 @@ independently of any unpublished procedure.
 ## Using the API
 
 Run [the complete example](../manual/_shared/uncertainty.py). With a prepared
-model, use `model.transform(x, variance="poisson", reconstruct=False)` for
-independent event counts, or supply a finite nonnegative real variance
-array with exactly the detector shape (row, column) in squared input units.
-The plug-in uses observed counts, including zeros, with no floor.
-For known expectations use `variance=expected_counts`. Omit variance to
-skip all propagation. Nominal results and saved factor formats are unchanged.
+model, use `model.transform(x, variance=True, reconstruct=False)` for
+independent event counts. The estimator uses observed counts, including
+zeros, with no floor. Omit variance to skip propagation.
 
-For independent count frames cast to float before subtraction. Use
-`model.transform(L-R, variance=L+R)` or
-`model.transform(S-alpha*B, variance=S+alpha**2*B)` for fixed alpha.
-In general independent frames with weights a have variance
-$\sum_k a_k^2 v_k$. A helicity difference can have zero expected isotropic
-signal. Use odd harmonics there and propagate any separately measured
-normalizer with its joint covariance.
+For independent Poisson exposures use `tools.pecd.paired_process(left, right, variance=True)`.
+Each frame is normalized by its own sum N. The first-order covariance of the
+normalized pixels p is $(\mathrm{diag}(p)-pp^T)/N$. For normalized harmonic
+covariances C_L and C_R, the half-sum and half-difference each have covariance
+$(C_L+C_R)/4$ and their cross-covariance is $(C_L-C_R)/4$.
 
 For L fitted degrees and R radii in pixels, `result.uncertainty` exposes
 
@@ -86,8 +81,8 @@ basis, bounded float32 conversion buffers and the separate sample batch
 described in the [performance note](uncertainty-performance.md). The result keeps references
 to SVD factors, a sparse scatter matrix and its own variance copy.
 `uncertainty_block_size=1` bounds the default batch to one radius.
-Increasing it can improve throughput at higher memory cost. Each call
-rebuilds the scatter matrix. No full detector covariance or persisted
+Increasing it can improve throughput at higher memory cost. The model
+reuses its sampling stencil across calls. No full detector covariance or persisted
 dense T is required. The impulse oracle is reserved for tiny detectors.
 
 ## Ratios and scope
@@ -250,3 +245,7 @@ measure default angular or radial resolution. MC100 has approximately
   plot_uncertainty.py produce the numerical and graphical artifacts.
 - docs/manual/{en,zh,ja}/{api-model,api-result,references}.rst and
   docs/manual/_shared/uncertainty.py document usage alongside this report.
+
+The Gaussian and difference trials in `benchmarks/validate_uncertainty.py`
+exercise the internal linear operator through `_transform`. Their supplied
+variance maps are test inputs only. The public API accepts booleans.

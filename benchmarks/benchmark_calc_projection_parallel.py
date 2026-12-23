@@ -1,4 +1,4 @@
-"""Serial versus production loky projection benchmark for pBasex.
+"""Serial versus parallel projection benchmark for pBasex.
 
 Each (case, image-size, worker-count) tuple runs in its own subprocess so
 peak RSS is uncontaminated.  The parent assembles results and writes JSON.
@@ -59,7 +59,7 @@ def _regression_assertions(model: Any, result: Any) -> dict[str, bool]:
     """Return Boolean checks that identify the intended projection path.
 
     Check the stored origin and result fields. For Cartesian sampling, check
-    whether valid reflected column coordinates require direct evaluation.
+    whether valid reflected column coordinates require interpolation.
     """
     import numpy as np
 
@@ -73,7 +73,7 @@ def _regression_assertions(model: Any, result: Any) -> dict[str, bool]:
     )
     checks["origin_column_is_subpixel"] = origin[1] != float(int(origin[1]))
 
-    # Projection must use the direct path (not fast reflection)
+    # Projection uses interpolation for fractional reflection
     from pypbasex.sampling import CartesianSamplingGrid
 
     if isinstance(model._grid, CartesianSamplingGrid):
@@ -84,7 +84,7 @@ def _regression_assertions(model: Any, result: Any) -> dict[str, bool]:
             and np.all(rounded >= 0)
             and np.all(rounded < model.geometry.image_shape[1])
         )
-        checks["uses_direct_path"] = not all_integer_reflected
+        checks["uses_interpolation"] = not all_integer_reflected
 
     # fitted_input and sliced exist on result
     checks["result_has_fitted_input"] = result.fitted_input is not None
@@ -101,8 +101,8 @@ def _run_one_worker(
 ) -> dict[str, Any]:
     """Run one projection timing for *worker_count*, returning all metrics.
 
-    *worker_count == 1* uses the serial ``model.project()`` path.
-    *worker_count >= 2* uses the production coordinate-block ``loky`` path.
+    *worker_count == 1* uses the serial ``model.project_cartesian()`` path.
+    *worker_count >= 2* uses processes for integration and threads for interpolation.
     """
     import numpy as np
 
@@ -130,7 +130,7 @@ def _run_one_worker(
 
     image = np.ones(cfg["image_shape"], dtype=dtype)
     result = model.transform(image, progress=False)
-    serial_projection = model.project(result, n_jobs=1, progress=False)
+    serial_projection = model.project_cartesian(result, n_jobs=1, progress=False)
 
     regression = _regression_assertions(model, result)
 
@@ -141,10 +141,10 @@ def _run_one_worker(
     inside_count = int(np.count_nonzero(serial_projection != 0.0))
 
     # Warmup, then time the production method for every worker count.
-    model.project(result, n_jobs=worker_count, progress=False)
+    model.project_cartesian(result, n_jobs=worker_count, progress=False)
     for _ in range(repeats):
         t0 = time.perf_counter()
-        worker_projection = model.project(
+        worker_projection = model.project_cartesian(
             result,
             n_jobs=worker_count,
             progress=False,

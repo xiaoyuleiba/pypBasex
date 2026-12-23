@@ -19,7 +19,9 @@ def test_calc_projection_parallel_benchmark_smoke(tmp_path: Path) -> None:
     and subpixel Cartesian workloads.
     """
     source = SCRIPT.read_text()
-    assert "model.project(result, n_jobs=worker_count, progress=False)" in source
+    assert (
+        "model.project_cartesian(result, n_jobs=worker_count, progress=False)" in source
+    )
     assert "def _project_coordinate_block" not in source
 
     output = tmp_path / "result.json"
@@ -61,7 +63,7 @@ def test_calc_projection_parallel_benchmark_smoke(tmp_path: Path) -> None:
         assert "2" in case["rss_ratio"]
         assert "peak_rss_native" in case
 
-    # Cartesian subpixel must have fractional column origin and use direct path
+    # Cartesian subpixel must have fractional column origin and use interpolation
     cart_cfg = cart["cfg"]
     assert cart_cfg["sampling"] == "cartesian"
     cart_origin = tuple(cart_cfg["origin"])
@@ -70,6 +72,6 @@ def test_calc_projection_parallel_benchmark_smoke(tmp_path: Path) -> None:
     )
     cart_reg = cart["regression"]
     assert cart_reg["origin_column_is_subpixel"] is True
-    assert cart_reg["uses_direct_path"] is True, (
-        "Cartesian subpixel case must use direct path"
+    assert cart_reg["uses_interpolation"] is True, (
+        "Cartesian subpixel case must use interpolation"
     )
