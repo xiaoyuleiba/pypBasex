@@ -1,9 +1,9 @@
 PBasexBasis
 ===========
 
-Configure a projected basis and prepare it once. A prepared or loaded basis
-can be factorized into any number of independent :py:class:`pypbasex.PBasex`
-models.
+Configure a projected basis and prepare it once. A prepared or loaded
+basis can be factorized into any number of independent
+:py:class:`pypbasex.PBasex` models.
 
 .. autoclass:: pypbasex.PBasexBasis
 
@@ -31,16 +31,17 @@ Methods
 
    Compute the projected basis columns and return this instance in the ready state. Repeated calls validate arguments and reuse the existing basis; concurrent calls share a single preparation.
 
+   :param compressed: Set ``True`` on initial preparation to enable polar angular QR compression (see :ref:`opt-polar-qr`). Requires accelerated polar sampling, at least 16 angles, and orders in 0 through 4; defaults to ``False``.
    :param acceleration: Enable accelerated polar projection when supported (default ``True``), sharing shifted radial moments for polar grids with at least 16 angles and orders in 0 through 4. Set ``False`` to use standard per-order quadrature; floating-point rounding may differ at machine precision (see :ref:`opt-polar-moments`).
    :param n_jobs: ``None`` or ``1`` runs serially. Other nonzero Python integers follow Joblib's worker convention; ``-1`` uses all available CPUs.
    :param progress: ``"auto"`` displays progress in interactive sessions, ``True`` forces display, and ``False`` disables it.
    :return: This instance. A failed call leaves the basis unprepared.
    :raises TypeError: If an argument has an invalid type.
-   :raises ValueError: If ``n_jobs`` or ``progress`` is invalid.
+   :raises ValueError: If ``n_jobs``, ``progress``, or compression requirements are invalid.
 
 .. automethod:: pypbasex.PBasexBasis.factorize
 
-   Assemble the selected projected columns into a weighted design matrix and factorize it with SVD.
+   Assemble the selected projected columns into a weighted design matrix and factorize it with economy SVD.
 
    :param legendre_orders: Subset of prepared Legendre orders; ``None`` uses all prepared orders.
    :param radial_center_range: Inclusive bounds on selected basis-center columns, in pixels; ``None`` uses all centers.
@@ -53,7 +54,7 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.save
 
-   Write a prepared basis atomically to a new directory.
+   Write a prepared basis atomically to a new directory. If angular QR compression was enabled, saving expands the basis blocks to native sampling rows for persistent storage, and reloading retains those expanded rows. On-disk archive compression is independent of angular compression.
 
    :param path: Destination directory. Its parent must exist, and an existing destination is never overwritten.
    :returns: ``None``.
@@ -63,7 +64,7 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.load
 
-   Restore a prepared ``float64`` basis without recomputing projections. Projected arrays for each order are loaded lazily on first access.
+   Restore a saved ``float64`` basis without recomputing projections. Projected arrays for each order are loaded lazily on first access.
 
    :param path: Path to an existing saved basis directory.
    :return: An independent, ready basis instance.

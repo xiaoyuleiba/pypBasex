@@ -1,0 +1,40 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "Home"
+msgstr "首页"
+
+msgid "Link to this definition"
+msgstr "此定义的链接"
+
+msgid "Link to this heading"
+msgstr "此标题的链接"
+
+msgid "Keyword-only parameters separator (PEP 3102)"
+msgstr "仅限关键字参数的分隔符（PEP 3102）"
+
+msgid "Search docs"
+msgstr "搜索文档"
+
+msgid "Navigation menu"
+msgstr "导航菜单"
+
+msgid "Mobile navigation menu"
+msgstr "移动端导航菜单"
+
+msgid "Page navigation"
+msgstr "页面导航"
+
+msgid "Footer"
+msgstr "页脚"
+
+msgid "Previous"
+msgstr "上一页"
+
+msgid "Next"
+msgstr "下一页"

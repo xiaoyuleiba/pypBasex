@@ -1,12 +1,10 @@
 pypBasex 使用手册
 =================
 
-**简体中文 / pypBasex 2.0.1**
+**简体中文 / pypBasex 3.0.0**
 
-pypBasex 用于从二维速度成像 (VMI) 图像重建具有柱对称性的三维带电粒子分布.
-本手册从视线方向投影讲起, 说明探测器像素如何映射为径向曲线与设计矩阵的行,
-介绍解析不确定度传播方法, 并通过完整的数值演练与合成示例, 演示普通 VMI 与
-光电子圆二色性 (PECD) 的反演流程.
+pypBasex 用于从二维速度成像（VMI）探测器图像重建具有柱对称性的三维带电粒子分布。
+本手册依次介绍图像准备与坐标约定、视线投影与反演模型、常规数据分析流程、解析不确定度传播与数值优化方法，并通过普通 VMI、光电子圆二色性（PECD）、动能谱分析以及逐步矩阵演练展示完整的反演计算。
 
 .. toctree::
    :maxdepth: 2
@@ -14,18 +12,14 @@ pypBasex 用于从二维速度成像 (VMI) 图像重建具有柱对称性的三�
 
    getting-started
    principle
-   matrix-walkthrough
    analyze-data
    uncertainty
-   numerical-optimizations
 
 .. toctree::
    :maxdepth: 2
    :caption: 示例
 
-   vmi
-   pecd
-   run-examples
+   examples
 
 .. toctree::
    :maxdepth: 2

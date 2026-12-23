@@ -9,7 +9,7 @@ from sphinx.errors import ConfigError
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 project = "pypBasex"
-release = "2.0.1"
+release = "3.0.0"
 root_doc = "index"
 extensions = [
     "sphinx.ext.mathjax",
@@ -54,6 +54,7 @@ autodoc_typehints = "signature"
 autodoc_typehints_format = "short"
 autodoc_preserve_defaults = True
 napoleon_use_ivar = True
+locale_dirs = [str(HERE / "locale")]
 html_theme = "sphinx_rtd_theme"
 html_theme_options = {
     "collapse_navigation": False,
@@ -101,7 +102,11 @@ def select_edition(app, config):
                 "zh": "pypBasex 使用手册",
                 "ja": "pypBasex ユーザーマニュアル",
             }[locale],
-            "pypBasex contributors",
+            {
+                "en": "pypBasex contributors",
+                "zh": "pypBasex 贡献者",
+                "ja": "pypBasex 貢献者",
+            }[locale],
             "manual",
         )
     ]
@@ -114,6 +119,7 @@ def select_edition(app, config):
         "preamble": LATEX_PREAMBLE,
     }
     if locale != "en":
+        config.html_show_copyright = bool(config.copyright)
         region, contents, index = {
             "zh": ("SC", "目录", "索引"),
             "ja": ("JP", "目次", "索引"),
@@ -132,6 +138,8 @@ def select_edition(app, config):
                 "polyglossia": "",
                 "preamble": LATEX_PREAMBLE
                 + rf"""
+\titleformat{{\chapter}}[display]{{\normalfont\huge\bfseries}}%
+  {{第\thechapter 章}}{{20pt}}{{\Huge}}
 \renewcommand{{\contentsname}}{{{contents}}}
 \renewcommand{{\indexname}}{{{index}}}
 """,
@@ -161,10 +169,12 @@ def select_edition(app, config):
 def use_localized_api_text(app, what, name, obj, options, lines):
     """Keep live API signatures where the page supplies translated descriptions.
 
-    Clear autodoc prose for the designated PBasexBasis and PBasex directives.
-    Other Python objects retain their source docstrings in the generated manual.
+    The Chinese and Japanese numerical references supply their own prose.
+    The English numerical reference still uses the source docstrings.
     """
-    if name == "pypbasex.PBasexBasis" or name.startswith(
+    if app.config.language in {"zh_CN", "ja"} and app.env.docname == "api-modules":
+        lines.clear()
+    elif name == "pypbasex.PBasexBasis" or name.startswith(
         ("pypbasex.PBasexBasis.", "pypbasex.PBasex.")
     ):
         lines.clear()

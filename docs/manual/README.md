@@ -42,13 +42,14 @@ Preview the site locally with `python -m http.server --directory _build/manual`.
 
 ## Running the examples
 
-To run the uncertainty propagation example from the repository root (embedded
-in the [English](en/uncertainty.rst), [Chinese](zh/uncertainty.rst), and
-[Japanese](ja/uncertainty.rst) chapters — keep all three reference outputs
-synchronized if the script changes):
+To run the uncertainty propagation and background-subtraction examples from the
+repository root (embedded in the [English](en/uncertainty.rst),
+[Chinese](zh/uncertainty.rst), and [Japanese](ja/uncertainty.rst) chapters —
+keep all three reference outputs synchronized if either script changes):
 
 ```sh
 uv run python docs/manual/_shared/uncertainty.py
+uv run python docs/manual/examples/background.py
 ```
 
 To reproduce the ordinary VMI and PECD figures (`vmi.svg`, `pecd.svg`,
@@ -65,6 +66,12 @@ To run the standalone matrix walkthrough (producing its five SVG figures,
 ```sh
 python -m pip install numpy scipy matplotlib
 MPLBACKEND=Agg python docs/manual/examples/matrix_walkthrough.py --angle-sweep --output _build/matrix-walkthrough
+```
+
+To run the energy-spectrum and paired-PECD example:
+
+```sh
+uv run --locked python docs/manual/examples/spectra.py
 ```
 
 ## Read the Docs

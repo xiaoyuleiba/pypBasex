@@ -1,0 +1,49 @@
+msgid ""
+msgstr ""
+"Language: ja\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "Home"
+msgstr "ホーム"
+
+msgid "Link to this definition"
+msgstr "この定義へのリンク"
+
+msgid "Link to this heading"
+msgstr "この見出しへのリンク"
+
+msgid "Keyword-only parameters separator (PEP 3102)"
+msgstr "キーワード専用引数の区切り（PEP 3102）"
+
+msgid "Search docs"
+msgstr "ドキュメントを検索"
+
+msgid "Navigation menu"
+msgstr "ナビゲーションメニュー"
+
+msgid "Mobile navigation menu"
+msgstr "モバイル用ナビゲーションメニュー"
+
+msgid "Page navigation"
+msgstr "ページ内ナビゲーション"
+
+msgid "Footer"
+msgstr "フッター"
+
+msgid "Previous"
+msgstr "前へ"
+
+msgid "Next"
+msgstr "次へ"
+
+msgid "Built with %(sphinx_web)s using a"
+msgstr "%(sphinx_web)s で作成しました。使用した"
+
+msgid "theme"
+msgstr "テーマ"
+
+msgid "provided by %(readthedocs_web)s"
+msgstr "の提供元は %(readthedocs_web)s です"

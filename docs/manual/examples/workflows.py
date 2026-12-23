@@ -121,7 +121,7 @@ def poisson_example(basis, ordinary, plus, minus):
     def fit(model, mean):
         return model.transform(
             rng.poisson(mean),
-            variance="poisson",
+            variance=True,
             rcond=RCOND,
             reconstruct=False,
             progress=False,

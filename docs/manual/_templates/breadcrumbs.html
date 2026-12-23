@@ -1,0 +1,4 @@
+{% extends "!breadcrumbs.html" %}
+{% block breadcrumbs %}
+  {{ super() | replace('aria-label="Home"', 'aria-label="' ~ _('Home') ~ '"') }}
+{% endblock %}
