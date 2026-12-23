@@ -16,7 +16,11 @@ from pypbasex.errors import (
 from pypbasex.forward import build_calc_projection
 from pypbasex.model import PBasex
 from pypbasex.result import PBasexResult
-from pypbasex.sampling import CartesianSamplingGrid
+from pypbasex.sampling import (
+    CartesianSamplingGrid,
+    sample_cartesian_image,
+    sample_polar_image,
+)
 
 
 def _prepare_basis(**kwargs: object) -> PBasexBasis:
@@ -86,6 +90,26 @@ class TestPBasexTransform:
     """Exercise inversion, native fitted input, slice
     reconstruction and output progress.
     """
+
+    @pytest.mark.parametrize("sampling", ["polar", "cartesian"])
+    @pytest.mark.parametrize("output", ["full", "spectra"])
+    @pytest.mark.parametrize("fit_radius", [None, (1, 2)])
+    def test_sampled_input_on_native_grid(self, sampling, output, fit_radius) -> None:
+        model = _prepare_basis(sampling=sampling).factorize(fit_radius=fit_radius)
+        image = np.arange(100.0).reshape(10, 10) ** 2
+        grid = model._grid
+        if isinstance(grid, CartesianSamplingGrid):
+            expected = sample_cartesian_image(image, grid)
+            expected[~grid.valid] = 0
+        else:
+            expected = sample_polar_image(image, grid)
+
+        result = model.transform(image, output=output, reconstruct=False)
+        image.fill(0)
+        assert result.sliced_polar is None
+        assert not result.sampled_input.flags.writeable
+        assert result.sampled_input.shape == result.fitted_input.shape
+        np.testing.assert_allclose(result.sampled_input, expected, rtol=1e-13)
 
     def test_transform_returns_pbasexresult(self) -> None:
         """Check that transforming a detector image yields a
@@ -3086,3 +3110,87 @@ class TestProjectReporterCleanup:
             model.project(result, progress=True)
 
         assert recorder.exited
+
+
+class TestProjectCartesian:
+    @pytest.mark.parametrize("bad", [1, None, "True", np.bool_(True)])
+    def test_requires_boolean(self, bad):
+        model = _prepare_basis().factorize()
+        result = model.transform(np.ones((10, 10)))
+        with pytest.raises(TypeError, match="use_fitting"):
+            model.project_cartesian(result, use_fitting=bad)
+
+    def test_polar_sources_and_parallel_dispatch(self, monkeypatch):
+        import pypbasex.forward as forward
+
+        model = _prepare_basis(
+            image_shape=(9, 9), rmax=4, n_theta=12, legendre_orders=[0, 1, 4]
+        ).factorize()
+        result = model.transform(np.ones((9, 9)))
+        grid = model._grid
+        # Degree four also contributes degree two after projection.
+        r = grid.radii[None, :]
+        mu = np.cos(grid.theta[:, None])
+        fit = 7 + r * mu + r**2 * mu**2 + r**3
+        synthetic = replace(result, fitted_input=fit)
+        np.testing.assert_array_equal(
+            model.project_cartesian(synthetic), model.project(result)
+        )
+        y, x = np.ogrid[4:-5:-1, -4:5]
+        radius = np.hypot(x, y)
+        expected = np.where(radius <= 4, 7 + y + y**2 + radius**3, 0)
+        serial = model.project_cartesian(synthetic, use_fitting=True)
+        np.testing.assert_allclose(serial, expected, atol=1e-12, rtol=1e-13)
+        assert not serial.flags.writeable and serial.flags.owndata
+        calls = []
+        parallel = forward.Parallel
+
+        def record(**kwargs):
+            calls.append(kwargs["n_jobs"])
+            return parallel(**kwargs)
+
+        monkeypatch.setattr(forward, "Parallel", record)
+        actual = model.project_cartesian(synthetic, use_fitting=True, n_jobs=2)
+        assert calls == [2]
+        np.testing.assert_array_equal(actual, serial)
+
+    def test_insufficient_polar_angles(self):
+        model = _prepare_basis(n_theta=2, legendre_orders=[0, 1, 2]).factorize()
+        result = model.transform(np.ones((10, 10)))
+        with pytest.raises(ValueError, match="n_theta"):
+            model.project_cartesian(result, use_fitting=True)
+
+    @pytest.mark.parametrize("cx", [4.0, 4.5, 4.25, 4.75])
+    def test_cartesian_always_reuses_fit(self, cx, monkeypatch):
+        import pypbasex.model as module
+
+        model = _prepare_basis(sampling="cartesian", origin=(4.0, cx)).factorize()
+        grid = model._grid
+        result = model.transform(np.ones((10, 10)))
+        fit = np.where(grid.valid, 10 * grid.rows + grid.columns, 0.0)
+        result = replace(result, fitted_input=fit)
+
+        def fail(**kwargs):
+            pytest.fail("Cartesian fits must not be reintegrated")
+
+        monkeypatch.setattr(module, "build_calc_projection", fail)
+        expected = np.zeros((10, 10))
+        for i, j in np.ndindex(expected.shape):
+            if np.hypot(i - 4, j - cx) <= 3:
+                valid = grid.valid[i]
+                expected[i, j] = np.interp(
+                    cx + abs(j - cx), grid.columns[i, valid], fit[i, valid]
+                )
+        for reuse, jobs in [(False, 1), (True, 2)]:
+            actual = model.project_cartesian(result, use_fitting=reuse, n_jobs=jobs)
+            np.testing.assert_array_equal(actual, expected)
+            assert not actual.flags.writeable
+
+    def test_polar_lazy_input(self):
+        model = _prepare_basis().factorize()
+        result = model.transform(np.ones((10, 10)), output="spectra")
+        deferred = object.__getattribute__(result, "fitted_input")
+        model.project_cartesian(result)
+        assert deferred.value is None
+        model.project_cartesian(result, use_fitting=True)
+        assert deferred.value is not None

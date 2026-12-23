@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from numbers import Real
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from pypbasex._result_state import readonly_state
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.basis import gaussian_radial_basis, legendre_angular_basis
 from pypbasex.geometry import DetectorGeometry
-from pypbasex.uncertainty import Uncertainty
+from pypbasex.uncertainty import Uncertainty, _make_adjoint
+
+if TYPE_CHECKING:
+    from pypbasex.model import PBasex
 
 _AXIS_CONVENTION = "theta from +y; x=column-cx; y=cy-row"
 _RECONSTRUCTION_BASIS_ELEMENTS = 1 << 20
@@ -71,8 +76,20 @@ class _DeferredImage:
             return self.value
 
 
+class _FitContext:
+    """Keep live model references out of dataclass fields and serialized data."""
+
+    __slots__ = ("_model_ref", "_rcond")
+
+    @property
+    def _model(self) -> PBasex | None:
+        reference = getattr(self, "_model_ref", None)
+        return None if reference is None else reference()
+
+
+@readonly_state
 @dataclass(frozen=True, slots=True)
-class PBasexResult:
+class PBasexResult(_FitContext):
     """Hold an inversion result with read-only arrays produced by transform.
 
     All radii are in pixels. The angle is measured from physical +y,
@@ -96,9 +113,18 @@ class PBasexResult:
         Nonzero orders and their H_l(r)/H_0(r) rows, respectively. Both are
         None without order zero. Where H_0(r) is exactly zero, beta is zero
         by convention, not a measured anisotropy.
+    original : ndarray or None
+        Read-only detector image before sampling, available after transform.
+    sampled_input : ndarray
+        Unweighted average of both detector sides on the fitted_input grid,
+        before fit-radius selection. Cartesian values beyond rmax are zero.
     fitted_input : ndarray
         Fitted forward projection on the native grid; polar shape is
         (n_theta, rmax + 1), Cartesian uses the right-half rectangle.
+    sliced_polar : ndarray or None
+        Raw sum of H_l(r) P_l(cos(theta)) at all radii including zero.
+        Shape (n_theta, rmax + 1), theta[i] = i*pi/n_theta. Cartesian
+        models use 180 angles. None if reconstruction was disabled.
     sliced : ndarray or None
         Inverse central slice of shape image_shape, zero outside rmax,
         or None if reconstruction was disabled.
@@ -130,10 +156,52 @@ class PBasexResult:
     rmax: int
     axis_convention: str
     uncertainty: Uncertainty | None = None
+    original: NDArray | None = field(default=None, repr=False, kw_only=True)
+    sampled_input: NDArray[np.floating] | None = field(
+        default=None, repr=False, kw_only=True
+    )
+    sliced_polar: NDArray[np.floating] | None = field(
+        default=None, repr=False, kw_only=True
+    )
+
+    def __deepcopy__(self, memo):
+        clone = type(self).__new__(type(self))
+        memo[id(self)] = clone
+        clone.__setstate__(deepcopy(self.__getstate__(), memo))
+        if self._model is not None:
+            object.__setattr__(clone, "_model_ref", self._model_ref)
+            object.__setattr__(clone, "_rcond", self._rcond)
+        return clone
+
+    def adjoint(self, weights: ArrayLike) -> NDArray[np.float64]:
+        """Return the read-only detector gradient of sum(weights * harmonics).
+
+        Supply finite real weights of shape (n_orders, rmax + 1). The output
+        has image_shape in detector (row, column) order. With variance=False
+        keep the original model alive. A pickled result needs stored uncertainty
+        for this operation. No Poisson assumption is required.
+        """
+        if self.uncertainty is not None:
+            return self.uncertainty.adjoint(weights)
+        model = self._model
+        if model is None:
+            raise ValueError("adjoint requires the live transform model or uncertainty")
+        op = _make_adjoint(
+            self,
+            model._grid,
+            model._row_mask,
+            model.factors,
+            model.fwhm,
+            self._rcond,
+            model._cache,
+        )
+        return op.gradient(weights)
 
     def __getattribute__(self, name):
         value = object.__getattribute__(self, name)
-        if name in ("fitted_input", "sliced") and isinstance(value, _DeferredImage):
+        if name in ("fitted_input", "sliced", "sliced_polar") and isinstance(
+            value, _DeferredImage
+        ):
             return value.get()
         return value
 
@@ -154,12 +222,13 @@ def build_result(
     coefficients: ArrayLike,
     fwhm: Real,
     fitted_input: ArrayLike,
+    sampled_input: ArrayLike | None = None,
     sampling: str,
     reconstruct: bool = True,
     dtype: object = np.float64,
     advance: Callable[[int], None] | None = None,
 ) -> PBasexResult:
-    """Reconstruct radial quantities and optionally the Cartesian inverse slice.
+    """Reconstruct radial quantities and optionally both inverse slices.
 
     Parameters
     ----------
@@ -173,12 +242,14 @@ def build_result(
         Finite array shaped (n_orders, n_centers).
     fwhm : float
         Positive Gaussian full width at half maximum in pixels.
+    sampled_input : array-like or None, optional
+        Native samples before weighting. Omit for coefficient-only results.
     fitted_input : array-like
         Finite two-dimensional fitted input on the caller's native grid.
     sampling : {"polar", "cartesian"}
         Native solver backend, recorded in the result.
     reconstruct : bool, optional
-        Produce the Cartesian inverse central slice (default True).
+        Produce the Cartesian and polar inverse central slices (default True).
     dtype : dtype-like, optional
         Only float64 is supported.
     advance : callable or None, optional
@@ -224,6 +295,17 @@ def build_result(
             raise ValueError("fitted_input must contain only finite values")
 
         resolved_fitted = _readonly(resolved_fitted)
+
+    if sampled_input is not None:
+        sampled_input = np.asarray(sampled_input, dtype=resolved_dtype)
+        if sampled_input.ndim != 2 or not np.all(np.isfinite(sampled_input)):
+            raise ValueError("sampled_input must be finite and two-dimensional")
+        if (
+            not isinstance(resolved_fitted, _DeferredImage)
+            and sampled_input.shape != resolved_fitted.shape
+        ):
+            raise ValueError("sampled_input must match fitted_input shape")
+        sampled_input = _readonly(sampled_input)
 
     update = advance if advance is not None else lambda completed: None
 
@@ -299,13 +381,32 @@ def build_result(
             update(int(selected.size))
         return sliced_flat.reshape(geometry.image_shape)
 
-    sliced = None
+    sliced = sliced_polar = None
     if reconstruct:
-        sliced = (
-            _DeferredImage(make_slice)
-            if isinstance(fitted_input, _DeferredImage)
-            else _readonly(make_slice())
-        )
+        n_theta = 180
+        if sampling == "polar":
+            if sampled_input is not None:
+                n_theta = sampled_input.shape[0]
+            elif isinstance(resolved_fitted, _DeferredImage):
+                raise ValueError("deferred polar fits require sampled_input")
+            else:
+                n_theta = resolved_fitted.shape[0]
+            if n_theta == 0:
+                raise ValueError("polar reconstruction requires at least one angle")
+
+        def make_polar_slice():
+            theta = np.arange(n_theta, dtype=resolved_dtype) * (np.pi / n_theta)
+            angular = legendre_angular_basis(
+                np.cos(theta), orders.tolist(), dtype=resolved_dtype
+            )
+            return angular.T @ harmonics
+
+        if isinstance(fitted_input, _DeferredImage):
+            sliced_polar = _DeferredImage(make_polar_slice)
+            sliced = _DeferredImage(make_slice)
+        else:
+            sliced_polar = _readonly(make_polar_slice())
+            sliced = _readonly(make_slice())
 
     return PBasexResult(
         radii=_readonly(radii),
@@ -316,8 +417,10 @@ def build_result(
         intensity=None if intensity is None else _readonly(intensity),
         beta_orders=None if beta_orders is None else _readonly(beta_orders),
         beta=None if beta is None else _readonly(beta),
+        sampled_input=sampled_input,
         fitted_input=resolved_fitted,
         sliced=sliced,
+        sliced_polar=sliced_polar,
         sampling=sampling,
         image_shape=geometry.image_shape,
         origin=geometry.origin,

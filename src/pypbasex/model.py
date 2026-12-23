@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from numbers import Real
 from pathlib import Path
+from weakref import ref
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -32,9 +33,13 @@ from pypbasex._progress import (
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex._validation import validate_n_jobs
 from pypbasex.errors import PBasexArtifactFormatError
-from pypbasex.forward import build_calc_projection, build_fitted_input
+from pypbasex.forward import (
+    _project_fitted_input,
+    build_calc_projection,
+    build_fitted_input,
+)
 from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
-from pypbasex.result import PBasexResult, _DeferredImage, build_result
+from pypbasex.result import PBasexResult, _DeferredImage, _readonly, build_result
 from pypbasex.sampling import (
     CartesianSamplingGrid,
     _sample_cached,
@@ -130,6 +135,7 @@ class PBasex:
     """
 
     __slots__ = (
+        "__weakref__",
         "_arrays_meta_at_load",
         "_digests_at_load",
         "_cache",
@@ -234,7 +240,7 @@ class PBasex:
         self,
         image: ArrayLike,
         *,
-        variance: ArrayLike | str | None = None,
+        variance: bool = False,
         uncertainty_block_size: int | np.integer = 1,
         rcond: Real = 0.0,
         reconstruct: bool = True,
@@ -250,17 +256,14 @@ class PBasex:
             Finite two-dimensional detector image matching the configured shape
             (rows, columns). No centering or rotation is estimated here.
         output : {"full", "spectra"}, optional
-            Spectra defers fitted_input and the requested slice until access.
-            Explicit reconstruct=False still omits the slice.
+            Spectra defers fitted_input and both requested slices until access.
+            Explicit reconstruct=False still omits both slices.
         variance_cache_bytes : int, optional
             Opt-in byte cap for one packed covariance kernel. If it does not
             fit, stream the calculation. The interpolation stencil is separate.
-        variance : array-like, "poisson" or None, optional
-            Independent detector variances in squared image units or observed
-            nonnegative counts via "poisson". None skips propagation.
-            "poisson" uses each pixel value as its variance without checking
-            integrality. For gain-scaled or background-subtracted data,
-            supply explicit variances in squared image units.
+        variance : bool, optional
+            True propagates independent Poisson variances estimated from
+            nonnegative detector counts. False skips propagation.
         uncertainty_block_size : int or numpy.integer, optional
             Positive Python or NumPy integer giving the radii per batch.
         rcond : float, optional
@@ -268,18 +271,18 @@ class PBasex:
             The effective cutoff is at least machine epsilon for the model
             dtype times the larger dimension of the solver matrix.
         reconstruct : bool, optional
-            Also produce the Cartesian inverse central slice (default True).
+            Also produce Cartesian and polar inverse central slices (default True).
             False still computes radial outputs and the fitted native projection.
         progress : {"auto", True, False}, optional
             Show interactive progress automatically, force it or suppress it.
-            When variance is supplied, show a separate propagation status
+            When variance is True, show a separate propagation status
             based on the number of completed output radii.
 
         Returns
         -------
         PBasexResult
-            Fitted coefficients, native forward projection, radial quantities
-            and optional inverse slice. Coefficients and harmonics are
+            Fitted coefficients, sampled and fitted inputs, radial quantities
+            and optional inverse slices. Coefficients and harmonics are
             Legendre-order-first.
 
         Raises
@@ -298,9 +301,35 @@ class PBasex:
         >>> result = model.transform(np.ones((21, 21)), progress=False)
         >>> result.fitted_input.shape
         (12, 11)
-        >>> model.project(result, progress=False).shape
+        >>> model.project_cartesian(result, progress=False).shape
         (21, 21)
         """
+        if type(variance) is not bool:
+            raise TypeError("variance must be a Boolean")
+        return self._transform(
+            image,
+            variance=image if variance else None,
+            uncertainty_block_size=uncertainty_block_size,
+            rcond=rcond,
+            reconstruct=reconstruct,
+            output=output,
+            variance_cache_bytes=variance_cache_bytes,
+            progress=progress,
+        )
+
+    def _transform(
+        self,
+        image: ArrayLike,
+        *,
+        variance: ArrayLike | None = None,
+        uncertainty_block_size: int | np.integer = 1,
+        rcond: Real = 0.0,
+        reconstruct: bool = True,
+        output: str = "full",
+        variance_cache_bytes: int = 0,
+        progress: ProgressSetting = "auto",
+    ) -> PBasexResult:
+        """Invert with explicit independent pixel variances for numerical validation."""
         if output not in ("full", "spectra"):
             raise ValueError("output must be full or spectra")
         if type(variance_cache_bytes) is not int or variance_cache_bytes < 0:
@@ -353,29 +382,30 @@ class PBasex:
 
         with reporter:
             # --- Sample and solve ---
-            cached = lazy or self.factors.angular is not None
+            # A masked stencil only covers the fit interval. Sample the whole
+            # native grid before selecting rows for the weighted solve.
+            cached = self._row_mask is None and (
+                lazy or self.factors.angular is not None
+            )
             if cached:
-                scatter = self._cache.stencil(self._grid, self._row_mask, source.shape)
+                scatter = self._cache.stencil(self._grid, None, source.shape)
                 sampled = _sample_cached(source, scatter)
-            elif self.sampling == "polar":
-                if not isinstance(self._grid, PolarSamplingGrid):
-                    raise RuntimeError("polar transform has an inconsistent grid")
-                sampled = sample_polar_image(
-                    source,
-                    self._grid,
-                    dtype=self.dtype,
-                ).ravel()
+                if isinstance(self._grid, PolarSamplingGrid):
+                    sampled_input = sampled.reshape(self._grid.rows.shape)
+                else:
+                    sampled_input = np.zeros(self._grid.valid.shape, dtype=self.dtype)
+                    sampled_input[self._grid.valid] = sampled
+            elif isinstance(self._grid, PolarSamplingGrid):
+                sampled_input = sample_polar_image(source, self._grid, dtype=self.dtype)
+                sampled = sampled_input.ravel()
             else:
-                if not isinstance(self._grid, CartesianSamplingGrid):
-                    raise RuntimeError("Cartesian transform has an inconsistent grid")
-                sampled_rectangle = sample_cartesian_image(
-                    source,
-                    self._grid,
-                    dtype=self.dtype,
+                sampled_input = sample_cartesian_image(
+                    source, self._grid, dtype=self.dtype
                 )
-                sampled = sampled_rectangle[self._grid.valid]
+                sampled_input[~self._grid.valid] = 0.0
+                sampled = sampled_input[self._grid.valid]
 
-            if not cached and self._row_mask is not None:
+            if self._row_mask is not None:
                 sampled = sampled[self._row_mask]
 
             coefficient_vector = solve_weighted(
@@ -422,6 +452,7 @@ class PBasex:
                 legendre_orders=self.legendre_orders,
                 coefficients=coefficients,
                 fwhm=self.fwhm,
+                sampled_input=sampled_input,
                 fitted_input=fitted_input,
                 sampling=self.sampling,
                 reconstruct=reconstruct,
@@ -429,6 +460,10 @@ class PBasex:
                 advance=None if lazy else reporter.advance,
             )
 
+        # Preserve the inversion context without materializing deferred images.
+        object.__setattr__(result, "original", _readonly(source))
+        object.__setattr__(result, "_model_ref", ref(self))
+        object.__setattr__(result, "_rcond", resolved_rcond)
         if noise is None:
             return result
         reporter = _make_progress_reporter(
@@ -528,6 +563,11 @@ class PBasex:
             if isinstance(self._grid, CartesianSamplingGrid)
             else (self._grid.theta.size, self._grid.radii.size)
         )
+        # Deferred fits share the sampled grid. Validate its layout without
+        # constructing an unused native projection for coefficient evaluation.
+        fitted = object.__getattribute__(result, "fitted_input")
+        if isinstance(fitted, _DeferredImage):
+            fitted = result.sampled_input
         compatible = (
             result.image_shape == self.geometry.image_shape
             and result.origin == self.geometry.origin
@@ -538,12 +578,45 @@ class PBasex:
             and result.coefficients.shape
             == (self.legendre_orders.size, self.radial_centers.size)
             and result.coefficients.dtype == self.dtype
-            and result.fitted_input.dtype == self.dtype
-            and result.fitted_input.shape == expected_fitted_shape
+            and fitted is not None
+            and fitted.dtype == self.dtype
+            and fitted.shape == expected_fitted_shape
         )
         if not compatible:
             raise ValueError("result is incompatible with this PBasex model")
         return result
+
+    def project_cartesian(
+        self,
+        result: PBasexResult,
+        *,
+        use_fitting: bool = False,
+        n_jobs: int | None = None,
+        progress: ProgressSetting = "auto",
+    ) -> NDArray[np.floating]:
+        """Return the reconstructed VMI forward projection on the full detector.
+
+        For polar models the default evaluates the fitted coefficients directly.
+        With use_fitting=True, recover the Legendre expansion of fitted_input
+        and interpolate its radial coefficients with cubic splines. This is
+        approximate between integer radii and requires adequate angular sampling.
+
+        Cartesian models always copy the native fit and mirror missing columns.
+        Fractional reflections use linear interpolation within each row.
+        Both interpolation paths use Joblib threads for parallel row blocks.
+        None and 1 run serially. Integer reflection is a direct copy.
+
+        The read-only image has shape geometry.image_shape and is zero outside
+        rmax. Set progress to True, False or "auto" for reporting.
+        """
+        if type(use_fitting) is not bool:
+            raise TypeError("use_fitting must be a bool")
+        return self._project_detector(
+            result,
+            use_fitting or isinstance(self._grid, CartesianSamplingGrid),
+            n_jobs,
+            progress,
+        )
 
     def project(
         self,
@@ -552,71 +625,48 @@ class PBasex:
         n_jobs: int | None = None,
         progress: ProgressSetting = "auto",
     ) -> NDArray[np.floating]:
-        """Evaluate a fitted forward projection on the full Cartesian detector grid.
+        """Legacy projection retaining direct evaluation for fractional mirrors."""
+        reuse = (
+            isinstance(self._grid, CartesianSamplingGrid)
+            and (2 * self.geometry.origin[1]).is_integer()
+        )
+        return self._project_detector(result, reuse, n_jobs, progress)
 
-        Parameters
-        ----------
-        result : PBasexResult
-            A result compatible with this model's geometry, backend, dtype,
-            Legendre orders and radial centers.
-        n_jobs : int or None, optional
-            None and 1 run serially. Other nonzero built-in integers use
-            Joblib semantics when the direct-projection path is needed. The
-            Cartesian integer-reflection fast path can remain serial.
-        progress : {"auto", True, False}, optional
-            Show interactive progress automatically, force it or suppress it.
-
-        Returns
-        -------
-        ndarray
-            Forward projection of shape ``geometry.image_shape``, zero outside
-            rmax. This is neither the inverse central slice nor the sampled
-            native-grid array from ``result.fitted_input``.
-
-        Raises
-        ------
-        TypeError
-            Result type or execution option type is invalid.
-        ValueError
-            Result is incompatible with this model or an option is invalid.
-        """
+    def _project_detector(
+        self,
+        result: PBasexResult,
+        reuse: bool,
+        n_jobs: int | None,
+        progress: ProgressSetting,
+    ) -> NDArray[np.floating]:
         resolved_progress = _validate_progress(progress)
         resolved_n_jobs = validate_n_jobs(n_jobs)
         resolved_result = self._validate_project_result(result)
-        rows, columns = np.indices(self.geometry.image_shape, dtype=self.dtype)
+        rows, columns = np.indices(
+            self.geometry.image_shape, dtype=self.dtype, sparse=True
+        )
         radius = np.hypot(
             columns - self.geometry.origin[1],
             self.geometry.origin[0] - rows,
         )
         inside_count = int(np.count_nonzero(radius <= self.geometry.rmax))
 
-        if isinstance(self._grid, CartesianSamplingGrid):
-            reflected = self._grid.reflected_columns[self._grid.valid]
-            rounded = np.rint(reflected)
-            in_bounds = (
-                np.all(reflected == rounded)
-                and np.all(rounded >= 0)
-                and np.all(rounded < self.geometry.image_shape[1])
+        if reuse:
+            reporter = _make_progress_reporter(
+                "project", resolved_progress, total=inside_count
             )
-            if in_bounds:
-                reporter = _make_progress_reporter(
-                    "project", resolved_progress, total=inside_count
+            with reporter:
+                projected = _project_fitted_input(
+                    self._grid,
+                    resolved_result.fitted_input,
+                    self.legendre_orders,
+                    self.geometry,
+                    radius,
+                    resolved_n_jobs,
+                    reporter.advance,
                 )
-                with reporter:
-                    projected = np.zeros(
-                        self.geometry.image_shape,
-                        dtype=self.dtype,
-                    )
-                    valid = self._grid.valid
-                    image_rows = self._grid.rows[valid].astype(np.intp)
-                    image_columns = self._grid.columns[valid].astype(np.intp)
-                    reflected_columns = rounded.astype(np.intp)
-                    values = resolved_result.fitted_input[valid]
-                    projected[image_rows, image_columns] = values
-                    projected[image_rows, reflected_columns] = values
-                    reporter.advance(inside_count)
-                projected.setflags(write=False)
-                return projected
+            projected.setflags(write=False)
+            return projected
 
         total = self.legendre_orders.size * inside_count
         reporter = _make_progress_reporter("project", resolved_progress, total=total)

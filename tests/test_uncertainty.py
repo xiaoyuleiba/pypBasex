@@ -53,7 +53,7 @@ def test_impulses(sampling, origin, cut, dtype):
     model = basis.factorize(weights=rng.random(y.shape), fit_radius=(1, 3))
 
     def solve(image, **kwargs):
-        return model.transform(image, reconstruct=False, rcond=cut, **kwargs)
+        return model._transform(image, reconstruct=False, rcond=cut, **kwargs)
 
     v = rng.random(shape)
     plain = solve(x)
@@ -77,6 +77,7 @@ def test_impulses(sampling, origin, cut, dtype):
     window[2, 1:3] = 1
     b = rng.normal(size=h.shape)
     for w in (window, b, np.eye(h.size)[2].reshape(h.shape)):
+        assert_allclose(plain.adjoint(w).ravel(), t.T @ w.ravel(), atol=tol, rtol=tol)
         assert_allclose(np.sum(w * h), np.sum(x * u.adjoint(w)), atol=tol, rtol=tol)
         assert_allclose(
             u.linear_covariance(w, b), w.ravel() @ ref @ b.ravel(), atol=tol, rtol=tol
@@ -96,26 +97,24 @@ def model():
 
 
 @pytest.mark.parametrize(
-    "bad", [-1, np.nan, np.inf, "invalid", np.ones(81), np.zeros((8, 8)), 1j]
+    "bad", [-1, np.nan, np.inf, "poisson", None, 1, np.ones(81), np.zeros((9, 9)), 1j]
 )
 def test_invalid(model, bad):
     x = np.ones((9, 9))
-    with pytest.raises(ValueError):
-        model.transform(
-            x, variance=bad if isinstance(bad, (str, np.ndarray)) else bad * x
-        )
+    with pytest.raises(TypeError):
+        model.transform(x, variance=bad)
 
 
 def test_normalization(model):
     x = np.arange(81).reshape(9, 9) * 1e5
     with pytest.raises(ValueError):
-        model.transform(-x, variance="poisson")
-    r = model.transform(x, variance="poisson")
+        model.transform(-x, variance=True)
+    r = model.transform(x, variance=True)
     u = r.uncertainty
     assert u.beta_valid.all()
     assert_allclose(u.beta_snr, abs(r.harmonics[0]) / u.harmonics_std[0])
     assert_allclose(
-        u.harmonics_cov, model.transform(-x, variance=x).uncertainty.harmonics_cov
+        u.harmonics_cov, model._transform(-x, variance=x).uncertainty.harmonics_cov
     )
     assert_allclose(u.intensity_std, 4 * np.pi * r.radii**2 * u.harmonics_std[0])
     q, s = r.normalized_combination({1: 2, 3: -0.5})
@@ -148,8 +147,8 @@ def test_low_snr_preserves_normalized_uncertainties(model):
     x = np.arange(81).reshape(9, 9) * 1e5
     weights = {1: 2, 3: -0.5}
     scale = 1e-16
-    nominal = model.transform(x, variance=x)
-    low = model.transform(scale * x, variance=x)
+    nominal = model.transform(x, variance=True)
+    low = model._transform(scale * x, variance=x)
     assert low.uncertainty.beta_valid.all()
     assert (low.uncertainty.beta_snr < 5).all()
     assert_allclose(low.uncertainty.beta_snr, scale * nominal.uncertainty.beta_snr)
@@ -174,7 +173,7 @@ def test_beta_with_zero_and_tiny_denominators():
 
 def test_zero_denominator_normalization(model):
     x = np.zeros((9, 9))
-    result = model.transform(x, variance=np.ones_like(x))
+    result = model._transform(x, variance=np.ones_like(x))
     u = result.uncertainty
     assert not u.beta_valid.any()
     assert_allclose(u.beta_snr, 0)
@@ -189,7 +188,7 @@ def test_zero_denominator_normalization(model):
 def test_zero(orders):
     m = PBasexBasis((9, 9), legendre_orders=orders).prepare().factorize()
     x = np.ones((9, 9))
-    r = m.transform(x, variance=x * 0)
+    r = m._transform(x, variance=x * 0)
     assert not r.uncertainty.harmonics_std.any()
     if 0 not in orders:
         assert r.uncertainty.beta_cov is None
@@ -206,8 +205,8 @@ def test_loaded_model_and_scaling(model, tmp_path):
     model.save(path)
     loaded = PBasex.load(path)
     x = np.arange(81).reshape(9, 9) * 10000.0
-    a = model.transform(x, variance="poisson")
-    b = loaded.transform(4 * x, variance="poisson", uncertainty_block_size=3)
+    a = model.transform(x, variance=True)
+    b = loaded.transform(4 * x, variance=True, uncertainty_block_size=3)
     assert_allclose(b.harmonics, 4 * a.harmonics)
     assert_allclose(b.beta, a.beta)
     assert_allclose(b.uncertainty.harmonics_std, 2 * a.uncertainty.harmonics_std)
@@ -221,7 +220,7 @@ def test_loaded_model_and_scaling(model, tmp_path):
 def test_gaussian_draws(model):
     rng = np.random.default_rng(31)
     v = np.arange(81).reshape(9, 9) + 1.0
-    u = model.transform(v, variance=v).uncertainty
+    u = model.transform(v, variance=True).uncertainty
     samples = np.array(
         [
             model.transform(
@@ -249,10 +248,10 @@ def test_parallel_covariance(monkeypatch):
     x = np.random.default_rng(199).uniform(1.0, 5.0, shape)
     monkeypatch.setattr(uncertainty, "cpu_count", lambda: 4)
     actual = m.transform(
-        x, variance=x, reconstruct=False, uncertainty_block_size=2
+        x, variance=True, reconstruct=False, uncertainty_block_size=2
     ).uncertainty
     monkeypatch.setattr(uncertainty, "cpu_count", lambda: 1)
-    expected = m.transform(x, variance=x, reconstruct=False).uncertainty
+    expected = m.transform(x, variance=True, reconstruct=False).uncertainty
     assert_allclose(
         actual.harmonics_cov, expected.harmonics_cov, atol=1e-14, rtol=1e-12
     )
@@ -279,25 +278,22 @@ def test_block_range(model, block):
 @pytest.mark.parametrize("block", [np.int64(2), np.uint64(2)])
 def test_numpy_block_and_fractional_poisson(model, block):
     image = np.arange(81).reshape(9, 9) + 0.25
-    expected = model.transform(image, variance=image).uncertainty
+    expected = model.transform(image, variance=True).uncertainty
     actual = model.transform(
-        image, variance="poisson", uncertainty_block_size=block
+        image, variance=True, uncertainty_block_size=block
     ).uncertainty
     assert_allclose(
         actual.harmonics_cov, expected.harmonics_cov, atol=1e-13, rtol=1e-13
     )
 
 
-@pytest.mark.parametrize("poisson", [True, False], ids=["poisson", "explicit"])
 def test_uncertainty_progress(
     model: PBasex,
-    poisson: bool,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Report completed radii, including a partial final batch, when enabled."""
     image = np.arange(81).reshape(9, 9)
-    variance = "poisson" if poisson else image
     increments: list[int] = []
     advance = _ProgressReporter.advance
 
@@ -308,7 +304,7 @@ def test_uncertainty_progress(
 
     monkeypatch.setattr(_ProgressReporter, "advance", record_advance)
     result = model.transform(
-        image, variance=variance, uncertainty_block_size=2, progress=True
+        image, variance=True, uncertainty_block_size=2, progress=True
     )
     output = capsys.readouterr().err
     assert result.radii.size == 5
@@ -317,7 +313,7 @@ def test_uncertainty_progress(
     assert "uncertainty: 5/5 100%" in output
 
     quiet = model.transform(
-        image, variance=variance, uncertainty_block_size=2, progress=False
+        image, variance=True, uncertainty_block_size=2, progress=False
     )
     assert capsys.readouterr().err == ""
     assert result.uncertainty is not None and quiet.uncertainty is not None
@@ -328,14 +324,14 @@ def test_uncertainty_progress(
 
 def test_fortran_scatter_output(model, monkeypatch):
     image = np.arange(81).reshape(9, 9)
-    expected = model.transform(image, variance=image).uncertainty
+    expected = model.transform(image, variance=True).uncertainty
     multiply = csr_matrix.__matmul__
 
     def fortran_product(matrix, samples):
         return np.asfortranarray(multiply(matrix, samples))
 
     monkeypatch.setattr(csr_matrix, "__matmul__", fortran_product)
-    actual = model.transform(image, variance=image).uncertainty
+    actual = model.transform(image, variance=True).uncertainty
     assert_allclose(
         actual.harmonics_cov, expected.harmonics_cov, atol=1e-13, rtol=1e-13
     )
@@ -376,7 +372,7 @@ def test_mirror_covariance_asymmetric_counts(sampling, cut):
     m = basis.factorize(weights=rng.uniform(0.2, 1.0, shape), fit_radius=(1, 8))
     image = rng.poisson(np.linspace(2, 110, 21), size=(21, 21))
     u = m.transform(
-        image, variance="poisson", uncertainty_block_size=3, rcond=cut
+        image, variance=True, uncertainty_block_size=3, rcond=cut
     ).uncertainty
     op = u._operator
     assert op.shape == (21, 21)
@@ -393,7 +389,7 @@ def test_mirror_variance_single_column(model, column):
     """Include the physical edge and the spline endpoint at the mirror axis."""
     v = np.zeros((9, 9))
     v[:, column] = np.arange(1, 10)
-    u = model.transform(np.ones_like(v), variance=v).uncertainty
+    u = model._transform(np.ones_like(v), variance=v).uncertainty
     for radius in range(5):
         weights = np.zeros((5, 5))
         weights[:, radius] = np.arange(1, 6)
@@ -426,9 +422,44 @@ def test_mirror_standard_deviation_avoids_overflow(model):
     from pypbasex.uncertainty import _covariance_domain
 
     x = np.ones((9, 9))
-    op = model.transform(x, variance=x).uncertainty._operator
+    op = model.transform(x, variance=True).uncertainty._operator
     v = np.full_like(x, np.finfo(float).max)
     with np.errstate(over="raise"):
         _, root = _covariance_domain(op, v, 4.0)
     assert np.all(np.isfinite(root))
     assert_allclose(root[:, 1:] / np.sqrt(v[:, 5:]), np.sqrt(2.0))
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_signed_background_adjoint(compressed):
+    rng = np.random.default_rng(42)
+    signal = rng.poisson(30, (17, 17)).astype(float)
+    background = rng.poisson(50, signal.shape).astype(float)
+    a = 0.5
+    x = signal - a * background
+    assert x.min() < 0
+    model = (
+        PBasexBasis(x.shape, legendre_orders=[0, 2], n_theta=24)
+        .prepare(compressed=compressed)
+        .factorize()
+    )
+    result = model.transform(x, variance=False, output="spectra")
+    weights = np.zeros_like(result.harmonics)
+    weights[0, 2:6] = 4 * np.pi * result.radii[2:6] ** 2
+    g = result.adjoint(weights)
+    assert result.uncertainty is None and model._cache.kernel is None
+    assert not g.flags.writeable and g.shape == x.shape
+    assert g.dtype == np.float64
+    assert_allclose(np.sum(weights * result.harmonics), np.sum(g * x), rtol=1e-12)
+    v = signal + a**2 * background
+    expected = model._transform(x, variance=v).uncertainty.linear_variance(weights)
+    assert_allclose(np.sum(v * g**2), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("variance", [False, True])
+def test_result_adjoint_validates_weights(model, variance):
+    result = model.transform(np.eye(9), variance=variance)
+    w = np.ones_like(result.harmonics)
+    for invalid in [w.ravel(), w * 1j, w * np.nan, w * np.inf, w.astype(bool)]:
+        with pytest.raises(ValueError, match="weights"):
+            result.adjoint(invalid)

@@ -410,6 +410,10 @@ def test_invalid_result_input_is_rejected(
 @pytest.mark.parametrize(
     ("keyword", "value", "error", "message"),
     [
+        ("sampled_input", np.ones((1, 1, 1)), ValueError, "two-dimensional"),
+        ("sampled_input", np.full((2, 2), np.nan), ValueError, "finite"),
+        ("sampled_input", np.ones((2, 3)), ValueError, "shape"),
+        ("fitted_input", np.empty((0, 2)), ValueError, "one angle"),
         ("fitted_input", np.ones((1, 1, 1)), ValueError, "two-dimensional"),
         ("fitted_input", np.full((2, 2), np.nan), ValueError, "finite"),
     ],
@@ -435,3 +439,121 @@ def test_invalid_fitted_arrays_rejected(
 
     with pytest.raises(error, match=message):
         build_result(**arguments)
+
+
+@pytest.mark.parametrize(("sampling", "n_theta"), [("polar", 8), ("cartesian", 180)])
+def test_raw_polar_slice(sampling: str, n_theta: int) -> None:
+    """Evaluate orders 1 and 2 directly, including the angular limit at r=0."""
+    result = build_result(
+        geometry=DetectorGeometry.create((5, 5), rmax=2),
+        radial_centers=[1.0],
+        legendre_orders=[1, 2],
+        coefficients=[[2.0], [3.0]],
+        fwhm=2.0,
+        fitted_input=np.zeros((8 if sampling == "polar" else 5, 3)),
+        sampling=sampling,
+    )
+    cosine = np.cos(np.arange(n_theta) * np.pi / n_theta)[:, None]
+    expected = (2 * cosine + 3 * (3 * cosine**2 - 1) / 2) * [0.5, 1.0, 0.5]
+    assert result.sliced_polar.shape == (n_theta, 3)
+    assert not result.sliced_polar.flags.writeable
+    np.testing.assert_allclose(result.sliced_polar, expected, atol=1e-14, rtol=1e-14)
+    np.testing.assert_allclose(result.sliced_polar[0, 1:], result.sliced[1::-1, 2])
+
+
+@pytest.mark.parametrize("output", ["full", "spectra"])
+@pytest.mark.parametrize("variance", [False, True])
+def test_result_data_roundtrip(output, variance):
+    import pickle
+    from copy import deepcopy
+    from dataclasses import asdict
+
+    from pypbasex import PBasexBasis, tools
+
+    model = (
+        PBasexBasis((9, 9), legendre_orders=[0, 1], n_theta=12).prepare().factorize()
+    )
+    result = model.transform(np.eye(9), output=output, variance=variance, rcond=0.1)
+    restored = pickle.loads(pickle.dumps(result))
+    clone = deepcopy(result)
+    data = asdict(result)
+    assert not any(name.startswith("_") for name in data)
+    for name in ("original", "fitted_input", "sampled_input", "sliced", "sliced_polar"):
+        expected = getattr(result, name)
+        np.testing.assert_array_equal(data[name], expected)
+        for other in (clone, restored):
+            array = getattr(other, name)
+            assert not array.flags.writeable
+            assert not np.shares_memory(expected, array)
+            np.testing.assert_array_equal(array, expected)
+    weights = np.ones_like(result.harmonics)
+    np.testing.assert_allclose(clone.adjoint(weights), result.adjoint(weights))
+    pair = tools.pecd.paired_process(result, clone, variance=variance)
+    np.testing.assert_allclose(
+        pair.averaged_result.adjoint(weights), result.adjoint(weights)
+    )
+    with pytest.raises(ValueError, match="live transform model"):
+        tools.pecd.paired_process(restored, result)
+    if variance:
+        assert not restored.uncertainty.harmonics_std.flags.writeable
+        np.testing.assert_allclose(restored.adjoint(weights), result.adjoint(weights))
+    else:
+        with pytest.raises(ValueError, match="live transform model"):
+            restored.adjoint(weights)
+
+
+@pytest.mark.parametrize("output", ["full", "spectra"])
+def test_result_model_lifetime(output):
+    import gc
+    import weakref
+
+    from pypbasex import PBasexBasis
+
+    model = (
+        PBasexBasis((9, 9), legendre_orders=[0, 1], n_theta=12).prepare().factorize()
+    )
+    ref = weakref.ref(model)
+    result = model.transform(np.eye(9), output=output)
+    noisy = model.transform(np.eye(9), variance=True)
+    del model
+    gc.collect()
+    if output == "spectra":
+        assert ref() is not None
+        assert result.fitted_input.shape == (12, 5)
+        gc.collect()
+    assert ref() is None
+    with pytest.raises(ValueError, match="live transform model"):
+        result.adjoint(result.harmonics)
+    assert noisy.adjoint(noisy.harmonics).shape == (9, 9)
+
+
+def test_legacy_result_positional_uncertainty():
+    from pypbasex import PBasexBasis, PBasexResult
+
+    model = (
+        PBasexBasis((9, 9), legendre_orders=[0, 1], n_theta=12).prepare().factorize()
+    )
+    r = model.transform(np.eye(9), variance=True)
+    args = (
+        r.radii,
+        r.radial_centers,
+        r.legendre_orders,
+        r.coefficients,
+        r.harmonics,
+        r.intensity,
+        r.beta_orders,
+        r.beta,
+        r.fitted_input,
+        r.sliced,
+        r.sampling,
+        r.image_shape,
+        r.origin,
+        r.rmax,
+        r.axis_convention,
+        r.uncertainty,
+    )
+    legacy = PBasexResult(*args)
+    assert legacy.uncertainty is r.uncertainty
+    assert legacy.original is legacy.sampled_input is legacy.sliced_polar is None
+    with pytest.raises(TypeError):
+        PBasexResult(*args, r.original)

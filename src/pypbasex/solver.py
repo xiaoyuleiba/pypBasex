@@ -9,6 +9,7 @@ import numpy as np
 from numpy.linalg import svd
 from numpy.typing import ArrayLike, NDArray
 
+from pypbasex._result_state import readonly_state
 from pypbasex._validation import floating_dtype as _floating_dtype
 
 
@@ -27,6 +28,7 @@ def _readonly_copy(
     return result
 
 
+@readonly_state
 @dataclass(frozen=True, slots=True)
 class SVDFactors:
     """Hold economy SVD factors of the residual-weighted design matrix.

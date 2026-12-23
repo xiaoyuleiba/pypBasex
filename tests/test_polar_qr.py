@@ -29,12 +29,14 @@ def test_compressed_fit(orders, kind):
     assert (model.factors.angular is None) == (kind == "angular")
     ref = make(orders, False).factorize(**opts)
     for rcond in (0, 0.05):
-        kw = dict(variance="poisson", rcond=rcond, uncertainty_block_size=3)
+        kw = dict(variance=True, rcond=rcond, uncertainty_block_size=3)
         a = model.transform(image, output="spectra", **kw)
         b = ref.transform(image, **kw)
         for name in (
+            "sampled_input",
             "fitted_input",
             "sliced",
+            "sliced_polar",
             "coefficients",
             "harmonics",
             "intensity",
@@ -67,9 +69,9 @@ def test_lazy_and_serialization(tmp_path):
     model = basis.factorize(fit_radius=(2, 9))
     image = np.random.default_rng(2).random((21, 21))
     assert model.factors.u.shape[0] == 5 * 8
-    result = model.transform(image, output="spectra", variance="poisson")
+    result = model.transform(image, output="spectra", variance=True)
     repr(result)
-    for name in ("sliced", "fitted_input"):
+    for name in ("sliced_polar", "sliced", "fitted_input"):
         pending = object.__getattribute__(result, name)
         assert isinstance(pending, _DeferredImage) and pending.value is None
         value = getattr(result, name)
@@ -81,7 +83,7 @@ def test_lazy_and_serialization(tmp_path):
         PBasexBasis.load(tmp_path / "b").factorize(fit_radius=(2, 9)),
         PBasex.load(tmp_path / "m"),
     ]:
-        other = copy.transform(image, variance="poisson")
+        other = copy.transform(image, variance=True)
         assert_allclose(other.fitted_input, result.fitted_input, atol=1e-11)
         assert_allclose(
             other.uncertainty.harmonics_cov,
@@ -102,7 +104,7 @@ def test_cache_reuses_geometry_only(origin):
         (0.2, 1 << 24),
     ]:
         image = rng.random((21, 21))
-        kw = dict(variance=rng.random((21, 21)), rcond=rcond, uncertainty_block_size=3)
+        kw = dict(variance=True, rcond=rcond, uncertainty_block_size=3)
         a = model.transform(image, variance_cache_bytes=budget, **kw)
         b = model.transform(image, **kw)
         assert_allclose(
