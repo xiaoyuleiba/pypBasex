@@ -1,5 +1,52 @@
 # Release notes
 
+## 3.0.0 (2026-12-24)
+
+### Breaking changes and migration from 2.0.1
+
+* `transform(variance=...)` accepts only Python booleans. Omit the argument
+  or replace `None` with `False`. Replace `"poisson"` with `True` for independent
+  nonnegative counts. Explicit variance maps are no longer accepted.
+* For a signed image fit with `variance=False`, use `g = result.adjoint(w)`
+  and `np.sum(g**2 * pixel_variance)` for the variance of a weighted harmonic
+  sum under independent noise. See the [uncertainty chapter](docs/manual/en/uncertainty.rst).
+
+### Analysis and reconstruction
+
+* `tools.energy_spectrum()` converts radius to kinetic energy. Optional area
+  and minmax normalization rescale SDs with fixed offsets and divisors.
+  Fluctuations of the estimated normalization parameters are excluded.
+* `tools.pecd.lpecd()` combines fitted odd orders, including gaps.
+  `tools.pecd.paired_process()` normalizes independent exposures, propagates
+  fluctuations of both totals and keeps cross-order covariance. Use the same
+  live model and cutoff. The optional `calc_order` selects the LPECD terms.
+* Results expose read-only `original`, `sampled_input` and `sliced_polar`.
+  New fields are keyword-only. The positional `uncertainty` slot is unchanged.
+* `project_cartesian()` supports polar spline previews with `use_fitting=True`
+  and interpolates fractional Cartesian mirror columns. Use `project()` for
+  direct integration at fractional reflections.
+
+### Performance and result lifetime
+
+* Request angular QR with `prepare(compressed=True)`. Angularly varying
+  weights use native rows. `output="spectra"` defers fitted images and
+  requested slices. The first fit may take longer while building the stencil.
+* Set `variance_cache_bytes` on each fit to reuse a packed covariance kernel.
+  Insufficient budgets stream. `clear_variance_cache()` retains the stencil.
+  Each result keeps an original float64 copy costing 8 bytes per detector pixel.
+  See [timings and memory measurements](docs/research/3.0-performance.md).
+* Keep the model alive for pairing and adjoints without uncertainty.
+  A pending fitted image retains the model. Pickle, deep copy and dataclass
+  export evaluate deferred images. Pickle omits the model and its cache.
+  Stored uncertainty includes the operator for subsequent adjoint queries.
+
+### Compatibility and numerical checks
+
+* Reuse 2.0.1 float64 basis and model artifacts directly. Saving QR data
+  expands it to native rows readable in 2.0.1. Reloading uses native rows.
+* Regression checks cover both artifact directions, the original paper's
+  equations, signed background subtraction and paired Poisson simulations.
+
 ## 2.0.1 (2026-12-23)
 
 ### Bug fixes

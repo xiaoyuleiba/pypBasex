@@ -5,7 +5,7 @@ from pypbasex.basis_model import PBasexBasis
 from pypbasex.model import PBasex
 from pypbasex.result import PBasexResult
 
-__version__ = "2.0.1"
+__version__ = "3.0.0"
 
 __all__ = [
     "PBasexBasis",
