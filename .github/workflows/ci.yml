@@ -30,6 +30,21 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check .
 
+  typecheck:
+    name: Type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --dev --locked
+      - name: Check types with ty
+        run: uv run --locked --with ty ty check --python .venv src tests/test_typing.py
+      - name: Check types with pyright
+        run: uv run --locked --with pyright pyright --pythonpath .venv/bin/python src tests/test_typing.py
+
   minimum-dependencies:
     name: Minimum dependencies (Python 3.10)
     runs-on: ubuntu-latest
@@ -86,12 +101,18 @@ jobs:
           ref: bf6dacc88462bbb8f0335dd6d215e34f6b38670f
           path: build/baseline
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: d7d5081d2e8381ac862eef7b8bbc5448c171408c
+          path: build/baseline-3.0.0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
       - name: Verify both artifact directions and benchmark modes
         env:
           PYPBASEX_BASELINE_SRC: build/baseline/src
+          PYPBASEX_V3_SRC: build/baseline-3.0.0/src
         run: uv run --locked pytest tests/test_polar_workflows.py
       - name: Check propagation against Poisson trials and run small benchmarks
         run: |
