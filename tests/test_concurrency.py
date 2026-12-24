@@ -692,7 +692,9 @@ def test_concurrent_transforms_perform_one_physical_load_per_order(
         """
         try:
             barrier.wait()
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
         except Exception as exc:
             errors.append(exc)
 

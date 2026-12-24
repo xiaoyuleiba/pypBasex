@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
-from numbers import Real
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Sequence, TypeVar, cast, overload
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
+from pypbasex._progress import ProgressSetting
 from pypbasex._result_state import readonly_state
+from pypbasex._validation import RealScalar, positive_real
 from pypbasex._validation import floating_dtype as _floating_dtype
 from pypbasex.basis import gaussian_radial_basis, legendre_angular_basis
 from pypbasex.geometry import DetectorGeometry
@@ -24,7 +25,10 @@ _AXIS_CONVENTION = "theta from +y; x=column-cx; y=cy-row"
 _RECONSTRUCTION_BASIS_ELEMENTS = 1 << 20
 
 
-def _readonly(values: NDArray[np.generic]) -> NDArray[np.generic]:
+_Scalar = TypeVar("_Scalar", bound=np.generic)
+
+
+def _readonly(values: NDArray[_Scalar]) -> NDArray[_Scalar]:
     """Return a read-only copy of an array with the same shape and dtype.
 
     Use this for result fields that must stay independent of caller-owned arrays.
@@ -58,28 +62,28 @@ def _canonical_orders(
     return orders
 
 
-class _DeferredImage:
-    """Memoize a read-only image without retaining the model after evaluation."""
+class _DeferredArray:
+    """Memoize a read-only array without retaining the model after evaluation."""
 
-    def __init__(self, build):
+    def __init__(self, build: Callable[[], NDArray[np.float64]]) -> None:
         from threading import Lock
 
         self.lock = Lock()
-        self.build = build
-        self.value = None
+        self.build: Callable[[], NDArray[np.float64]] | None = build
+        self.value: NDArray[np.float64] | None = None
 
-    def get(self):
+    def get(self) -> NDArray[np.float64]:
         with self.lock:
             if self.build is not None:
                 self.value = _readonly(self.build())
                 self.build = None
-            return self.value
+            return cast(NDArray[np.float64], self.value)
 
 
 class _FitContext:
     """Keep live model references out of dataclass fields and serialized data."""
 
-    __slots__ = ("_model_ref", "_rcond")
+    __slots__ = ("_model_ref", "_rcond", "_paired")
 
     @property
     def _model(self) -> PBasex | None:
@@ -107,27 +111,23 @@ class PBasexResult(_FitContext):
         Expansion coefficients of the fitted radial basis.
     harmonics : ndarray, shape (n_orders, rmax + 1)
         Reconstructed Legendre components H_l(r).
-    intensity : ndarray or None
-        The radial yield 4*pi*r**2*H_0(r), or None if order zero was not fitted.
-    beta_orders, beta : ndarray or None
-        Nonzero orders and their H_l(r)/H_0(r) rows, respectively. Both are
-        None without order zero. Where H_0(r) is exactly zero, beta is zero
-        by convention, not a measured anisotropy.
+    intensity : ndarray
+        The radial yield 4*pi*r**2*H_0(r), raises ValueError without order zero.
+    beta_orders, beta : ndarray
+        Fitted orders and H_l(r)/H_0(r), with beta_0 fixed at one. Both raise
+        ValueError without order zero. Where H_0(r) is exactly zero, higher beta rows
+        are zero by convention, not a measured anisotropy.
     original : ndarray or None
         Read-only detector image before sampling, available after transform.
     sampled_input : ndarray
-        Unweighted average of both detector sides on the fitted_input grid,
+        Unweighted average of both detector sides on the native grid,
         before fit-radius selection. Cartesian values beyond rmax are zero.
-    fitted_input : ndarray
-        Fitted forward projection on the native grid; polar shape is
-        (n_theta, rmax + 1), Cartesian uses the right-half rectangle.
-    sliced_polar : ndarray or None
+    sliced_polar : ndarray
         Raw sum of H_l(r) P_l(cos(theta)) at all radii including zero.
         Shape (n_theta, rmax + 1), theta[i] = i*pi/n_theta. Cartesian
-        models use 180 angles. None if reconstruction was disabled.
-    sliced : ndarray or None
-        Inverse central slice of shape image_shape, zero outside rmax,
-        or None if reconstruction was disabled.
+        models use 180 angles.
+    sliced : ndarray
+        Inverse central slice of shape image_shape, zero outside rmax.
     sampling : {"polar", "cartesian"}
         Backend used for the result.
     image_shape : tuple of int
@@ -140,29 +140,54 @@ class PBasexResult(_FitContext):
         Identifier of the detector coordinate convention.
     """
 
-    radii: NDArray[np.floating]
-    radial_centers: NDArray[np.floating]
+    radii: NDArray[np.float64]
+    radial_centers: NDArray[np.float64]
     legendre_orders: NDArray[np.int64]
-    coefficients: NDArray[np.floating]
-    harmonics: NDArray[np.floating]
-    intensity: NDArray[np.floating] | None
-    beta_orders: NDArray[np.int64] | None
-    beta: NDArray[np.floating] | None
-    fitted_input: NDArray[np.floating] = field(repr=False)
-    sliced: NDArray[np.floating] | None = field(repr=False)
+    coefficients: NDArray[np.float64]
+    harmonics: NDArray[np.float64] = field(repr=False)
+    _intensity: NDArray[np.float64] | None = field(repr=False)
+    _beta_orders: NDArray[np.int64] | None
+    _beta: NDArray[np.float64] | None = field(repr=False)
+    sliced: NDArray[np.float64] = field(repr=False)
     sampling: str
     image_shape: tuple[int, int]
     origin: tuple[float, float]
     rmax: int
     axis_convention: str
-    uncertainty: Uncertainty | None = None
     original: NDArray | None = field(default=None, repr=False, kw_only=True)
-    sampled_input: NDArray[np.floating] | None = field(
+    sampled_input: NDArray[np.float64] | None = field(
         default=None, repr=False, kw_only=True
     )
-    sliced_polar: NDArray[np.floating] | None = field(
-        default=None, repr=False, kw_only=True
-    )
+    sliced_polar: NDArray[np.float64] = field(repr=False, kw_only=True)
+
+    @property
+    def intensity(self) -> NDArray[np.float64]:
+        """Return intensity for fits containing Legendre order zero."""
+        value = self._intensity
+        if value is None:
+            raise ValueError("intensity requires Legendre order zero")
+        return value
+
+    @property
+    def beta_orders(self) -> NDArray[np.int64]:
+        """Return beta_orders for fits containing Legendre order zero."""
+        value = self._beta_orders
+        if value is None:
+            raise ValueError("beta_orders requires Legendre order zero")
+        return value
+
+    @property
+    def beta(self) -> NDArray[np.float64]:
+        """Return beta for fits containing Legendre order zero."""
+        value = self._beta
+        if value is None:
+            raise ValueError("beta requires Legendre order zero")
+        return value
+
+    if TYPE_CHECKING:
+        # Installed by the slotted dataclass and readonly_state decorators.
+        def __getstate__(self) -> list[object]: ...
+        def __setstate__(self, state: list[object]) -> None: ...
 
     def __deepcopy__(self, memo):
         clone = type(self).__new__(type(self))
@@ -171,21 +196,36 @@ class PBasexResult(_FitContext):
         if self._model is not None:
             object.__setattr__(clone, "_model_ref", self._model_ref)
             object.__setattr__(clone, "_rcond", self._rcond)
+            object.__setattr__(clone, "_paired", getattr(self, "_paired", False))
         return clone
+
+    def compute_uncertainty(
+        self, *, block_size: int | np.integer = 1, progress: ProgressSetting = "auto"
+    ) -> Uncertainty:
+        """Propagate independent Poisson counts in batches of block_size radii.
+
+        Return a separate report with named standard deviation and covariance arrays.
+        Retain the model while computing the report.
+        """
+        if getattr(self, "_paired", False):
+            raise ValueError(
+                "normalized PECD images require paired_process with both exposure reports"
+            )
+        model = self._model
+        if model is None or self.original is None:
+            raise ValueError("uncertainty requires the live transform model and counts")
+        return model._propagate(self, self.original, block_size, progress)
 
     def adjoint(self, weights: ArrayLike) -> NDArray[np.float64]:
         """Return the read-only detector gradient of sum(weights * harmonics).
 
         Supply finite real weights of shape (n_orders, rmax + 1). The output
-        has image_shape in detector (row, column) order. With variance=False
-        keep the original model alive. A pickled result needs stored uncertainty
-        for this operation. No Poisson assumption is required.
+        has image_shape in detector (row, column) order. Keep the original model alive.
+        No Poisson assumption is required.
         """
-        if self.uncertainty is not None:
-            return self.uncertainty.adjoint(weights)
         model = self._model
         if model is None:
-            raise ValueError("adjoint requires the live transform model or uncertainty")
+            raise ValueError("adjoint requires the live transform model")
         op = _make_adjoint(
             self,
             model._grid,
@@ -199,19 +239,15 @@ class PBasexResult(_FitContext):
 
     def __getattribute__(self, name):
         value = object.__getattribute__(self, name)
-        if name in ("fitted_input", "sliced", "sliced_polar") and isinstance(
-            value, _DeferredImage
-        ):
+        if name in (
+            "harmonics",
+            "_intensity",
+            "_beta",
+            "sliced",
+            "sliced_polar",
+        ) and isinstance(value, _DeferredArray):
             return value.get()
         return value
-
-    def normalized_combination(
-        self, weights: Mapping[int, Real]
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Return sum(w_l H_l)/H_0 and delta SD by radius, keyed by degree."""
-        if self.uncertainty is None:
-            raise ValueError("transform requires variance for uncertainty")
-        return self.uncertainty.normalized_combination(weights)
 
 
 def build_result(
@@ -220,15 +256,14 @@ def build_result(
     radial_centers: ArrayLike,
     legendre_orders: Sequence[int] | NDArray[np.integer],
     coefficients: ArrayLike,
-    fwhm: Real,
-    fitted_input: ArrayLike,
+    fwhm: RealScalar,
+    lazy: bool = True,
     sampled_input: ArrayLike | None = None,
     sampling: str,
-    reconstruct: bool = True,
-    dtype: object = np.float64,
+    dtype: DTypeLike = np.float64,
     advance: Callable[[int], None] | None = None,
 ) -> PBasexResult:
-    """Reconstruct radial quantities and optionally both inverse slices.
+    """Reconstruct radial quantities and both inverse slices.
 
     Parameters
     ----------
@@ -244,12 +279,10 @@ def build_result(
         Positive Gaussian full width at half maximum in pixels.
     sampled_input : array-like or None, optional
         Native samples before weighting. Omit for coefficient-only results.
-    fitted_input : array-like
-        Finite two-dimensional fitted input on the caller's native grid.
+    lazy : bool, optional
+        Evaluate derived arrays on first access.
     sampling : {"polar", "cartesian"}
         Native solver backend, recorded in the result.
-    reconstruct : bool, optional
-        Produce the Cartesian and polar inverse central slices (default True).
     dtype : dtype-like, optional
         Only float64 is supported.
     advance : callable or None, optional
@@ -262,11 +295,12 @@ def build_result(
     """
     if not isinstance(geometry, DetectorGeometry):
         raise TypeError("geometry must be a DetectorGeometry")
-    if type(reconstruct) is not bool:
-        raise TypeError("reconstruct must be a Boolean")
+    if type(lazy) is not bool:
+        raise TypeError("lazy must be a Boolean")
     if sampling not in ("polar", "cartesian"):
         raise ValueError("sampling must be 'polar' or 'cartesian'")
     resolved_dtype = _floating_dtype(dtype)
+    fwhm = positive_real(fwhm, name="fwhm")
     centers = np.asarray(radial_centers, dtype=resolved_dtype)
     if centers.ndim != 1:
         raise ValueError("radial_centers must be one-dimensional")
@@ -284,63 +318,40 @@ def build_result(
     if not np.all(np.isfinite(coefficient_values)):
         raise ValueError("coefficients must contain only finite values")
 
-    # --- Validate fitted_input ---
-    if isinstance(fitted_input, _DeferredImage):
-        resolved_fitted = fitted_input
-    else:
-        resolved_fitted = np.asarray(fitted_input, dtype=resolved_dtype)
-        if resolved_fitted.ndim != 2:
-            raise ValueError("fitted_input must be two-dimensional")
-        if not np.all(np.isfinite(resolved_fitted)):
-            raise ValueError("fitted_input must contain only finite values")
-
-        resolved_fitted = _readonly(resolved_fitted)
-
     if sampled_input is not None:
         sampled_input = np.asarray(sampled_input, dtype=resolved_dtype)
         if sampled_input.ndim != 2 or not np.all(np.isfinite(sampled_input)):
             raise ValueError("sampled_input must be finite and two-dimensional")
-        if (
-            not isinstance(resolved_fitted, _DeferredImage)
-            and sampled_input.shape != resolved_fitted.shape
-        ):
-            raise ValueError("sampled_input must match fitted_input shape")
+        if sampling == "polar" and sampled_input.shape[1] != geometry.rmax + 1:
+            raise ValueError("sampled_input shape must cover all integer radii")
         sampled_input = _readonly(sampled_input)
 
     update = advance if advance is not None else lambda completed: None
 
     radii = np.arange(geometry.rmax + 1, dtype=resolved_dtype)
-    radial_basis = gaussian_radial_basis(
-        radii,
-        centers,
-        fwhm=fwhm,
-        dtype=resolved_dtype,
-    )
-    harmonics = coefficient_values @ radial_basis
+    coefficient_values = _readonly(coefficient_values)
+    centers = _readonly(centers)
+    orders = _readonly(orders)
 
-    zero_rows = np.flatnonzero(orders == 0)
-    if zero_rows.size == 0:
-        intensity = None
-        beta_orders = None
-        beta = None
-    else:
-        zero_row = int(zero_rows[0])
-        isotropic = harmonics[zero_row]
-        intensity = (resolved_dtype.type(4.0 * np.pi) * radii**2 * isotropic).astype(
-            resolved_dtype, copy=False
+    def make_harmonics():
+        return coefficient_values @ gaussian_radial_basis(
+            radii, centers, fwhm=fwhm, dtype=resolved_dtype
         )
-        beta_mask = orders != 0
-        beta_orders = orders[beta_mask]
-        beta = np.zeros(
-            (np.count_nonzero(beta_mask), radii.size),
-            dtype=resolved_dtype,
-        )
-        np.divide(
-            harmonics[beta_mask],
-            isotropic[np.newaxis, :],
-            out=beta,
-            where=isotropic[np.newaxis, :] != 0.0,
-        )
+
+    harmonics = _DeferredArray(make_harmonics)
+
+    def make_beta():
+        h = harmonics.get()
+        beta = np.zeros_like(h)
+        beta[0] = 1
+        np.divide(h[1:], h[0], out=beta[1:], where=h[0] != 0)
+        return beta
+
+    intensity = beta_orders = beta = None
+    if orders[0] == 0:
+        beta_orders = orders
+        intensity = _DeferredArray(lambda: 4 * np.pi * radii**2 * harmonics.get()[0])
+        beta = _DeferredArray(make_beta)
 
     def make_slice():
         rows, columns = np.indices(geometry.image_shape, dtype=resolved_dtype)
@@ -381,46 +392,47 @@ def build_result(
             update(int(selected.size))
         return sliced_flat.reshape(geometry.image_shape)
 
-    sliced = sliced_polar = None
-    if reconstruct:
-        n_theta = 180
-        if sampling == "polar":
-            if sampled_input is not None:
-                n_theta = sampled_input.shape[0]
-            elif isinstance(resolved_fitted, _DeferredImage):
-                raise ValueError("deferred polar fits require sampled_input")
-            else:
-                n_theta = resolved_fitted.shape[0]
-            if n_theta == 0:
-                raise ValueError("polar reconstruction requires at least one angle")
+    n_theta = 180
+    if sampling == "polar":
+        if sampled_input is not None:
+            n_theta = sampled_input.shape[0]
+        if n_theta == 0:
+            raise ValueError("polar reconstruction requires at least one angle")
 
-        def make_polar_slice():
-            theta = np.arange(n_theta, dtype=resolved_dtype) * (np.pi / n_theta)
-            angular = legendre_angular_basis(
-                np.cos(theta), orders.tolist(), dtype=resolved_dtype
-            )
-            return angular.T @ harmonics
+    def make_polar_slice():
+        theta = np.arange(n_theta, dtype=resolved_dtype) * (np.pi / n_theta)
+        angular = legendre_angular_basis(
+            np.cos(theta), orders.tolist(), dtype=resolved_dtype
+        )
+        return angular.T @ harmonics.get()
 
-        if isinstance(fitted_input, _DeferredImage):
-            sliced_polar = _DeferredImage(make_polar_slice)
-            sliced = _DeferredImage(make_slice)
-        else:
-            sliced_polar = _readonly(make_polar_slice())
-            sliced = _readonly(make_slice())
+    sliced_polar = _DeferredArray(make_polar_slice)
+    sliced = _DeferredArray(make_slice)
+
+    # PBasexResult.__getattribute__ exposes the resolved array in either mode.
+    @overload
+    def resolve(value: _DeferredArray) -> NDArray[np.float64]: ...
+
+    @overload
+    def resolve(value: None) -> None: ...
+
+    def resolve(value: _DeferredArray | None) -> NDArray[np.float64] | None:
+        return cast(
+            NDArray[np.float64] | None, value if lazy or value is None else value.get()
+        )
 
     return PBasexResult(
         radii=_readonly(radii),
-        radial_centers=_readonly(centers),
-        legendre_orders=_readonly(orders),
-        coefficients=_readonly(coefficient_values),
-        harmonics=_readonly(harmonics),
-        intensity=None if intensity is None else _readonly(intensity),
-        beta_orders=None if beta_orders is None else _readonly(beta_orders),
-        beta=None if beta is None else _readonly(beta),
+        radial_centers=centers,
+        legendre_orders=orders,
+        coefficients=coefficient_values,
+        harmonics=resolve(harmonics),
+        _intensity=resolve(intensity),
+        _beta_orders=None if beta_orders is None else _readonly(beta_orders),
+        _beta=resolve(beta),
         sampled_input=sampled_input,
-        fitted_input=resolved_fitted,
-        sliced=sliced,
-        sliced_polar=sliced_polar,
+        sliced=resolve(sliced),
+        sliced_polar=resolve(sliced_polar),
         sampling=sampling,
         image_shape=geometry.image_shape,
         origin=geometry.origin,

@@ -8,17 +8,18 @@ import shutil
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
-from numbers import Real
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Iterable, Literal, Protocol, Sequence, cast
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.sparse import csr_array, load_npz, save_npz
 
 from pypbasex._artifact_io import (
+    BasisMetadata,
     atomic_publish,
     freeze_grid_arrays,
+    load_angular,
     load_metadata_json,
     sha256_hex,
     strict_load_cartesian_grid,
@@ -27,6 +28,7 @@ from pypbasex._artifact_io import (
     validate_artifact_metadata,
     validate_canonical_legendre_orders,
     verify_digests,
+    write_angular,
     write_cartesian_grid_files,
     write_metadata_json,
     write_polar_grid_files,
@@ -36,6 +38,7 @@ from pypbasex._progress import (
     _make_progress_reporter,
     _validate_progress,
 )
+from pypbasex._validation import RealScalar, validate_n_jobs
 from pypbasex._validation import (
     finite_real as _finite_real,
 )
@@ -45,7 +48,6 @@ from pypbasex._validation import (
 from pypbasex._validation import (
     positive_real as _positive_real,
 )
-from pypbasex._validation import validate_n_jobs
 from pypbasex.basis import canonicalize_legendre_orders, radial_centers
 from pypbasex.errors import (
     PBasexArtifactFormatError,
@@ -62,6 +64,15 @@ from pypbasex.projection import (
 )
 from pypbasex.sampling import CartesianSamplingGrid, cartesian_sampling_grid
 from pypbasex.solver import SVDFactors, factorize_weighted
+
+if TYPE_CHECKING:
+    from joblib import Parallel
+
+
+class _ParallelFactory(Protocol):
+    """Joblib accepts integer batch sizes in addition to its string default."""
+
+    def __call__(self, *, n_jobs: int, return_as: str, batch_size: int) -> Parallel: ...
 
 
 def _write_basis_artifact(
@@ -80,11 +91,6 @@ def _write_basis_artifact(
     projected = basis._projected
     grid = basis._grid
     assert projected is not None and grid is not None
-    if basis._angular is not None:
-        projected = {
-            l_: expand_block(block, basis._angular) for l_, block in projected.items()
-        }
-
     target_dir.mkdir(parents=True, exist_ok=True)
     digests: dict[str, str] = {}
 
@@ -114,6 +120,7 @@ def _write_basis_artifact(
     from pypbasex._artifact_io import _build_arrays_entry
 
     arrays: dict[str, object] = {}
+    write_angular(target_dir, basis._angular, digests, arrays)
     arrays["radial_centers.npy"] = _build_arrays_entry("vector", basis.radial_centers)
     if isinstance(grid, PolarSamplingGrid):
         for name in ("radii", "theta", "rows", "columns_positive", "columns_negative"):
@@ -142,14 +149,14 @@ def _write_basis_artifact(
         rel = f"projected/order_{order}.npz"
         arrays[rel] = {
             "layout": "csr",
-            "shape": list(csr.shape),
+            "shape": list(cast(tuple[int, int], csr.shape)),
             "dtype": csr.dtype.str,
             "finite": True,
             "nnz": int(csr.nnz),
         }
 
     metadata: dict[str, object] = {
-        "schema_version": schema_version,
+        "schema_version": schema_version + int(basis._angular is not None),
         "package_version": __version__,
         "artifact_kind": "basis",
         "sampling": basis.sampling,
@@ -194,6 +201,7 @@ def _write_basis_artifact_from_disk(
     target_dir.mkdir(parents=True, exist_ok=True)
     digests: dict[str, str] = {}
     arrays: dict[str, object] = {}
+    write_angular(target_dir, basis._angular, digests, arrays)
 
     # Write radial_centers.npy from in-memory validated array
     centers_path = target_dir / "radial_centers.npy"
@@ -250,14 +258,14 @@ def _write_basis_artifact_from_disk(
         basis._validate_order_array(order_int, csr)
         arrays[rel] = {
             "layout": "csr",
-            "shape": list(csr.shape),
+            "shape": list(cast(tuple[int, int], csr.shape)),
             "dtype": csr.dtype.str,
             "finite": True,
             "nnz": int(csr.nnz),
         }
 
     metadata: dict[str, object] = {
-        "schema_version": schema_version,
+        "schema_version": schema_version + int(basis._angular is not None),
         "package_version": __version__,
         "artifact_kind": "basis",
         "sampling": basis.sampling,
@@ -431,12 +439,12 @@ def _parallel_worker(
     col_stop: int,
     fpath: str,
     sampling: str,
-    grid: object,
-    centers: NDArray[np.floating],
+    grid: PolarSamplingGrid | CartesianSamplingGrid,
+    centers: NDArray[np.float64],
     fwhm: float,
     projection_step: float,
     projection_cutoff: float,
-    dtype: object,
+    dtype: DTypeLike,
 ) -> int:
     """Joblib worker: compute projection columns [col_start:col_stop) for one order.
 
@@ -491,7 +499,9 @@ def _parallel_worker(
 def expand_block(block: csr_array, q: NDArray) -> csr_array:
     """Expand a compressed block for legacy artifacts or angle-dependent weights."""
     return csr_array(
-        (q @ block.toarray().reshape(q.shape[1], -1)).reshape(-1, block.shape[1])
+        (q @ block.toarray().reshape(q.shape[1], -1)).reshape(
+            -1, cast(tuple[int, int], block.shape)[1]
+        )
     )
 
 
@@ -519,12 +529,12 @@ def _polar_moment_csr(
 
 
 def _make_weights(
-    weights: NDArray[np.floating] | None,
+    weights: ArrayLike | None,
     *,
     shape: tuple[int, int],
     valid: NDArray[np.bool_] | None,
     dtype: np.dtype[np.float64],
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Construct a validated weight array in native grid order.
 
     Create unit weights when ``weights`` is None, otherwise copy a finite,
@@ -621,13 +631,13 @@ class PBasexBasis:
         *,
         legendre_orders: Sequence[int] | None = None,
         sampling: str = "polar",
-        dtype: object = np.float64,
-        fwhm: Real = 2.0,
+        dtype: DTypeLike = np.float64,
+        fwhm: RealScalar = 2.0,
         radial_step: int = 2,
         n_theta: int = 180,
-        projection_step: Real = 0.1,
-        projection_cutoff: Real = 10.0,
-        origin: Sequence[Real] | None = None,
+        projection_step: RealScalar = 0.1,
+        projection_cutoff: RealScalar = 10.0,
+        origin: Sequence[RealScalar] | None = None,
         rmax: int | None = None,
     ) -> None:
         """Validate geometry and basis settings without computing the projection.
@@ -725,7 +735,7 @@ class PBasexBasis:
         self.projection_step = resolved_projection_step
         self.projection_cutoff = resolved_projection_cutoff
         self._state = _BasisState.CONFIGURED
-        self._angular = None
+        self._angular: NDArray[np.float64] | None = None
         self._projected: dict[int, csr_array] | None = None
         self._projected_loaded: dict[int, csr_array] = {}
         self._grid: PolarSamplingGrid | CartesianSamplingGrid | None = None
@@ -791,11 +801,12 @@ class PBasexBasis:
                 count, min(count, 2 * _effective_n_jobs(n_jobs))
             )
             with parallel_config(backend="loky", inner_max_num_threads=1):
-                with Parallel(
+                with cast(_ParallelFactory, Parallel)(
                     n_jobs=n_jobs, return_as="generator_unordered", batch_size=1
                 ) as parallel:
-                    for start, stop, block in parallel(
-                        delayed(integrate)(a, b) for a, b in ranges
+                    for start, stop, block in cast(
+                        Iterable[tuple[int, int, NDArray[np.float64]]],
+                        parallel(delayed(integrate)(a, b) for a, b in ranges),
                     ):
                         moments[:, :, start:stop] = block
                         advance((stop - start) * len(orders))
@@ -954,7 +965,7 @@ class PBasexBasis:
 
             projected: dict[int, csr_array] = {}
             with parallel_config(backend="loky", inner_max_num_threads=1):
-                with Parallel(
+                with cast(_ParallelFactory, Parallel)(
                     n_jobs=n_jobs,
                     return_as="generator_unordered",
                     batch_size=1,
@@ -977,7 +988,7 @@ class PBasexBasis:
                     )
                     # Consume the unordered generator immediately so each
                     # finished task advances progress before the queue ends.
-                    for completed in completed_chunks:
+                    for completed in cast(Iterable[int], completed_chunks):
                         on_columns_completed(completed)
 
             # Assemble CSR arrays in canonical Legendre order.
@@ -1006,7 +1017,7 @@ class PBasexBasis:
         *,
         n_jobs: int | None = None,
         acceleration: bool = True,
-        compressed: bool = False,
+        compressed: bool | Literal["auto"] = "auto",
         progress: ProgressSetting = "auto",
     ) -> PBasexBasis:
         """Compute the projected basis and return this instance in the ready state.
@@ -1016,11 +1027,11 @@ class PBasexBasis:
         n_jobs : int or None, optional
             None and 1 run serially. Other nonzero built-in integers use
             Joblib worker semantics, including negative values.
-        compressed : bool, optional
-            Store projected moments in an orthonormal angular basis. Requires
-            accelerated polar preparation with at least 16 angles and orders
-            through four. Choose on first preparation. Saving expands to the
-            existing artifact format. Angle-dependent weights use dense SVD.
+        compressed : {"auto", True, False}, optional
+            On first preparation, "auto" uses angular QR compression for
+            accelerated polar sampling with at least 16 angles and orders
+            through four. True requires those conditions. False keeps native
+            rows. Angle-dependent weights expand to native rows. Saving preserves QR.
         acceleration : bool, optional
             By default, optimize float64 polar preparation for at least 16 angles
             and orders 0 through 4. Multiple orders share shifted radial
@@ -1041,19 +1052,23 @@ class PBasexBasis:
         without recomputing. Concurrent calls share one preparation with the
         leader's execution settings. A failed preparation can be retried.
         """
-        if type(compressed) is not bool:
-            raise TypeError("compressed must be a bool")
-        if compressed and (
-            not acceleration
-            or self.sampling != "polar"
-            or self.n_theta < 16
-            or max(self.legendre_orders) > 4
-        ):
-            raise ValueError(
-                "compressed preparation requires accelerated polar sampling, n_theta >= 16 and orders <= 4"
-            )
         if type(acceleration) is not bool:
             raise TypeError("acceleration must be a bool")
+        accelerated = (
+            acceleration
+            and self.sampling == "polar"
+            and self.n_theta >= 16
+            and int(self.legendre_orders[-1]) <= 4
+        )
+        if isinstance(compressed, str) and compressed == "auto":
+            compressed = accelerated
+        elif type(compressed) is not bool:
+            raise TypeError("compressed must be a bool or 'auto'")
+        if compressed and not accelerated:
+            raise ValueError(
+                "compressed preparation requires accelerated polar sampling, "
+                "n_theta >= 16 and orders <= 4"
+            )
         resolved_progress = _validate_progress(progress)
         resolved_n_jobs = validate_n_jobs(n_jobs)
 
@@ -1092,12 +1107,6 @@ class PBasexBasis:
         )
         try:
             with reporter:
-                accelerated = (
-                    acceleration
-                    and self.sampling == "polar"
-                    and self.n_theta >= 16
-                    and np.max(self.legendre_orders) <= 4
-                )
                 if compressed:
                     projected, grid = self._prepare_polar_moments(
                         resolved_n_jobs, reporter.advance, True
@@ -1147,7 +1156,7 @@ class PBasexBasis:
         legendre_orders: Sequence[int] | None = None,
         radial_center_range: tuple[float, float] | None = None,
         fit_radius: tuple[float, float] | None = None,
-        weights: NDArray[np.floating] | None = None,
+        weights: ArrayLike | None = None,
         *,
         progress: ProgressSetting = "auto",
     ) -> PBasex:
@@ -1194,11 +1203,11 @@ class PBasexBasis:
         if self._state is not _BasisState.READY:
             raise PBasexBasisNotPreparedError("call prepare() before factorize()")
         # Resolve projected source: in-memory or disk-lazy
-        projected_source: dict[int, csr_array]
+        projected_source: dict[int, csr_array] | PBasexBasis
         if self._projected is not None:
             projected_source = self._projected
         elif self._loaded_from is not None:
-            projected_source = self  # type: ignore[assignment]  # __getitem__ via _load_order
+            projected_source = self
         else:
             raise RuntimeError("ready basis missing internal state")
 
@@ -1301,10 +1310,10 @@ class PBasexBasis:
             cart_grid = grid
             assert isinstance(cart_grid, CartesianSamplingGrid)
             if fit_radius is None:
-                row_mask = cart_grid.valid
+                row_mask_2d = cart_grid.valid
             else:
                 r_min, r_max = fit_radius
-                row_mask = (
+                row_mask_2d = (
                     cart_grid.valid
                     & (cart_grid.radii >= r_min)
                     & (cart_grid.radii <= r_max)
@@ -1315,13 +1324,13 @@ class PBasexBasis:
                 valid=cart_grid.valid,
                 dtype=resolved_dtype,
             )
-            solver_weights = solver_weights_2d[row_mask]
+            solver_weights = solver_weights_2d[row_mask_2d]
             if solver_weights.size == 0 or not np.any(solver_weights > 0):
                 raise ValueError(
                     "selection must retain at least one positive-weight solver row"
                 )
             valid_flat = cart_grid.valid.ravel()
-            row_selector = row_mask.ravel()[valid_flat]
+            row_selector = row_mask_2d.ravel()[valid_flat]
             flat_row_mask_final = None if fit_radius is None else row_selector
 
         # --- expensive: load CSR orders, assemble design, SVD ---
@@ -1342,13 +1351,13 @@ class PBasexBasis:
                     q = None
             design_blocks = []
             model_projected: dict[int, csr_array] = {}
-            for order in selected_orders:
+            for order in cast(Iterable[int], selected_orders):
                 if self._loaded_from is not None and order not in (
                     self._projected or {}
                 ):
                     source_csr = self._load_order(order)
                 else:
-                    source_csr = projected_source[order]
+                    source_csr = cast(dict[int, csr_array], projected_source)[order]
                 # Independent full-native CSR copy for the model
                 selected_csr = source_csr[:, center_mask].copy()
                 if self._angular is not None and q is None:
@@ -1364,7 +1373,7 @@ class PBasexBasis:
                 design_blocks.append(
                     solver_csr.toarray().astype(resolved_dtype, copy=False)
                 )
-            design = np.concatenate(design_blocks, axis=1)  # type: ignore[call-overload]
+            design = np.concatenate(design_blocks, axis=1)
 
             if design.shape[0] == 0 or design.shape[1] == 0:
                 raise ValueError(
@@ -1465,9 +1474,9 @@ class PBasexBasis:
         if not source.is_dir():
             raise FileNotFoundError(f"basis artifact not found: {path}")
 
-        metadata = load_metadata_json(source / "metadata.json")
+        raw_metadata = load_metadata_json(source / "metadata.json")
         validate_artifact_metadata(
-            metadata,
+            raw_metadata,
             expected_kind="basis",
             required_keys=(
                 "schema_version",
@@ -1484,8 +1493,9 @@ class PBasexBasis:
                 "projection_cutoff",
                 "digests",
             ),
-            schema_version=cls._SCHEMA_VERSION,
+            schema_version=(cls._SCHEMA_VERSION, cls._SCHEMA_VERSION + 1),
         )
+        metadata = cast(BasisMetadata, raw_metadata)
 
         # --- Validate sampling before deriving file manifests ---
         _sampling = metadata.get("sampling")
@@ -1512,11 +1522,10 @@ class PBasexBasis:
             validate_digest_manifest,
         )
 
-        validate_digest_manifest(
-            stored_digests_raw,
-            basis_required_files(_sampling, metadata["legendre_orders"]),
-        )
-        # Now verify content
+        required_files = basis_required_files(_sampling, metadata["legendre_orders"])
+        if metadata["schema_version"] == cls._SCHEMA_VERSION + 1:
+            required_files.add("angular.npy")
+        validate_digest_manifest(stored_digests_raw, required_files)
         verify_digests(source, stored_digests_raw)
 
         # --- Validate arrays schema ---
@@ -1524,7 +1533,6 @@ class PBasexBasis:
         if not isinstance(arrays_meta, dict):
             raise PBasexArtifactFormatError("metadata must contain an 'arrays' object")
         # Require exact match with required file set
-        required_files = basis_required_files(_sampling, metadata["legendre_orders"])
         actual_array_keys = set(arrays_meta.keys())
         if actual_array_keys != required_files:
             missing = required_files - actual_array_keys
@@ -1638,7 +1646,9 @@ class PBasexBasis:
                 dtype=resolved_dtype,
             )
 
-        object.__setattr__(instance, "_angular", None)
+        object.__setattr__(
+            instance, "_angular", load_angular(source, arrays_meta, grid, orders)
+        )
         object.__setattr__(instance, "_projected", None)
         object.__setattr__(instance, "_projected_loaded", {})
         object.__setattr__(instance, "_grid", grid)
@@ -1667,9 +1677,13 @@ class PBasexBasis:
 
         expected_cols = len(self.radial_centers)
         if self.sampling == "polar":
-            expected_rows = self.n_theta * (self.geometry.rmax + 1)
+            expected_rows = (
+                self.n_theta if self._angular is None else self._angular.shape[1]
+            ) * (self.geometry.rmax + 1)
         else:
-            expected_rows = int(np.count_nonzero(self._grid.valid))
+            expected_rows = int(
+                np.count_nonzero(cast(CartesianSamplingGrid, self._grid).valid)
+            )
             if expected_rows == 0:
                 raise PBasexArtifactFormatError("grid has no valid Cartesian rows")
         expected_shape = (expected_rows, expected_cols)

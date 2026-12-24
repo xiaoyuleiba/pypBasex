@@ -2346,7 +2346,7 @@ class TestJoblibParallel:
             rmax=3,
             n_theta=angles,
             radial_step=2,
-        ).prepare(n_jobs=2, acceleration=True)
+        ).prepare(n_jobs=2, acceleration=True, compressed=False)
 
         assert submitted_orders == [tuple(orders)]
         assert parallel_constructor_calls == [
@@ -2984,7 +2984,7 @@ def test_polar_moments_match_direct_quadrature(orders, step):
         projection_step=step,
         fwhm=1.7,
         radial_step=3,
-    ).prepare(acceleration=True)
+    ).prepare(acceleration=True, compressed=False)
     grid = basis._grid
     for order in orders:
         # Small batches bypass the angular interpolation fast path.
@@ -3075,7 +3075,7 @@ def test_acceleration_dispatch_and_equivalence(monkeypatch, jobs: int) -> None:
         radial_step=3,
         projection_step=0.07,
     )
-    accelerated = PBasexBasis(**cfg).prepare(n_jobs=jobs)
+    accelerated = PBasexBasis(**cfg).prepare(n_jobs=jobs, compressed=False)
 
     def forbidden(*args, **kwargs):
         pytest.fail("unexpected accelerated preparation")

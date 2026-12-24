@@ -7,9 +7,10 @@ from numbers import Real
 
 import numpy as np
 from numpy.linalg import svd
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
 from pypbasex._result_state import readonly_state
+from pypbasex._validation import RealScalar
 from pypbasex._validation import floating_dtype as _floating_dtype
 
 
@@ -17,7 +18,7 @@ def _readonly_copy(
     values: ArrayLike,
     *,
     dtype: np.dtype[np.float64],
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Copy array-like values to the requested floating dtype and freeze them.
 
     Return a new, read-only ndarray with the original shape, independent of the
@@ -53,12 +54,12 @@ class SVDFactors:
     ``factorize_weighted()`` are read-only.
     """
 
-    u: NDArray[np.floating]
-    s: NDArray[np.floating]
-    vh: NDArray[np.floating]
-    weights: NDArray[np.floating]
+    u: NDArray[np.float64]
+    s: NDArray[np.float64]
+    vh: NDArray[np.float64]
+    weights: NDArray[np.float64]
     # Q maps compressed angular rows back to the original sampling grid.
-    angular: NDArray[np.floating] | None = None
+    angular: NDArray[np.float64] | None = None
 
     def expand(self, rows: NDArray) -> NDArray:
         """Lift (angular modes * radii, batch) to native sample rows."""
@@ -71,8 +72,8 @@ class SVDFactors:
 def assemble_polar_design(
     projected: ArrayLike,
     *,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Flatten the projected polar basis into a two-dimensional solver design.
 
     Parameters
@@ -108,7 +109,7 @@ def factorize_weighted(
     design_matrix: ArrayLike,
     weights: ArrayLike | None = None,
     *,
-    dtype: object = np.float64,
+    dtype: DTypeLike = np.float64,
 ) -> SVDFactors:
     """Compute the economy SVD of the residual-weighted design.
 
@@ -166,7 +167,7 @@ def factorize_weighted(
     )
 
 
-def validate_rcond(rcond: Real) -> float:
+def validate_rcond(rcond: RealScalar) -> float:
     """Convert a non-Boolean real cutoff to a finite nonnegative float.
 
     Raises
@@ -188,8 +189,8 @@ def solve_weighted(
     factors: SVDFactors,
     data: ArrayLike,
     *,
-    rcond: Real = 0.0,
-) -> NDArray[np.floating]:
+    rcond: RealScalar = 0.0,
+) -> NDArray[np.float64]:
     """Return the truncated-SVD solution for a single residual-weighted fit.
 
     Parameters
@@ -231,7 +232,7 @@ def solve_weighted(
 
 def _inverse_singular_values(
     factors: SVDFactors, resolved_rcond: float
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Share the exact dtype-dependent truncation with the adjoint."""
     dtype = factors.s.dtype
     numerical_rcond = np.finfo(dtype).eps * max(

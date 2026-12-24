@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from numbers import Real
+from typing import cast
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.special import eval_legendre
 
+from pypbasex._validation import RealScalar
 from pypbasex._validation import (
     finite_real as _finite_real,
 )
@@ -26,15 +27,15 @@ _CENTER_CHUNK_SIZE = 64
 
 
 def project_basis_point(
-    detector_radius: Real,
-    detector_cosine: Real,
-    radial_center: Real,
+    detector_radius: RealScalar,
+    detector_cosine: RealScalar,
+    radial_center: RealScalar,
     legendre_order: int,
     *,
-    fwhm: Real = 2.0,
-    projection_step: Real = 0.1,
-    projection_cutoff: Real = 10.0,
-    dtype: object = np.float64,
+    fwhm: RealScalar = 2.0,
+    projection_step: RealScalar = 0.1,
+    projection_cutoff: RealScalar = 10.0,
+    dtype: DTypeLike = np.float64,
 ) -> float:
     """Integrate Gaussian-Legendre basis values along the line of sight.
 
@@ -151,13 +152,13 @@ def _project_point_centers_kernel(
     *,
     radius_prime: float,
     cosine_prime: float,
-    centers: NDArray[np.floating],
+    centers: NDArray[np.float64],
     legendre_order: int,
     width: float,
     step: float,
     cutoff: float,
     resolved_dtype: np.dtype[np.float64],
-    out: NDArray[np.floating],
+    out: NDArray[np.float64],
     out_offset: int,
 ) -> None:
     """Compute projections for one detector point × multiple centers.
@@ -278,11 +279,11 @@ def project_polar_block(
     centers: ArrayLike,
     legendre_order: int,
     *,
-    fwhm: Real = 2.0,
-    projection_step: Real = 0.1,
-    projection_cutoff: Real = 10.0,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    fwhm: RealScalar = 2.0,
+    projection_step: RealScalar = 0.1,
+    projection_cutoff: RealScalar = 10.0,
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Integrate Gaussian-Legendre basis values along the line of sight.
 
     Parameters
@@ -399,11 +400,11 @@ def project_cartesian_block(
     centers: ArrayLike,
     legendre_order: int,
     *,
-    fwhm: Real = 2.0,
-    projection_step: Real = 0.1,
-    projection_cutoff: Real = 10.0,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    fwhm: RealScalar = 2.0,
+    projection_step: RealScalar = 0.1,
+    projection_cutoff: RealScalar = 10.0,
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Integrate Gaussian-Legendre basis values along the line of sight.
 
     Parameters
@@ -497,7 +498,7 @@ def _moment_factors(
         a * q if 3 in powers else None,
         q * q if 4 in powers else None,
     )
-    return np.stack([factors[n] for n in powers])
+    return np.stack(cast(list[NDArray[np.float64]], [factors[n] for n in powers]))
 
 
 def _polar_moments(

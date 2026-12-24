@@ -10,7 +10,9 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 import numpy as np
 
@@ -215,7 +217,7 @@ def model_required_files(
 
 
 def validate_digest_manifest(
-    stored_digests: dict[str, object],
+    stored_digests: Mapping[str, object],
     required: set[str],
 ) -> None:
     """Raise if *stored_digests* keys don't equal *required* exactly.
@@ -329,6 +331,45 @@ def _reject_non_finite_json_constants(obj: object) -> object:
     return obj
 
 
+if TYPE_CHECKING:
+    from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
+    from pypbasex.sampling import CartesianSamplingGrid
+
+
+class _ArtifactOptions(TypedDict, total=False):
+    """Fields specific to one artifact kind or an optional row mask."""
+
+    origin: list[float] | None
+    n_theta: int
+    row_mask: bool
+
+
+class _ArtifactMetadata(_ArtifactOptions):
+    """Expected on-disk fields. Loaders validate untrusted values at runtime."""
+
+    schema_version: int
+    artifact_kind: str
+    sampling: str
+    dtype: str
+    image_shape: list[int]
+    rmax: int
+    radial_centers: list[float]
+    legendre_orders: list[int]
+    projection_step: float
+    projection_cutoff: float
+    fwhm: float
+    arrays: dict[str, dict[str, object]]
+    digests: dict[str, str]
+
+
+class BasisMetadata(_ArtifactMetadata):
+    radial_step: int
+
+
+class ModelMetadata(_ArtifactMetadata):
+    compression: str
+
+
 def load_metadata_json(metadata_path: Path) -> dict[str, object]:
     """Load and return *metadata_path* as a ``dict``.
 
@@ -360,11 +401,11 @@ def load_metadata_json(metadata_path: Path) -> dict[str, object]:
 
 
 def validate_artifact_metadata(
-    metadata: dict[str, object],
+    metadata: Mapping[str, object],
     *,
     expected_kind: str,
     required_keys: tuple[str, ...],
-    schema_version: int,
+    schema_version: int | tuple[int, ...],
 ) -> None:
     """Shared metadata validation for basis and model artifacts.
 
@@ -373,7 +414,8 @@ def validate_artifact_metadata(
     """
     # Schema version
     stored_version = metadata.get("schema_version")
-    if stored_version != schema_version:
+    supported = (schema_version,) if isinstance(schema_version, int) else schema_version
+    if type(stored_version) is not int or stored_version not in supported:
         raise PBasexArtifactVersionError(
             f"unsupported schema version {stored_version} (expected {schema_version})"
         )
@@ -515,7 +557,7 @@ def _rename_noreplace(src: str, dst: str) -> None:
 
 
 def atomic_publish(
-    build_fn: object,
+    build_fn: Callable[..., None],
     target: Path,
     *,
     build_args: tuple[object, ...] = (),
@@ -541,7 +583,7 @@ def atomic_publish(
 
     tmp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp.", dir=str(parent)))
     try:
-        build_fn(tmp_dir, *build_args)  # type: ignore[call-arg]
+        build_fn(tmp_dir, *build_args)
 
         # --- Atomic no-clobber rename ---
         # Uses platform-specific syscalls so the fully-populated temp
@@ -561,7 +603,7 @@ def atomic_publish(
 
 def cross_validate_polar_coordinates(
     loaded_grid: object,
-    geometry: object,
+    geometry: DetectorGeometry,
     n_theta: int,
     dtype: np.dtype[np.float64],
 ) -> None:
@@ -585,7 +627,7 @@ def cross_validate_polar_coordinates(
 
 def cross_validate_cartesian_coordinates(
     loaded_grid: object,
-    geometry: object,
+    geometry: DetectorGeometry,
     dtype: np.dtype[np.float64],
 ) -> None:
     """Compare loaded right-half Cartesian grid arrays to canonical coordinates.
@@ -646,7 +688,7 @@ def freeze_grid_arrays(grid: object) -> None:
 
 def write_polar_grid_files(
     grid_dir: Path,
-    grid: object,  # PolarSamplingGrid
+    grid: PolarSamplingGrid,
     digests: dict[str, str],
 ) -> None:
     """Write one pickle-free NPY file for each array in a polar sampling grid.
@@ -667,7 +709,7 @@ def write_polar_grid_files(
 
 def write_cartesian_grid_files(
     grid_dir: Path,
-    grid: object,  # CartesianSamplingGrid
+    grid: CartesianSamplingGrid,
     digests: dict[str, str],
 ) -> None:
     """Write one pickle-free NPY file for each array in a Cartesian sampling grid.
@@ -826,7 +868,7 @@ def strict_load_npy(
     arrays_meta: dict[str, dict[str, object]],
     rel_name: str,
     allow_pickle: bool = False,
-    mmap_mode: str | None = None,
+    mmap_mode: Literal["r+", "r", "w+", "c"] | None = None,
 ) -> np.ndarray:
     """Load *fpath* and validate against *arrays_meta[rel_name]*.
 
@@ -868,7 +910,7 @@ def strict_load_polar_grid(
     arrays_meta: dict[str, dict[str, object]],
     rmax: int,
     dtype: np.dtype[np.float64],
-) -> object:
+) -> PolarSamplingGrid:
     """Load a ``PolarSamplingGrid`` using strict validation.
 
     Derives ``n_theta`` from the loaded data, not from a parameter,
@@ -930,7 +972,7 @@ def strict_load_cartesian_grid(
     image_shape: tuple[int, int],
     origin_column: float,
     dtype: np.dtype[np.float64],
-) -> object:
+) -> CartesianSamplingGrid:
     """Load the right-half Cartesian sampling grid from validated array entries.
 
     Derive expected shape as ``(n_rows, n_cols - ceil(origin_column))``. Require
@@ -1002,3 +1044,47 @@ def strict_load_cartesian_grid(
         detector_cosine=dc,
         valid=valid,
     )
+
+
+def write_angular(
+    directory: Path,
+    angular: np.ndarray | None,
+    digests: dict[str, str],
+    arrays: dict[str, object],
+) -> None:
+    """Store the exact QR frame, including column signs, in the manifest."""
+    if angular is not None:
+        name = "angular.npy"
+        np.save(directory / name, angular, allow_pickle=False)
+        digests[name] = sha256_hex(directory / name)
+        arrays[name] = _build_arrays_entry("matrix", angular)
+
+
+def load_angular(
+    source: Path,
+    arrays: dict[str, dict[str, object]],
+    grid: PolarSamplingGrid | CartesianSamplingGrid,
+    orders: np.ndarray,
+) -> np.ndarray | None:
+    """Validate orthonormality and coverage of the selected angular span."""
+    if "angular.npy" not in arrays:
+        return None
+    q = strict_load_npy(
+        source / "angular.npy", arrays_meta=arrays, rel_name="angular.npy"
+    )
+    if (
+        not hasattr(grid, "theta")
+        or q.ndim != 2
+        or q.dtype != np.float64
+        or q.shape[0] != cast("PolarSamplingGrid", grid).theta.size
+        or not 1 <= q.shape[1] <= 5
+        or orders[-1] > 4
+        or not np.allclose(q.T @ q, np.eye(q.shape[1]), rtol=0, atol=1e-12)
+    ):
+        raise PBasexArtifactFormatError("invalid angular QR frame")
+    powers = sorted({n for degree in orders for n in range(int(degree), -1, -2)})
+    poly = np.cos(cast("PolarSamplingGrid", grid).theta[:, None]) ** np.array(powers)
+    if not np.allclose(q @ (q.T @ poly), poly, rtol=0, atol=1e-12):
+        raise PBasexArtifactFormatError("angular QR frame omits fitted orders")
+    q.setflags(write=False)
+    return q

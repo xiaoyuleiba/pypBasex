@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from numbers import Integral, Real
 from os import cpu_count
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -16,6 +16,7 @@ from scipy.ndimage import spline_filter1d
 from scipy.sparse import csr_matrix
 
 from pypbasex._result_state import readonly_state
+from pypbasex._validation import RealScalar
 from pypbasex.basis import gaussian_radial_basis
 from pypbasex.geometry import PolarSamplingGrid
 from pypbasex.sampling import CartesianSamplingGrid
@@ -28,7 +29,10 @@ Array = NDArray[np.float64]
 Grid = CartesianSamplingGrid | PolarSamplingGrid
 
 
-def _freeze(a: Array) -> Array:
+_Array = TypeVar("_Array", bound=NDArray)
+
+
+def _freeze(a: _Array) -> _Array:
     a.setflags(write=False)
     return a
 
@@ -41,6 +45,18 @@ def _values(data: ArrayLike, shape: tuple[int, ...], name: str) -> Array:
     if not np.isfinite(a).all():
         raise ValueError(f"{name} must be finite")
     return a
+
+
+@overload
+def pixel_variance(image: np.ndarray, variance: None) -> None: ...
+
+
+@overload
+def pixel_variance(image: np.ndarray, variance: np.ndarray) -> Array: ...
+
+
+@overload
+def pixel_variance(image: np.ndarray, variance: ArrayLike | None) -> Array | None: ...
 
 
 def pixel_variance(image: np.ndarray, variance: ArrayLike | None) -> Array | None:
@@ -106,6 +122,14 @@ def _scatter(grid: Grid, mask: np.ndarray | None, shape: tuple[int, int]) -> csr
     return p.T.tocsr()
 
 
+class _SplineFilter(Protocol):
+    """SciPy also accepts a preallocated output array."""
+
+    def __call__(
+        self, data: Array, /, *, order: int, axis: int, output: Array, mode: str
+    ) -> Array: ...
+
+
 def _filter_lines(images: Array, axis: int) -> None:
     """Filter complete lines. Never split a recursive filter at a tile edge."""
     # Inverse filter F^-1 has mirrored end rows (4,2)/6. Half endpoint
@@ -113,7 +137,9 @@ def _filter_lines(images: Array, axis: int) -> None:
     edge = images.swapaxes(0, axis)
     edge[0] *= 2
     edge[-1] *= 2
-    spline_filter1d(images, order=3, axis=axis, output=images, mode="constant")
+    cast(_SplineFilter, spline_filter1d)(
+        images, order=3, axis=axis, output=images, mode="constant"
+    )
     edge[0] *= 0.5
     edge[-1] *= 0.5
 
@@ -184,24 +210,64 @@ class Uncertainty:
     """Same-radius covariances (degree, degree, radius) and SDs (degree, radius).
 
     Harmonic SDs have harmonic units. Beta quantities are dimensionless
-    and omit order zero. Covariances have squared units.
+    and include a deterministic order-zero row. Covariances have squared units.
     beta_valid marks finite, nonzero H_0 by radius. beta_snr is
     abs(H_0) / sigma_0 and is available for caller-selected thresholds.
     """
 
     harmonics_std: Array
     harmonics_cov: Array
-    beta_std: Array | None
-    beta_cov: Array | None
-    beta_valid: NDArray[np.bool_] | None
-    beta_snr: Array | None
-    intensity_std: Array | None
+    _beta_std: Array | None
+    _beta_cov: Array | None
+    _beta_valid: NDArray[np.bool_] | None
+    _beta_snr: Array | None
+    _intensity_std: Array | None
     _operator: _Adjoint = field(repr=False)
     _variance: Array | None = field(repr=False)
     _orders: np.ndarray = field(repr=False)
     _harmonics: np.ndarray = field(repr=False)
 
     _normalized: tuple[tuple[Array, float], ...] = field(default=(), repr=False)
+
+    @property
+    def beta_std(self) -> Array:
+        """Return beta_std for fits containing Legendre order zero."""
+        value = self._beta_std
+        if value is None:
+            raise ValueError("beta_std requires Legendre order zero")
+        return value
+
+    @property
+    def beta_cov(self) -> Array:
+        """Return beta_cov for fits containing Legendre order zero."""
+        value = self._beta_cov
+        if value is None:
+            raise ValueError("beta_cov requires Legendre order zero")
+        return value
+
+    @property
+    def beta_valid(self) -> NDArray[np.bool_]:
+        """Return beta_valid for fits containing Legendre order zero."""
+        value = self._beta_valid
+        if value is None:
+            raise ValueError("beta_valid requires Legendre order zero")
+        return value
+
+    @property
+    def beta_snr(self) -> Array:
+        """Return beta_snr for fits containing Legendre order zero."""
+        value = self._beta_snr
+        if value is None:
+            raise ValueError("beta_snr requires Legendre order zero")
+        return value
+
+    @property
+    def intensity_std(self) -> Array:
+        """Return intensity_std for fits containing Legendre order zero."""
+        value = self._intensity_std
+        if value is None:
+            raise ValueError("intensity_std requires Legendre order zero")
+        return value
 
     def adjoint(self, weights: ArrayLike) -> Array:
         """Return detector gradient T.T @ weights for weights shaped like H."""
@@ -228,10 +294,10 @@ class Uncertainty:
         return float(total)
 
     def normalized_combination(
-        self, weights: Mapping[int, Real]
+        self, weights: Mapping[int, RealScalar]
     ) -> tuple[Array, Array]:
         """Evaluate a weighted sum of normalized degrees and its delta SD."""
-        if self.beta_valid is None:
+        if self._beta_valid is None:
             raise ValueError("normalization requires order zero")
         if not isinstance(weights, Mapping):
             raise TypeError("weights must map degrees to real numbers")
@@ -319,42 +385,19 @@ def _covariance_domain(
 
 
 class _OperatorCache:
-    """One immutable geometry per model. Publish only complete kernels."""
+    """Reuse only the interpolation stencil for a fixed geometry."""
 
     def __init__(self):
         from threading import Lock
 
         self.lock = Lock()
         self.scatter = None
-        self.kernel = None
 
     def stencil(self, grid, mask, shape):
         with self.lock:
             if self.scatter is None:
                 self.scatter = _scatter(grid, mask, shape)
             return self.scatter
-
-    def covariance(self, domain, root, n, block, advance, rcond, budget):
-        nr = domain.radial.shape[1]
-        count = n * (n + 1) // 2
-        needed = 8 * nr * count * root.size
-        if needed > budget:
-            return _point_covariance(domain, root, n, block, advance)
-        with self.lock:
-            if self.kernel is None or self.kernel[0] != rcond:
-                self.kernel = None
-                packed = np.empty((nr, count, root.size))
-                cov = _point_covariance(domain, root, n, block, advance, packed)
-                packed.setflags(write=False)
-                self.kernel = (rcond, packed)
-                return cov
-            packed = self.kernel[1]
-        i, j = np.triu_indices(n)
-        cov = np.empty((n, n, nr))
-        values = (packed @ np.square(root.ravel())).T
-        cov[i, j] = cov[j, i] = values
-        advance(nr)
-        return cov
 
 
 def _point_covariance(
@@ -363,7 +406,6 @@ def _point_covariance(
     n: int,
     block: int,
     advance: Callable[[int], None],
-    packed: Array | None = None,
 ) -> Array:
     """Use wide SVD products and independently bounded detector batches."""
     nr = op.radial.shape[1]
@@ -378,20 +420,11 @@ def _point_covariance(
         for start in range(0, nr, width):
             basis = op.radial[:, start : start + width].T
             # Keep orders contiguous within each radius for BLAS Gram products.
-            c = np.kron(np.eye(n), basis).reshape(n, len(basis), -1)
+            c = cast(Array, np.kron(np.eye(n), basis).reshape(n, len(basis), -1))
             samples = op.samples(c.transpose(1, 0, 2).reshape(n * len(basis), -1))
             for offset in range(0, len(basis), block):
                 part = samples[:, offset * n : (offset + block) * n]
                 pixels = op.to_pixels(part, pool)
-                if packed is not None:
-                    raw = pixels.reshape(len(root), -1, n)
-                    first = start + offset
-                    for k, (i, j) in enumerate(zip(*np.triu_indices(n), strict=True)):
-                        np.multiply(
-                            raw[:, :, i].T,
-                            raw[:, :, j].T,
-                            out=packed[first : first + raw.shape[1], k],
-                        )
                 pixels *= root[:, None]
                 rows = pixels.reshape(len(root), -1, n).transpose(1, 2, 0)
                 index = start + offset
@@ -415,7 +448,7 @@ def _make_adjoint(
 ) -> _Adjoint:
     """Use the fit's sampling, weights and singular-value cutoff without noise."""
     radial = gaussian_radial_basis(
-        result.radii, result.radial_centers, fwhm=fwhm, dtype=result.harmonics.dtype
+        result.radii, result.radial_centers, fwhm=fwhm, dtype=result.coefficients.dtype
     )
     return _Adjoint(
         factors,
@@ -438,7 +471,6 @@ def propagate(
     *,
     advance: Callable[[int], None],
     cache: _OperatorCache | None = None,
-    cache_bytes: int = 0,
 ) -> Uncertainty:
     """Accumulate Gram matrices in float64 and report completed output radii."""
     if cache is None:
@@ -446,7 +478,7 @@ def propagate(
     h = result.harmonics
     op = _make_adjoint(result, grid, mask, factors, fwhm, rcond, cache)
     domain, root = _covariance_domain(op, variance, result.origin[1])
-    cov = cache.covariance(domain, root, h.shape[0], block, advance, rcond, cache_bytes)
+    cov = _point_covariance(domain, root, h.shape[0], block, advance)
     return _from_covariance(result, cov, op, variance)
 
 
@@ -461,8 +493,10 @@ def _from_covariance(
     h = result.harmonics
     std = _sd(cov)
     valid = snr = bc = bs = intensity = None
-    if result.beta is not None:
+    if result.legendre_orders[0] == 0:
         valid, snr, bs, bc = _beta_uncertainty(h, cov)
+        bc = _freeze(np.pad(bc, ((1, 0), (1, 0), (0, 0))))
+        bs = _sd(bc)
         intensity = _freeze(4 * np.pi * result.radii.astype(float) ** 2 * std[0])
     return Uncertainty(
         std,
@@ -478,3 +512,11 @@ def _from_covariance(
         h,
         normalized,
     )
+
+
+def _validate_report(result: PBasexResult, report: Uncertainty) -> None:
+    """Reject a report from another exposure, even on an identical grid."""
+    if not isinstance(report, Uncertainty):
+        raise TypeError("uncertainty must be an Uncertainty report")
+    if report._harmonics is not result.harmonics:
+        raise ValueError("uncertainty does not belong to this result")

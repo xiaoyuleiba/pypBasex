@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from numbers import Real
+from typing import Any, TypeAlias, cast
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
+
+# Static checkers do not model virtual subclasses of numbers.Real.
+RealScalar: TypeAlias = float | np.integer[Any] | np.floating[Any] | Real
 
 
-def floating_dtype(dtype: object) -> np.dtype[np.float64]:
+def floating_dtype(dtype: DTypeLike) -> np.dtype[np.float64]:
     """Resolve a NumPy dtype specifier to the supported computation precision.
 
     Raise TypeError for any precision other than float64.
@@ -16,7 +20,7 @@ def floating_dtype(dtype: object) -> np.dtype[np.float64]:
     resolved = np.dtype(dtype)
     if resolved != np.dtype(np.float64):
         raise TypeError("dtype must be numpy.float64")
-    return resolved
+    return cast(np.dtype[np.float64], resolved)
 
 
 def positive_real(value: object, *, name: str) -> float:
@@ -67,7 +71,7 @@ def nonnegative_vector(
     *,
     name: str,
     dtype: np.dtype[np.float64],
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Convert array-like values to a one-dimensional array of ``dtype``.
 
     Raise ValueError if the result has another rank or contains negative or

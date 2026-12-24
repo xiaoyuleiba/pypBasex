@@ -8,7 +8,7 @@ from pypbasex.geometry import DetectorGeometry
 from pypbasex.result import build_result
 
 
-def _fitted_input(
+def _sampled_input(
     geometry: DetectorGeometry,
     dtype: object = np.float64,
 ) -> np.ndarray:
@@ -18,7 +18,7 @@ def _fitted_input(
     return np.ones((2, geometry.rmax + 1), dtype=dtype)
 
 
-def test_result_keeps_fitted_input_without_calc_projection() -> None:
+def test_result_keeps_sampled_input_without_calc_projection() -> None:
     """Check that the result retains the solver-grid fit and leaves
     detector projection to the model.
     """
@@ -29,11 +29,11 @@ def test_result_keeps_fitted_input_without_calc_projection() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
     )
 
-    assert result.fitted_input.shape == (2, 2)
+    assert result.sampled_input.shape == (2, 2)
     assert not hasattr(result, "calc_projection")
 
 
@@ -50,7 +50,7 @@ def test_result_builds_harmonics_intensity_and_beta() -> None:
         legendre_orders=np.array([0, 1]),
         coefficients=coefficients,
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
     )
 
@@ -60,8 +60,8 @@ def test_result_builds_harmonics_intensity_and_beta() -> None:
         result.intensity,
         4.0 * np.pi * result.radii**2 * result.harmonics[0],
     )
-    np.testing.assert_array_equal(result.beta_orders, [1])
-    np.testing.assert_allclose(result.beta, [[0.5, 0.5, 0.5]])
+    np.testing.assert_array_equal(result.beta_orders, [0, 1])
+    np.testing.assert_allclose(result.beta, [[1.0, 1.0, 1.0], [0.5, 0.5, 0.5]])
     assert result.image_shape == (5, 5)
     assert result.origin == (2.0, 2.0)
     assert result.rmax == 2
@@ -77,12 +77,12 @@ def test_zero_order_denominator_produces_zero_beta() -> None:
         legendre_orders=np.array([0, 1]),
         coefficients=np.array([[0.0], [1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
     )
 
     np.testing.assert_array_equal(result.intensity, [0.0, 0.0])
-    np.testing.assert_array_equal(result.beta, [[0.0, 0.0]])
+    np.testing.assert_array_equal(result.beta, [[1.0, 1.0], [0.0, 0.0]])
 
 
 def test_pure_odd_result_has_no_intensity_or_beta() -> None:
@@ -96,13 +96,15 @@ def test_pure_odd_result_has_no_intensity_or_beta() -> None:
         legendre_orders=np.array([1]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
     )
 
-    assert result.intensity is None
-    assert result.beta_orders is None
-    assert result.beta is None
+    for name in ("intensity", "beta_orders", "beta"):
+        with pytest.raises(ValueError, match="order zero"):
+            getattr(result, name)
+    assert result.sliced.shape == geometry.image_shape
+    assert result.sliced_polar.shape[1] == len(result.radii)
 
 
 def test_zero_order_only_result_has_empty_beta_rows() -> None:
@@ -114,14 +116,14 @@ def test_zero_order_only_result_has_empty_beta_rows() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
     )
 
     assert result.beta_orders is not None
     assert result.beta is not None
-    assert result.beta_orders.shape == (0,)
-    assert result.beta.shape == (0, 2)
+    assert result.beta_orders.shape == (1,)
+    assert result.beta.shape == (1, 2)
 
 
 def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
@@ -135,9 +137,8 @@ def test_cartesian_reconstruction_preserves_odd_top_bottom_sign() -> None:
         legendre_orders=np.array([1]),
         coefficients=np.array([[2.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
-        reconstruct=True,
     )
 
     assert result.sliced is not None
@@ -191,15 +192,13 @@ def test_reconstruction_evaluates_radial_basis_in_bounded_blocks(
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0, 0.5, 0.25]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
-        reconstruct=True,
     )
 
     assert result.sliced is not None
-    assert radial_sizes[0] == 3
-    assert max(radial_sizes[1:]) <= 2
-    assert sum(radial_sizes[1:]) == 13
+    assert max(radial_sizes) <= 2
+    assert sum(radial_sizes) == 13
 
 
 def test_result_arrays_are_owned_and_read_only() -> None:
@@ -216,9 +215,8 @@ def test_result_arrays_are_owned_and_read_only() -> None:
         legendre_orders=np.array([0]),
         coefficients=coefficients,
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
-        reconstruct=True,
     )
     centers[:] = 2.0
     coefficients[:] = 2.0
@@ -235,7 +233,7 @@ def test_result_arrays_are_owned_and_read_only() -> None:
         result.beta_orders,
         result.beta,
         result.sliced,
-        result.fitted_input,
+        result.sampled_input,
     )
     for values in arrays:
         assert values is not None
@@ -251,9 +249,8 @@ def test_result_preserves_float64() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]], dtype=np.float64),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry, dtype=np.float64),
+        sampled_input=_sampled_input(geometry, dtype=np.float64),
         sampling="polar",
-        reconstruct=True,
         dtype=np.float64,
     )
 
@@ -265,7 +262,7 @@ def test_result_preserves_float64() -> None:
         result.intensity,
         result.beta,
         result.sliced,
-        result.fitted_input,
+        result.sampled_input,
     ):
         assert values is not None
         assert values.dtype == np.float64
@@ -281,7 +278,7 @@ def test_result_requires_at_least_one_radial_center() -> None:
             legendre_orders=np.array([0]),
             coefficients=np.empty((1, 0)),
             fwhm=2.0,
-            fitted_input=_fitted_input(geometry),
+            sampled_input=_sampled_input(geometry),
             sampling="polar",
         )
 
@@ -297,11 +294,11 @@ def test_result_uses_new_fitted_and_slice_field_names() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
     )
 
-    assert result.fitted_input.shape == (2, 2)
+    assert result.sampled_input.shape == (2, 2)
     assert result.sliced is not None
     assert result.sampling == "polar"
     assert not hasattr(result, "reconstructed")
@@ -319,8 +316,9 @@ def test_slice_progress_counts_only_pixels_inside_rmax() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
+        lazy=False,
         advance=increments.append,
     )
     assert sum(increments) == 13
@@ -338,17 +336,15 @@ def test_result_protects_fitted_arrays_from_mutation() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=fi,
+        sampled_input=fi,
         sampling="polar",
     )
     fi[:] = 2.0
-    np.testing.assert_array_equal(result.fitted_input, np.ones((2, 2)))
+    np.testing.assert_array_equal(result.sampled_input, np.ones((2, 2)))
 
 
-def test_result_can_skip_slice() -> None:
-    """Check that opting out of reconstruction still returns an
-    inversion result with no slice.
-    """
+def test_result_slices_are_independently_cached() -> None:
+    """Accessing one slice leaves the other pending."""
     geometry = DetectorGeometry.create((3, 3), rmax=1)
     result = build_result(
         geometry=geometry,
@@ -356,12 +352,13 @@ def test_result_can_skip_slice() -> None:
         legendre_orders=np.array([0]),
         coefficients=np.array([[1.0]]),
         fwhm=2.0,
-        fitted_input=_fitted_input(geometry),
+        sampled_input=_sampled_input(geometry),
         sampling="polar",
-        reconstruct=False,
     )
-    assert result.sliced is None
-    assert result.fitted_input is not None
+    assert result.sliced is result.sliced
+    assert object.__getattribute__(result, "sliced_polar").value is None
+    assert result.sliced_polar is result.sliced_polar
+    assert result.sampled_input is not None
 
 
 @pytest.mark.parametrize(
@@ -398,7 +395,7 @@ def test_invalid_result_input_is_rejected(
         "legendre_orders": np.array([0]),
         "coefficients": np.array([[1.0]]),
         "fwhm": 2.0,
-        "fitted_input": _fitted_input(geometry),
+        "sampled_input": _sampled_input(geometry),
         "sampling": "polar",
     }
     arguments[keyword] = value
@@ -410,12 +407,10 @@ def test_invalid_result_input_is_rejected(
 @pytest.mark.parametrize(
     ("keyword", "value", "error", "message"),
     [
+        ("sampled_input", np.ones((2, 3)), ValueError, "shape"),
+        ("sampled_input", np.empty((0, 2)), ValueError, "one angle"),
         ("sampled_input", np.ones((1, 1, 1)), ValueError, "two-dimensional"),
         ("sampled_input", np.full((2, 2), np.nan), ValueError, "finite"),
-        ("sampled_input", np.ones((2, 3)), ValueError, "shape"),
-        ("fitted_input", np.empty((0, 2)), ValueError, "one angle"),
-        ("fitted_input", np.ones((1, 1, 1)), ValueError, "two-dimensional"),
-        ("fitted_input", np.full((2, 2), np.nan), ValueError, "finite"),
     ],
 )
 def test_invalid_fitted_arrays_rejected(
@@ -432,7 +427,7 @@ def test_invalid_fitted_arrays_rejected(
         "legendre_orders": np.array([0]),
         "coefficients": np.array([[1.0]]),
         "fwhm": 2.0,
-        "fitted_input": _fitted_input(geometry),
+        "sampled_input": _sampled_input(geometry),
         "sampling": "polar",
     }
     arguments[keyword] = value
@@ -450,7 +445,7 @@ def test_raw_polar_slice(sampling: str, n_theta: int) -> None:
         legendre_orders=[1, 2],
         coefficients=[[2.0], [3.0]],
         fwhm=2.0,
-        fitted_input=np.zeros((8 if sampling == "polar" else 5, 3)),
+        sampled_input=np.zeros((8 if sampling == "polar" else 5, 3)),
         sampling=sampling,
     )
     cosine = np.cos(np.arange(n_theta) * np.pi / n_theta)[:, None]
@@ -461,9 +456,8 @@ def test_raw_polar_slice(sampling: str, n_theta: int) -> None:
     np.testing.assert_allclose(result.sliced_polar[0, 1:], result.sliced[1::-1, 2])
 
 
-@pytest.mark.parametrize("output", ["full", "spectra"])
 @pytest.mark.parametrize("variance", [False, True])
-def test_result_data_roundtrip(output, variance):
+def test_result_data_roundtrip(variance):
     import pickle
     from copy import deepcopy
     from dataclasses import asdict
@@ -473,12 +467,20 @@ def test_result_data_roundtrip(output, variance):
     model = (
         PBasexBasis((9, 9), legendre_orders=[0, 1], n_theta=12).prepare().factorize()
     )
-    result = model.transform(np.eye(9), output=output, variance=variance, rcond=0.1)
+    result = model.transform(np.eye(9), rcond=0.1)
     restored = pickle.loads(pickle.dumps(result))
     clone = deepcopy(result)
     data = asdict(result)
-    assert not any(name.startswith("_") for name in data)
-    for name in ("original", "fitted_input", "sampled_input", "sliced", "sliced_polar"):
+    assert not {"_model_ref", "_rcond", "_paired"}.intersection(data)
+    for name in ("intensity", "beta", "beta_orders"):
+        np.testing.assert_array_equal(data["_" + name], getattr(result, name))
+        np.testing.assert_array_equal(getattr(restored, name), getattr(result, name))
+    for name in (
+        "original",
+        "sampled_input",
+        "sliced",
+        "sliced_polar",
+    ):
         expected = getattr(result, name)
         np.testing.assert_array_equal(data[name], expected)
         for other in (clone, restored):
@@ -488,22 +490,26 @@ def test_result_data_roundtrip(output, variance):
             np.testing.assert_array_equal(array, expected)
     weights = np.ones_like(result.harmonics)
     np.testing.assert_allclose(clone.adjoint(weights), result.adjoint(weights))
-    pair = tools.pecd.paired_process(result, clone, variance=variance)
+    reports = (
+        (result.compute_uncertainty(), clone.compute_uncertainty())
+        if variance
+        else None
+    )
+    pair = tools.pecd.paired_process(result, clone, uncertainty=reports)
     np.testing.assert_allclose(
         pair.averaged_result.adjoint(weights), result.adjoint(weights)
     )
     with pytest.raises(ValueError, match="live transform model"):
         tools.pecd.paired_process(restored, result)
     if variance:
-        assert not restored.uncertainty.harmonics_std.flags.writeable
-        np.testing.assert_allclose(restored.adjoint(weights), result.adjoint(weights))
-    else:
-        with pytest.raises(ValueError, match="live transform model"):
-            restored.adjoint(weights)
+        report = pickle.loads(pickle.dumps(reports[0]))
+        assert not report.harmonics_std.flags.writeable
+        np.testing.assert_allclose(report.adjoint(weights), result.adjoint(weights))
+    with pytest.raises(ValueError, match="live transform model"):
+        restored.adjoint(weights)
 
 
-@pytest.mark.parametrize("output", ["full", "spectra"])
-def test_result_model_lifetime(output):
+def test_result_model_lifetime():
     import gc
     import weakref
 
@@ -513,47 +519,97 @@ def test_result_model_lifetime(output):
         PBasexBasis((9, 9), legendre_orders=[0, 1], n_theta=12).prepare().factorize()
     )
     ref = weakref.ref(model)
-    result = model.transform(np.eye(9), output=output)
-    noisy = model.transform(np.eye(9), variance=True)
+    result = model.transform(np.eye(9))
+    noisy = result.compute_uncertainty()
     del model
     gc.collect()
-    if output == "spectra":
-        assert ref() is not None
-        assert result.fitted_input.shape == (12, 5)
-        gc.collect()
     assert ref() is None
     with pytest.raises(ValueError, match="live transform model"):
         result.adjoint(result.harmonics)
-    assert noisy.adjoint(noisy.harmonics).shape == (9, 9)
+    assert noisy.adjoint(result.harmonics).shape == (9, 9)
 
 
-def test_legacy_result_positional_uncertainty():
+def test_removed_transform_options():
+    from pypbasex import PBasexBasis
+
+    model = PBasexBasis((9, 9)).prepare().factorize()
+    for key, value in [
+        ("variance", True),
+        ("output", "full"),
+        ("uncertainty_block_size", 2),
+    ]:
+        with pytest.raises(TypeError, match=key):
+            model.transform(np.eye(9), **{key: value})
+    assert not hasattr(model, "project_cartesian")
+
+
+def test_restore_legacy_result_and_uncertainty_pickles() -> None:
+    """Migrate 2.0.1 and 3.0.0 pickle layouts while rejecting truncated states."""
+    import pickle
+    from copy import deepcopy
+
     from pypbasex import PBasexBasis, PBasexResult
+    from pypbasex.uncertainty import Uncertainty
 
     model = (
-        PBasexBasis((9, 9), legendre_orders=[0, 1], n_theta=12).prepare().factorize()
+        PBasexBasis((9, 9), legendre_orders=[0, 1, 2], n_theta=12).prepare().factorize()
     )
-    r = model.transform(np.eye(9), variance=True)
-    args = (
-        r.radii,
-        r.radial_centers,
-        r.legendre_orders,
-        r.coefficients,
-        r.harmonics,
-        r.intensity,
-        r.beta_orders,
-        r.beta,
-        r.fitted_input,
-        r.sliced,
-        r.sampling,
-        r.image_shape,
-        r.origin,
-        r.rmax,
-        r.axis_convention,
-        r.uncertainty,
+    result = model.transform(np.eye(9), rcond=0.1)
+    report = result.compute_uncertainty()
+    state = list(result.__getstate__())
+    # 2.0.1 layout: 16 fields (fitted_input at 8, uncertainty at 15, beta omits order 0).
+    fitted_input = np.zeros_like(result.sampled_input)
+    legacy_v2_state = (
+        state[:6]
+        + [result.beta_orders[1:].copy(), result.beta[1:].copy(), fitted_input]
+        + state[8:14]
+        + [report]
     )
-    legacy = PBasexResult(*args)
-    assert legacy.uncertainty is r.uncertainty
-    assert legacy.original is legacy.sampled_input is legacy.sliced_polar is None
-    with pytest.raises(TypeError):
-        PBasexResult(*args, r.original)
+    assert len(legacy_v2_state) == 16
+    restored_v2 = PBasexResult.__new__(PBasexResult)
+    restored_v2.__setstate__(legacy_v2_state)
+    assert (
+        restored_v2.original
+        is restored_v2.sampled_input
+        is restored_v2.sliced_polar
+        is None
+    )
+    np.testing.assert_array_equal(restored_v2.beta_orders, [0, 1, 2])
+    np.testing.assert_allclose(restored_v2.beta, result.beta)
+    assert not restored_v2.beta.flags.writeable
+    assert not hasattr(restored_v2, "uncertainty")
+    assert deepcopy(restored_v2).sliced_polar is None
+    assert pickle.loads(pickle.dumps(restored_v2)).sliced_polar is None
+
+    # 3.0.0 layout with reconstruct=False: 19 fields with sliced and sliced_polar None.
+    legacy_v3_state = legacy_v2_state.copy()
+    legacy_v3_state[9] = None
+    legacy_v3_state.extend((result.original.copy(), result.sampled_input.copy(), None))
+    assert len(legacy_v3_state) == 19
+    restored_v3 = PBasexResult.__new__(PBasexResult)
+    restored_v3.__setstate__(legacy_v3_state)
+    assert restored_v3.sliced is None
+    assert restored_v3.sliced_polar is None
+    np.testing.assert_array_equal(restored_v3.original, result.original)
+    np.testing.assert_array_equal(restored_v3.sampled_input, result.sampled_input)
+    np.testing.assert_allclose(restored_v3.beta, result.beta)
+
+    # 2.0.1 Uncertainty layout: 11 fields omitting order 0 in beta_std/beta_cov.
+    u_state = list(report.__getstate__())
+    legacy_u_state = (
+        u_state[:2]
+        + [report.beta_std[1:].copy(), report.beta_cov[1:, 1:].copy()]
+        + u_state[4:11]
+    )
+    assert len(legacy_u_state) == 11
+    restored_u = Uncertainty.__new__(Uncertainty)
+    restored_u.__setstate__(legacy_u_state)
+    np.testing.assert_allclose(restored_u.beta_std, report.beta_std)
+    np.testing.assert_allclose(restored_u.beta_cov, report.beta_cov)
+    assert not restored_u.beta_std.flags.writeable
+    assert not restored_u.beta_cov.flags.writeable
+
+    # Truncated states that do not match a legacy layout still fail fast.
+    bad = PBasexResult.__new__(PBasexResult)
+    with pytest.raises(ValueError, match="missing required field"):
+        bad.__setstate__(state[:10])

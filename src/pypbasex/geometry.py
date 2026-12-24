@@ -5,15 +5,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import floor
 from numbers import Real
-from typing import Sequence
+from typing import Protocol, Sequence, TypeVar, cast
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
+from pypbasex._validation import RealScalar
 from pypbasex._validation import floating_dtype as _floating_dtype
 
 
-def _pair(value: Sequence[object], *, name: str) -> tuple[object, object]:
+class _FloatCoordinate(Protocol):
+    """Geometry normalizes coordinates to built-in floats before use."""
+
+    def is_integer(self) -> bool: ...
+
+
+_T = TypeVar("_T")
+
+
+def _pair(value: Sequence[_T], *, name: str) -> tuple[_T, _T]:
     """Return the two elements of a coordinate or shape sequence.
 
     The caller validates element types. Raise ValueError with ``name`` for strings,
@@ -47,7 +57,7 @@ class DetectorGeometry:
         cls,
         image_shape: Sequence[int],
         *,
-        origin: Sequence[Real] | None = None,
+        origin: Sequence[RealScalar] | None = None,
         rmax: int | None = None,
     ) -> DetectorGeometry:
         """Validate and construct a detector geometry.
@@ -84,7 +94,7 @@ class DetectorGeometry:
             for coordinate in (raw_row, raw_column):
                 if isinstance(coordinate, bool) or not isinstance(coordinate, Real):
                     raise TypeError("origin coordinates must be real numbers")
-                if not np.isfinite(coordinate):
+                if not np.isfinite(cast(float, coordinate)):
                     raise ValueError("origin coordinates must be finite")
             resolved_origin = (float(raw_row), float(raw_column))
             if not (
@@ -137,11 +147,11 @@ class PolarSamplingGrid:
         both of shape (n_theta, n_radius).
     """
 
-    radii: NDArray[np.floating]
-    theta: NDArray[np.floating]
-    rows: NDArray[np.floating]
-    columns_positive: NDArray[np.floating]
-    columns_negative: NDArray[np.floating]
+    radii: NDArray[np.float64]
+    theta: NDArray[np.float64]
+    rows: NDArray[np.float64]
+    columns_positive: NDArray[np.float64]
+    columns_negative: NDArray[np.float64]
 
 
 def detector_coordinates(
@@ -149,7 +159,7 @@ def detector_coordinates(
     columns: ArrayLike,
     *,
     origin: tuple[float, float],
-) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Convert array coordinates to physical detector coordinates in pixels.
 
     Parameters
@@ -174,7 +184,7 @@ def polar_sampling_grid(
     geometry: DetectorGeometry,
     *,
     n_theta: int = 180,
-    dtype: object = np.float64,
+    dtype: DTypeLike = np.float64,
 ) -> PolarSamplingGrid:
     """Build the angular-first polar sampling grid and its left-side reflection.
 

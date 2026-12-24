@@ -94,11 +94,11 @@ def test_paper_pipeline(reference, compressed, fine):
                 sliced[i, j] = distribution(c, r, y[i, j] / r if r else 0)
         pairs = [
             (result.coefficients, c),
-            (result.fitted_input.ravel(), reference @ c.ravel()),
+            (model._native_fit(result).ravel(), reference @ c.ravel()),
             (result.harmonics, h),
             (result.intensity, 4 * np.pi * RADII**2 * h[0]),
             (result.intensity / result.intensity.max(), spectrum),
-            (result.beta, beta),
+            (result.beta[1:], beta),
             (result.sliced, sliced),
         ]
         errors = [relative(a, b) for a, b in pairs]
@@ -140,7 +140,7 @@ def test_discrete_fit():
                 print("discrete", compressed, cut, error)
                 assert error < 1e-12
                 assert_allclose(
-                    result.fitted_input.ravel(),
+                    model._native_fit(result).ravel(),
                     matrix @ c.ravel(),
                     atol=1e-12,
                     rtol=1e-12,
@@ -155,7 +155,7 @@ def test_known_angular_distribution():
             legendre_orders=[0, 1, 2],
             coefficients=[[isotropic], [0.1], [-0.5]],
             fwhm=WIDTH,
-            fitted_input=np.zeros((16, 5)),
+            sampled_input=np.zeros((16, 5)),
             sampling="polar",
         )
         radial = np.exp(-((RADII - 2) ** 2) / SIGMA)
@@ -163,7 +163,7 @@ def test_known_angular_distribution():
             result.intensity, 4 * np.pi * RADII**2 * radial * isotropic, rtol=1e-14
         )
         assert_allclose(
-            result.beta, np.tile([[0.1], [-0.5]], (1, 5)) * isotropic, rtol=1e-14
+            result.beta[1:], np.tile([[0.1], [-0.5]], (1, 5)) * isotropic, rtol=1e-14
         )
         assert_allclose(
             result.sliced[[2, 6], 4], [isotropic - 0.4, isotropic - 0.6], atol=1e-14

@@ -46,10 +46,14 @@ def _in_jupyter_kernel() -> bool:
     return shell is not None and type(shell).__name__ == "ZMQInteractiveShell"
 
 
+class _Terminal(Protocol):
+    def isatty(self) -> bool: ...
+
+
 def _progress_enabled(
     setting: ProgressSetting,
     *,
-    stream: object | None = None,
+    stream: _Terminal | None = None,
 ) -> bool:
     """Resolve whether the caller requested live progress output.
 
@@ -211,7 +215,7 @@ class _ProgressReporter:
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
         traceback: TracebackType | None,
-    ) -> bool:
+    ) -> Literal[False]:
         """Stop and join the refresh thread, then close the renderer.
 
         Report completion on normal exit. On exceptional exit, return False so the
@@ -340,7 +344,7 @@ class _NullProgressReporter:
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
         traceback: TracebackType | None,
-    ) -> bool:
+    ) -> Literal[False]:
         """Return False so any exception from the enclosing operation propagates."""
         return False
 
