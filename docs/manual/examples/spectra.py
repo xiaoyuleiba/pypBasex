@@ -33,14 +33,11 @@ if __name__ == "__main__":
     left, right = [
         model.transform(
             rng.poisson(mu),
-            variance=True,
-            output="spectra",
-            variance_cache_bytes=8 << 20,
         )
         for mu in means
     ]
-    model.clear_variance_cache()
-    pair = tools.pecd.paired_process(left, right, variance=True)
+    reports = left.compute_uncertainty(), right.compute_uncertainty()
+    pair = tools.pecd.paired_process(left, right, uncertainty=reports)
     print("Totals", pair.lcp_total, pair.rcp_total)
     for ell, beta, sd in zip(pair.odd_orders, pair.odd_beta, pair.odd_beta_std):
         print("Order", ell, beta[6], sd[6])
@@ -48,7 +45,9 @@ if __name__ == "__main__":
     print("LPECD", values[6], sd[6])
     np.testing.assert_allclose(values, 2 * pair.odd_beta[0] - 0.5 * pair.odd_beta[1])
     for mode in (None, "area", "minmax"):
-        es = tools.energy_spectrum(left, k=0.01, normalization=mode, variance=True)
+        es = tools.energy_spectrum(
+            left, k=0.01, normalization=mode, uncertainty=reports[0]
+        )
         peak = np.argmax(es.spectrum)
         area = np.trapezoid(es.spectrum, es.pKE)
         print(mode, es.pKE[peak], es.spectrum[peak], es.std[peak], area)

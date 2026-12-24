@@ -25,9 +25,9 @@
    model.save("artifacts/vmi-model")
    model = PBasex.load("artifacts/vmi-model")
 
-   result = model.transform(image, reconstruct=True)
-   fitted_detector = model.project_cartesian(result)
-   preview = model.project_cartesian(result, use_fitting=True, n_jobs=2)
+   result = model.transform(image)
+   fitted_detector = model.project(result)
+   preview = model.project(result, use_fitting=True, n_jobs=2)
    radial_yield = result.intensity
 
 主な設定と手順のポイント
@@ -46,21 +46,16 @@
 - **正則化、数値精度と計算性能。**
   ``transform()`` の ``rcond`` は相対特異値打ち切りしきい値を指定します。0 を指定しても ``float64`` の計算機精度に基づく数値ランク下限が維持されます。
   主要な数値計算はすべて ``float64`` で実行されます。
-  準備済み基底は疎行列として保持されますが、分解時には密な SVD 配列を確保します。極座標格子では初回の ``prepare(compressed=True)`` により角度方向の QR 圧縮を有効にでき、分解規模を大幅に削減できます（詳細は :ref:`opt-polar-qr`）。
+  準備済み基底は疎行列として保持されますが、分解時には密な SVD 配列を確保します。対応する極座標格子では初回の ``prepare()`` で角度方向の QR 圧縮が自動的に有効になり、分解規模を大幅に削減できます（詳細は :ref:`opt-polar-qr`）。
   まず小さな切り出しサイズで残差および ``rcond``、``radial_step``、``legendre_orders`` への感度を確認してください。
-  ``n_jobs`` による並列実行は ``prepare()`` と ``project_cartesian()`` に適用されます。
-- **不確かさ伝播と繰り返し測定。**
-  独立な生ポアソン計数画像に対して ``variance=True`` を渡すと、各点での標準偏差、同一半径の共分散、および半径間を含む線形誤差伝播が ``result.uncertainty`` に格納されます。
-  単発解析では既定の逐次計算を使用し、同一モデルで多数の画像を連続解析する場合は ``transform()`` の呼び出しごとに ``variance_cache_bytes`` で共分散カーネルのメモリ上限を指定してください（詳細は :doc:`uncertainty`）。
-- **出力と順投影の確認。**
-  ``result.fitted_input`` にはソルバー格子上のフィット結果が格納されます。``model.project_cartesian(result)`` はフィット分布を検出器の直交座標格子全体に順投影し、入力画像と画素ごとに比較できるようにします。
-  極座標モデルでは既定で直接視線積分を行い、``use_fitting=True`` を指定するとスプライン補間による高速プレビューに切り替わります。
-  ``result.sliced`` と ``result.sliced_polar`` はそれぞれ直交座標および極座標の中心断面であり、``reconstruct=False`` で断面計算を省略しても ``fitted_input`` と全ての動径出力を取得できます。
-  動径スペクトルのみを先に取得したい場合は ``output="spectra"`` を指定すると画像属性の計算が初回参照時まで遅延されます。
+  ``n_jobs`` による並列実行は ``prepare()`` と ``project()`` に適用されます。
+- モデルを保持し、独立ポアソン計数に対して ``u = result.compute_uncertainty()`` を呼びます。半径ごとに分割して計算し、独立した結果を返します。
+- ``mode="cartesian"`` は検出器画素、``mode="polared"`` は角度と整数半径の配列を返します。直交座標モデルは 180 角を使います。既定では係数から投影します。``use_fitting=True`` は元のフィット値を再標本化し、極座標から直交座標には動径三次スプライン、逆方向には双線形補間を使います。同じ極座標格子では投影基底を再利用します。
+- 動径量と断面は初回参照時に計算して再利用します。
 - **配列の添字と動径物理量。**
   ``coefficients`` の形状は ``(n_orders, n_centers)``、``harmonics`` の形状は ``(n_orders, rmax + 1)`` であり、第 0 軸はルジャンドル次数そのものではなく ``legendre_orders`` 内の位置を表します。
   対応する行番号は ``result.legendre_orders`` と ``result.beta_orders`` で確認してください。
-  0 次を含む場合、``intensity`` は動径収量 :math:`4\pi r^2 H_0(r)`、``beta`` は各非ゼロ次数の :math:`H_\ell / H_0` となり、0 次を含まない場合はいずれも ``None`` です。
+  0 次を含む場合、``intensity`` は動径収量 :math:`4\pi r^2 H_0(r)`、``beta`` は各次数の比 :math:`H_\ell / H_0`\ （0 次は恒等的に 1）となり、0 次を含まない場合はどちらを参照しても ``ValueError`` が発生します。
   強度がゼロに近い領域では異方性比の解釈に注意してください。
 
 半径から運動エネルギースペクトルへの変換
@@ -77,18 +72,17 @@ pypBasex が返す半径の単位はピクセルであり、粒子運動エネ�
    E = k r^2, \qquad Y(r) = 4\pi r^2 H_0(r), \qquad
    S(E) = \frac{Y(r)}{2 k r} = \frac{2\pi r H_0(r)}{k}.
 
-標準偏差を出力する場合（``variance=True``）、校正係数 :math:`k` および任意の規格化係数は確定定数として扱われます。
+標準偏差を出力する場合（``uncertainty=u``）、校正係数 :math:`k` および任意の規格化係数は確定定数として扱われます。
 
 解析目的に応じたインターフェース選択
 ------------------------------------
 
 - **通常の完全逆解析**：``model.transform(image)``
-- **極座標の角度 QR 圧縮**：``basis.prepare(compressed=True)``
-- **中心断面を省略したスペクトル抽出**：``model.transform(image, output="spectra", reconstruct=False)``
-- **独立生ポアソン計数の誤差伝播**：``model.transform(image, variance=True)``
-- **繰り返し測定の共分散カーネルキャッシュ**：``model.transform(image, variance=True, variance_cache_bytes=...)``
+- **極座標の角度 QR 圧縮**：``basis.prepare()``
+- **中心断面を省略したスペクトル抽出**：``model.transform(image).harmonics``
+- **独立生ポアソン計数の誤差伝播**：``result.compute_uncertainty()``
 - **負値を含む画像または外部の分散伝播**：``result.adjoint(weights)``\ （:doc:`uncertainty` を参照）
-- **検出器全体への順投影と高速プレビュー**：``model.project_cartesian(result)`` または ``use_fitting=True``
+- **検出器全体への順投影と高速プレビュー**：``model.project(result)`` または ``use_fitting=True``
 - **非整数鏡映での直交座標直接積分**：``model.project(result)``
 - **ゼロオフセット校正の運動エネルギースペクトル**：``tools.energy_spectrum(result, k)``
 - **単一露光の LPECD 結合**：``tools.pecd.lpecd(result)``

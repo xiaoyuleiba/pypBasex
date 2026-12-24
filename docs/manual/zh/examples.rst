@@ -32,7 +32,7 @@
 产额与各向异性的计数不确定度
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-将上述无噪声探测器图像视作逐像素期望计数，抽取一次独立的泊松实现并调用 ``transform(variance=True)`` 进行反演，即可直接从 ``intensity_std`` 与 ``beta_std[0]`` 读取径向产额与二阶各向异性的逐点标准差。
+将上述无噪声探测器图像视作逐像素期望计数，抽取一次独立的泊松实现，经 ``model.transform()`` 反演后调用 ``result.compute_uncertainty()`` 传播误差，即可直接从 ``intensity_std`` 与 ``beta_std[1]`` 读取径向产额与二阶各向异性的逐点标准差。
 
 .. figure:: ../figures/vmi-errors.svg
    :alt: 普通 VMI 产额与二阶各向异性的计数不确定度对比图。
@@ -140,7 +140,7 @@ PECD：配对螺旋度反演与实验检验
 动能谱与不等曝光配对综合示例
 ----------------------------
 
-以下自包含的 :download:`综合示例脚本 <../examples/spectra.py>` 演示如何在单套流程中组合使用角向 QR 压缩（``compressed=True``）、延迟图像求值（``output="spectra"``）、协方差核缓存（``variance_cache_bytes``）、不等曝光配对处理（``paired_process``）以及动能谱换算（``energy_spectrum``）。
+以下自包含的 :download:`综合示例脚本 <../examples/spectra.py>` 演示如何在单套流程中组合使用角向 QR 压缩（``compressed=True``）、延迟图像求值、不等曝光配对处理（``paired_process``）以及动能谱换算（``energy_spectrum``）。
 
 算例在 25 × 25 探测器上构造中心位于 6 px、曝光强度比为 2:1 的一对独立泊松曝光，标定系数取 :math:`k = 0.01\,\mathrm{eV/px}^2`\ （6 px 峰位对应 0.36 eV）。
 在单位像素半径步长下，能谱密度沿能量轴的梯形积分 :math:`T_E[S]` 与径向产额沿半径轴的梯形积分 :math:`T_r[Y]` 满足精确端点修正关系：

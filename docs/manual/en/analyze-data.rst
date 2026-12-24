@@ -26,9 +26,9 @@ parameters with values matching your detector.
    model.save("artifacts/vmi-model")
    model = PBasex.load("artifacts/vmi-model")
 
-   result = model.transform(image, reconstruct=True)
-   fitted_detector = model.project_cartesian(result)
-   preview = model.project_cartesian(result, use_fitting=True, n_jobs=2)
+   result = model.transform(image)
+   fitted_detector = model.project(result)
+   preview = model.project(result, use_fitting=True, n_jobs=2)
    radial_yield = result.intensity
 
 Key parameters and workflow considerations
@@ -54,30 +54,14 @@ Key parameters and workflow considerations
   even when set to zero, a ``float64`` machine-precision rank floor
   remains. All core computations execute in ``float64``. Although the
   prepared basis is stored in sparse format, factorization allocates dense
-  SVD arrays; for polar grids, calling ``prepare(compressed=True)`` on
-  initial preparation enables angular QR compression to reduce the
+  SVD arrays; on supported polar grids, ``prepare()`` automatically enables angular QR compression to reduce the
   factorization size (see :ref:`opt-polar-qr`). Validate residuals and
   sensitivity to ``rcond``, ``radial_step``, and ``legendre_orders`` on a
   smaller crop first. Parallel execution via ``n_jobs`` applies to
-  ``prepare()`` and ``project_cartesian()``.
-- **Uncertainty propagation and repeated scans.**
-  Pass ``variance=True`` for independent raw Poisson counts to populate
-  ``result.uncertainty`` with pointwise standard deviations, same-radius
-  covariances, and cross-radius linear error propagation. Single-frame
-  analyses can use the default streaming mode; for repeated scans sharing
-  one model, pass a per-call memory budget via ``variance_cache_bytes``
-  (see :doc:`uncertainty`).
-- **Outputs and forward-projection checks.**
-  ``result.fitted_input`` holds the fitted signal on the native solver
-  grid, while ``model.project_cartesian(result)`` evaluates the forward
-  projection across the full Cartesian detector for pixel-by-pixel
-  comparison with the input image. Polar models use direct line-of-sight
-  integration by default and accept ``use_fitting=True`` for a fast
-  spline-interpolated preview. ``result.sliced`` and
-  ``result.sliced_polar`` contain the Cartesian and polar central slices;
-  pass ``reconstruct=False`` to skip slice reconstruction while retaining
-  ``fitted_input`` and all radial profiles. Pass ``output="spectra"`` to
-  defer image attributes until first access.
+  ``prepare()`` and ``project()``.
+- Keep the model alive and call ``u = result.compute_uncertainty()`` on independent Poisson counts. Propagation streams radius batches and returns a separate report.
+- Use ``mode="cartesian"`` for detector pixels or ``mode="polared"`` for angles by integer radii (180 angles for Cartesian models). The default evaluates the projected basis. ``use_fitting=True`` resamples the native fit with radial cubic splines from polar data or bilinear interpolation from Cartesian data to polar points. Matching polar grids reuse the same matrix.
+- Profiles and slices are computed on first access.
 - **Array indexing and radial observables.**
   ``coefficients`` has shape ``(n_orders, n_centers)`` and ``harmonics``
   has shape ``(n_orders, rmax + 1)``, indexed along axis 0 by position in
@@ -85,7 +69,7 @@ Key parameters and workflow considerations
   Look up row indices via ``result.legendre_orders`` and
   ``result.beta_orders``. When order 0 is included, ``intensity`` equals
   :math:`4\pi r^2 H_0(r)` and ``beta`` stores :math:`H_\ell / H_0` for
-  every nonzero order; otherwise both are ``None``. Interpret anisotropy
+  each order (order zero is fixed at one); otherwise reading either raises ``ValueError``. Interpret anisotropy
   ratios cautiously where intensity approaches zero.
 
 Converting radius to kinetic energy
@@ -108,7 +92,7 @@ density directly:
    E = k r^2, \qquad Y(r) = 4\pi r^2 H_0(r), \qquad
    S(E) = \frac{Y(r)}{2 k r} = \frac{2\pi r H_0(r)}{k}.
 
-When standard deviations are requested (``variance=True``), the
+When standard deviations are requested (``uncertainty=u``), the
 calibration constant :math:`k` and any optional normalization factors are
 treated as exact constants.
 
@@ -116,12 +100,11 @@ Selecting an interface by task
 ------------------------------
 
 - **Standard full inversion**: ``model.transform(image)``
-- **Polar angular QR compression**: ``basis.prepare(compressed=True)``
-- **Radial spectra without central slices**: ``model.transform(image, output="spectra", reconstruct=False)``
-- **Independent raw Poisson uncertainty**: ``model.transform(image, variance=True)``
-- **Repeated Poisson scans with kernel cache**: ``model.transform(image, variance=True, variance_cache_bytes=...)``
+- **Polar angular QR compression**: ``basis.prepare()``
+- **Radial spectra without central slices**: ``model.transform(image).harmonics``
+- **Independent raw Poisson uncertainty**: ``result.compute_uncertainty()``
 - **Signed images or external variances**: ``result.adjoint(weights)`` (see :doc:`uncertainty`)
-- **Full-detector projection and preview**: ``model.project_cartesian(result)`` or ``use_fitting=True``
+- **Full-detector projection and preview**: ``model.project(result)`` or ``use_fitting=True``
 - **Direct integration at fractional Cartesian reflections**: ``model.project(result)``
 - **Zero-offset kinetic energy spectrum**: ``tools.energy_spectrum(result, k)``
 - **Single-exposure LPECD combination**: ``tools.pecd.lpecd(result)``

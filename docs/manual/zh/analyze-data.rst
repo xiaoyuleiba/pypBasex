@@ -25,9 +25,9 @@
    model.save("artifacts/vmi-model")
    model = PBasex.load("artifacts/vmi-model")
 
-   result = model.transform(image, reconstruct=True)
-   fitted_detector = model.project_cartesian(result)
-   preview = model.project_cartesian(result, use_fitting=True, n_jobs=2)
+   result = model.transform(image)
+   fitted_detector = model.project(result)
+   preview = model.project(result, use_fitting=True, n_jobs=2)
    radial_yield = result.intensity
 
 核心参数与流程要点
@@ -45,21 +45,16 @@
 - **正则化、数值精度与性能。**
   ``transform()`` 通过 ``rcond`` 设定相对奇异值截断阈值；即使设为 0，仍保留由双精度机器精度决定的数值秩下限。
   所有核心运算均在 ``float64`` 下完成。
-  虽然准备阶段以稀疏矩阵存储投影基组，但分解阶段会分配稠密 SVD 数组；对于极坐标网格，可在首次调用 ``prepare(compressed=True)`` 时启用角向 QR 压缩以显著缩小分解规模（详见 :ref:`opt-polar-qr`）。
+  虽然准备阶段以稀疏矩阵存储投影基组，但分解阶段会分配稠密 SVD 数组；对于满足条件的极坐标网格，首次调用 ``prepare()`` 时会自动启用角向 QR 压缩以显著缩小分解规模（详见 :ref:`opt-polar-qr`）。
   建议先在较小裁切尺寸上检验残差以及结果对 ``rcond``、``radial_step`` 与 ``legendre_orders`` 的敏感性。
-  并行参数 ``n_jobs`` 适用于 ``prepare()`` 与 ``project_cartesian()``。
-- **不确定度传播与重复扫描。**
-  对独立原始计数图像传入 ``variance=True``，即可在 ``result.uncertainty`` 中获得逐点标准差、同半径协方差及跨半径线性误差传播。
-  单帧分析可使用默认流式传播；连续扫描大量图像时可复用同一模型，并在每次调用 ``transform()`` 时通过 ``variance_cache_bytes`` 分配协方差核内存预算（详见 :doc:`uncertainty`）。
-- **输出结果与正向投影核查。**
-  ``result.fitted_input`` 保存原生求解网格上的拟合信号；``model.project_cartesian(result)`` 在完整笛卡尔探测器网格上计算正向投影，用于与原始图像逐像素比对。
-  极坐标模型默认执行直接积分投影，传入 ``use_fitting=True`` 可改用样条插值快速预览。
-  ``result.sliced`` 与 ``result.sliced_polar`` 分别为笛卡尔与极坐标中心切片；传入 ``reconstruct=False`` 可跳过切片重建，同时保留 ``fitted_input`` 与全部径向输出。
-  若仅需先读取径向谱，可指定 ``output="spectra"`` 将图像类结果延迟至首次访问时计算。
+  并行参数 ``n_jobs`` 适用于 ``prepare()`` 与 ``project()``。
+- 保留原模型，对独立泊松计数调用 ``u = result.compute_uncertainty()``。计算按半径分批流式执行，返回独立的误差结果。
+- 默认 ``mode="cartesian"`` 返回探测器数组。``mode="polared"`` 按角度和整数半径排列，笛卡尔模型使用 180 个角度。默认按系数计算投影。``use_fitting=True`` 从原生拟合值重采样，极坐标转笛卡尔采用径向三次样条，反向采用双线性插值。相同极坐标网格直接复用投影基。
+- 径向结果和切片在首次访问时计算并复用。
 - **数组索引与径向物理量。**
   ``coefficients`` 的形状为 ``(n_orders, n_centers)``，``harmonics`` 的形状为 ``(n_orders, rmax + 1)``，二者的第 0 轴均按 ``legendre_orders`` 中的位置索引，而非直接以勒让德阶数作为行号。
   请通过 ``result.legendre_orders`` 与 ``result.beta_orders`` 定位对应行。
-  当拟合包含 0 阶时，``intensity`` 给出径向产额 :math:`4\pi r^2 H_0(r)`，``beta`` 给出各非零阶比值 :math:`H_\ell / H_0`；否则二者均为 ``None``。
+  当拟合包含 0 阶时，``intensity`` 给出径向产额 :math:`4\pi r^2 H_0(r)`，``beta`` 给出各阶比值 :math:`H_\ell / H_0`\ （零阶恒为 1）；未拟合零阶时读取任一字段都会抛出 ``ValueError``。
   在强度接近零的区域应谨慎解读各向异性比值。
 
 半径向动能谱的换算
@@ -76,18 +71,17 @@ pypBasex 输出的半径单位为像素，而非粒子动能。
    E = k r^2, \qquad Y(r) = 4\pi r^2 H_0(r), \qquad
    S(E) = \frac{Y(r)}{2 k r} = \frac{2\pi r H_0(r)}{k}.
 
-当启用标准差输出（``variance=True``）时，标定系数 :math:`k` 及可选归一化参数均视作精确常量。
+当启用标准差输出（``uncertainty=u``）时，标定系数 :math:`k` 及可选归一化参数均视作精确常量。
 
 按分析目标选择接口
 ------------------
 
 - **常规完整反演**：``model.transform(image)``
-- **极坐标角向 QR 加速**：``basis.prepare(compressed=True)``
-- **仅求径向谱并跳过中心切片**：``model.transform(image, output="spectra", reconstruct=False)``
-- **独立原始泊松计数的误差传播**：``model.transform(image, variance=True)``
-- **重复泊松反演的协方差核缓存**：``model.transform(image, variance=True, variance_cache_bytes=...)``
+- **极坐标角向 QR 加速**：``basis.prepare()``
+- **仅求径向谱并跳过中心切片**：``model.transform(image).harmonics``
+- **独立原始泊松计数的误差传播**：``result.compute_uncertainty()``
 - **带符号图像或外部方差传播**：``result.adjoint(weights)``\ （详见 :doc:`uncertainty`）
-- **全探测器正向投影与快速预览**：``model.project_cartesian(result)`` 或传入 ``use_fitting=True``
+- **全探测器正向投影与快速预览**：``model.project(result)`` 或传入 ``use_fitting=True``
 - **非整数笛卡尔镜像的直接积分投影**：``model.project(result)``
 - **零偏移标定动能谱**：``tools.energy_spectrum(result, k)``
 - **单次曝光 LPECD 组合**：``tools.pecd.lpecd(result)``

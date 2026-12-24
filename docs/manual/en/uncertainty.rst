@@ -14,12 +14,7 @@ applicability conditions, and its floating-point equivalence.
 Pixel uncertainty propagation
 -----------------------------
 
-For independent raw counting images, ``transform(variance=True)`` treats
-each nonnegative pixel value as its Poisson variance and populates
-``result.uncertainty``. The default ``variance=False`` skips propagation
-and leaves ``result.uncertainty`` as ``None``. Enabling propagation alters
-neither the fitted harmonic coefficients nor the least-squares residual
-weights passed to ``factorize()``. On centered odd-width detectors,
+Use ``u = result.compute_uncertainty(block_size=1)`` for independent Poisson counts. The block size specifies radii per batch. On centered odd-width detectors,
 pointwise covariance propagation folds mirrored columns analytically,
 agreeing with full-detector evaluation to floating-point roundoff (see
 :ref:`opt-mirror-covariance`).
@@ -67,10 +62,10 @@ Running this script produces the reference output:
 Signed data and external variances (background subtraction)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``variance=True`` applies strictly to independent nonnegative raw Poisson
+``result.compute_uncertainty()`` applies strictly to independent nonnegative raw Poisson
 counts. For background-subtracted, normalized, difference, or
 Gaussian-noise images that may contain negative values, compute the
-nominal inversion with ``variance=False``, extract the detector-space
+nominal inversion with ``model.transform(image)``, extract the detector-space
 gradient :math:`g = T^\mathsf{T}w` of any linear observable via
 :py:meth:`pypbasex.PBasexResult.adjoint`, and propagate an arbitrary
 detector covariance :math:`C_x` externally:
@@ -92,7 +87,7 @@ pixel-space sum automatically captures all correlations across
 reconstructed radii; for a different diagonal variance model, replace
 ``pixel_variance`` with the corresponding detector-shaped variance map.
 Keep the parent ``model`` alive when calling ``result.adjoint(weights)``
-on a fit performed with ``variance=False``.
+on a fit performed with ``model.transform(image)``.
 
 .. literalinclude:: ../examples/background.py
    :language: python
@@ -106,7 +101,7 @@ Expected output:
 Normalized harmonic combinations and low-SNR behavior
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-For single-image normalized combinations, ``result.normalized_combination()``
+For single-image normalized combinations, ``u.normalized_combination()``
 accepts a mapping from fitted Legendre orders to real weights and returns
 the ratio together with its first-order standard deviation at each radius.
 In the counting example above, this evaluates
@@ -131,28 +126,7 @@ acquisition blocks together and repeat background subtraction in each
 replicate. See :doc:`api-result` for full details of uncertainty arrays
 and validity masks.
 
-Covariance kernel caching for repeated scans
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Let :math:`R` be the number of output radii, :math:`L` the number of
-fitted Legendre orders, and :math:`P` the number of effective pixels after
-any mirror folding. When transforming repeated frames with the same model,
-pypBasex can cache a packed covariance kernel storing pairwise products of
-detector sensitivities and contract it against each frame's pixel
-variances. The kernel memory footprint is
-
-.. math::
-
-   M = 8 R P \frac{L(L + 1)}{2}\ \mathrm{bytes}.
-
-Specify the memory cap via ``variance_cache_bytes`` on every
-``transform()`` call where caching is desired. A zero or insufficient
-budget streams that call without evicting an existing cached kernel; a
-sufficient budget with a changed ``rcond`` rebuilds the kernel for the new
-cutoff. Call ``model.clear_variance_cache()`` to release the cached kernel
-while retaining the reusable sampling operator. Sampling stencils, SVD
-factors, results, and temporary work arrays occupy additional memory
-beyond :math:`M`.
+Keep the model alive and call ``u = result.compute_uncertainty()`` on independent Poisson counts. Propagation streams radius batches and returns a separate report.
 
 Numerical optimizations and floating-point equivalence
 ------------------------------------------------------
@@ -256,7 +230,7 @@ Polar angular QR compression
 
 In the shifted-moment expansion above, the dependence of orders 0 through
 4 on :math:`c = \cos\theta` lies inside a low-dimensional polynomial
-subspace. Passing ``prepare(compressed=True)`` on initial preparation
+subspace. By default, the first call to ``prepare()``
 (requiring accelerated polar sampling, ``n_theta >= 16``, and orders in 0
 through 4) orthonormalizes this angular basis via thin QR decomposition,
 substantially reducing the row count of the design matrix and its SVD.
@@ -280,26 +254,24 @@ solution. Purely radial residual weights commute with angular projection
 and stay compressed; angle-dependent weights trigger expansion to native
 rows during factorization. Singular-value truncation retains the original
 uncompressed matrix dimensions in the numerical-rank floor so the same
-modes are retained up to floating-point roundoff. Calling ``save()``
-expands compressed representations to native rows for persistent storage;
-reloaded objects use those expanded rows, and angular compression can be
-restored by preparing a compressed basis anew.
+modes are retained up to floating-point roundoff. Saving preserves QR factors and the angular matrix. Loading also supports earlier native rows.
 
 .. _opt-project-radii:
 
 Radius reuse in direct forward projection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-When :py:meth:`pypbasex.PBasex.project_cartesian` evaluates a fitted
-distribution across the full Cartesian detector, the basis coefficients
-:math:`C_{\ell k}` are already fixed. Cartesian models directly reuse the
-fitted right-half image with horizontal reflection (interpolating
-fractional mirror columns linearly; use :py:meth:`pypbasex.PBasex.project`
-for direct integration at fractional reflections). For polar models using
-the default direct integration (``use_fitting=False``), whenever at least
-64 pixels lie inside ``rmax`` and all fitted orders lie in 0 through 4,
-``project_cartesian()`` groups pixels by identical radius and sums over
-radial centers before applying angular weights.
+When :py:meth:`pypbasex.PBasex.project` evaluates a fitted
+distribution across the full Cartesian detector (``mode="cartesian"``), the
+basis coefficients :math:`C_{\ell k}` are already fixed. Cartesian models
+with an exact horizontal mirror (where ``2 * origin[1]`` is an integer)
+directly reuse the fitted right-half image by reflection; at fractional
+mirror columns, the default ``use_fitting=False`` uses direct integration
+while ``use_fitting=True`` interpolates linearly from the native fit. For
+polar models using the default direct integration (``use_fitting=False``),
+whenever at least 64 pixels lie inside ``rmax`` and all fitted orders lie
+in 0 through 4, ``project()`` groups pixels by identical radius and sums
+over radial centers before applying angular weights.
 
 For pixel indices :math:`(i, j)` and origin :math:`(i_0, j_0)`, the
 detector coordinates are :math:`x = j - j_0`, :math:`y = i_0 - i`,
@@ -335,7 +307,7 @@ the sums preserves exact equivalence up to floating-point roundoff
 (typically :math:`\lesssim 10^{-12}` relative to per-pixel integration).
 
 Polar models also offer a fast preview option via ``use_fitting=True``,
-which recovers the Legendre expansion of ``result.fitted_input`` at
+which recovers the Legendre expansion of the native fit at
 integer radii and interpolates radially with cubic splines. Because this
 option is approximate between integer radii, use the default direct
 integration whenever evaluating quantitative residuals.

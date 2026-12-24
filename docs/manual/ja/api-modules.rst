@@ -310,10 +310,9 @@
    :param legendre_orders: 係数行列の各行に対応する非負の次数を狭義単調増加の順で指定します。
    :param coefficients: 形状 ``(n_orders, n_centers)`` の有限な基底係数行列。
    :param fwhm: ガウス関数の半値全幅。画素単位で正の値を指定します。
-   :param fitted_input: 元の標本格子上の有限値からなる二次元フィット信号。
+   :param lazy: 派生配列を初回アクセス時に計算します。
    :param sampled_input: 重み付け前の標本値。係数のみから結果を作る場合は省略できます。
    :param sampling: 結果に記録する標本化方式。``"polar"`` または ``"cartesian"`` を指定します。
-   :param reconstruct: 直交座標と極座標の中心断面を再構成するかどうかを指定します。既定では有効です。
    :param dtype: 計算精度は ``float64`` のみ指定できます。
    :param advance: 各ブロックで再構成した画素数を受け取る任意のコールバック。
    :return: ``PBasexResult`` インスタンス。動径分布の第 1 軸は次数で、配列は読み取り専用です。

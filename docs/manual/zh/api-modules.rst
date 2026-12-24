@@ -310,10 +310,9 @@
    :param legendre_orders: 与系数矩阵各行对应的严格递增非负阶数。
    :param coefficients: 有限的基函数系数矩阵，形状为 ``(n_orders, n_centers)``。
    :param fwhm: 高斯函数的半高全宽，须为正数，单位为像素。
-   :param fitted_input: 原始采样网格上所有元素均有限的二维拟合信号。
+   :param lazy: 首次访问时计算派生数组。
    :param sampled_input: 加权前的原始采样值。仅由系数构建结果时可省略。
    :param sampling: 记录在结果中的采样方式，取 ``"polar"`` 或 ``"cartesian"``。
-   :param reconstruct: 是否重建笛卡尔和极坐标中心切片，默认启用。
    :param dtype: 计算精度，仅支持 ``float64``。
    :param advance: 可选的进度回调，接收每个计算块已重建的像素数。
    :return: ``PBasexResult`` 实例。径向输出的第一轴为阶次，数组均为只读。

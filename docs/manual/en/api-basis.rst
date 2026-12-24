@@ -31,7 +31,7 @@ Methods
 
    Compute the projected basis columns and return this instance in the ready state. Repeated calls validate arguments and reuse the existing basis; concurrent calls share a single preparation.
 
-   :param compressed: Set ``True`` on initial preparation to enable polar angular QR compression (see :ref:`opt-polar-qr`). Requires accelerated polar sampling, at least 16 angles, and orders in 0 through 4; defaults to ``False``.
+   :param compressed: On first preparation, the default ``"auto"`` uses angular QR for accelerated polar sampling with at least 16 angles and all orders in 0 through 4. Otherwise it keeps native rows. Set ``True`` to require QR or ``False`` for native rows. With QR, ``model.factors.u`` uses angular modes (see :ref:`opt-polar-qr`).
    :param acceleration: Enable accelerated polar projection when supported (default ``True``), sharing shifted radial moments for polar grids with at least 16 angles and orders in 0 through 4. Set ``False`` to use standard per-order quadrature; floating-point rounding may differ at machine precision (see :ref:`opt-polar-moments`).
    :param n_jobs: ``None`` or ``1`` runs serially. Other nonzero Python integers follow Joblib's worker convention; ``-1`` uses all available CPUs.
    :param progress: ``"auto"`` displays progress in interactive sessions, ``True`` forces display, and ``False`` disables it.
@@ -54,7 +54,7 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.save
 
-   Write a prepared basis atomically to a new directory. If angular QR compression was enabled, saving expands the basis blocks to native sampling rows for persistent storage, and reloading retains those expanded rows. On-disk archive compression is independent of angular compression.
+   Saving preserves QR factors and the angular matrix. Loading also supports earlier native rows.
 
    :param path: Destination directory. Its parent must exist, and an existing destination is never overwritten.
    :returns: ``None``.

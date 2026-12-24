@@ -29,7 +29,7 @@ PBasexBasis
 
    计算投影基函数列并返回处于就绪状态的当前实例。重复调用仅校验参数并复用已有结果；并发调用共享同一次准备过程。
 
-   :param compressed: 首次准备时设为 ``True`` 以启用极坐标角向 QR 压缩（详见 :ref:`opt-polar-qr`）。要求启用加速极坐标采样、至少 16 个角度且所有阶数均在 0 至 4 之间；默认为 ``False``。
+   :param compressed: 首次准备时，默认值 ``"auto"`` 在启用极坐标加速、角度数至少为 16 且所有阶数均在 0 至 4 之间时自动启用角向 QR 压缩，其余配置保留原始采样行。设为 ``True`` 时要求满足上述条件，设为 ``False`` 时保留原始采样行。压缩后 ``model.factors.u`` 按角向模式排列（详见 :ref:`opt-polar-qr`）。
    :param acceleration: 在支持的配置下启用极坐标加速投影（默认 ``True``），对角度数不少于 16 且阶数在 0 至 4 之间的极坐标网格共享移位径向矩。设为 ``False`` 时使用常规逐阶求积；两种路径在机器精度量级可能存在浮点舍入差异（详见 :ref:`opt-polar-moments`）。
    :param n_jobs: ``None`` 或 ``1`` 表示串行执行。其他非零 Python 整数遵循 Joblib 工作进程约定，``-1`` 表示使用全部可用 CPU。
    :param progress: ``"auto"`` 在交互式会话中显示进度，``True`` 强制显示，``False`` 禁用。
@@ -52,7 +52,7 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.save
 
-   将已准备的基组以原子方式写入新目录。若基组启用了角向 QR 压缩，保存时会展开为原始采样行以便持久化存储；重新加载后保持展开形式。磁盘文件压缩与角向压缩彼此独立。
+   保存时保留 QR 压缩行和角向矩阵，加载时也支持原有的未压缩行格式。
 
    :param path: 目标目录路径。其父目录必须存在，且不会覆盖已有目录。
    :return: ``None``。

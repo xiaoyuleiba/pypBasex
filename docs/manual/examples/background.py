@@ -11,7 +11,7 @@ a = 0.5
 model = (
     PBasexBasis(signal.shape, legendre_orders=[0, 2], n_theta=24).prepare().factorize()
 )
-result = model.transform(signal - a * background, variance=False)
+result = model.transform(signal - a * background)
 weights = np.zeros_like(result.harmonics)
 weights[0, 2:6] = 4 * np.pi * result.radii[2:6] ** 2
 gradient = result.adjoint(weights)

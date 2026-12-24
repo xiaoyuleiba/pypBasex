@@ -119,13 +119,13 @@ def poisson_example(basis, ordinary, plus, minus):
     signed = basis.factorize(progress=False)
 
     def fit(model, mean):
-        return model.transform(
+        result = model.transform(
             rng.poisson(mean),
-            variance=True,
             rcond=RCOND,
-            reconstruct=False,
             progress=False,
         )
+
+        return result, result.compute_uncertainty(progress=False)
 
     return fit(even, ordinary), fit(signed, plus), fit(signed, minus)
 
@@ -134,13 +134,14 @@ def poisson_example(basis, ordinary, plus, minus):
 
 
 # begin-paired-error
-def paired_beta_std(a, b, ell):
+def paired_beta_std(left, right, ell):
     """Pointwise delta-method SD for independent fits in order [0, 1, 2, 3]."""
+    (a, ua), (b, ub) = left, right
     ratio = paired_beta(a, b, ell)
     denominator = a.harmonics[0] + b.harmonics[0]
     variance = np.zeros_like(ratio)
-    for sign, result in ((1, a), (-1, b)):
-        cov = result.uncertainty.harmonics_cov
+    for sign, report in ((1, ua), (-1, ub)):
+        cov = report.harmonics_cov
         variance += (
             cov[ell, ell] + ratio**2 * cov[0, 0] - 2 * sign * ratio * cov[ell, 0]
         )
@@ -155,20 +156,26 @@ def paired_beta_std(a, b, ell):
 # end-paired-error
 
 
-def render_errors(output, vmi, a, b):
+def render_errors(output, ordinary, left, right):
     """Compare pointwise counting SDs with the analytic profiles near both shells."""
     from matplotlib import pyplot as plt
 
+    vmi, u = ordinary
+    a, b = left[0], right[0]
     r = vmi.radii
     h0, h1, h2, h3 = analytic_harmonics(r)
-    u = vmi.uncertainty
     curves = {
         "vmi": [
             ("dN/dr", vmi.intensity, u.intensity_std, 4 * np.pi * r**2 * h0),
-            (r"$\beta_2$", vmi.beta[0], u.beta_std[0], h2 / h0),
+            (r"$\beta_2$", vmi.beta[1], u.beta_std[1], h2 / h0),
         ],
         "pecd": [
-            (rf"$b_{ell}$", paired_beta(a, b, ell), paired_beta_std(a, b, ell), h / h0)
+            (
+                rf"$b_{ell}$",
+                paired_beta(a, b, ell),
+                paired_beta_std(left, right, ell),
+                h / h0,
+            )
             for ell, h in ((1, h1), (3, h3))
         ],
     }
@@ -322,8 +329,10 @@ def render(output, basis, ordinary, plus, minus, vmi, a, b):
         ax1.plot([0, RMAX * np.sin(angle)], [0, RMAX * np.cos(angle)], color=color)
     polar_panel(ax2, sampled, "2")
     ax3.set_title("3", loc="left", fontweight="bold")
-    rays(ax3, sampled, fit=vmi.fitted_input)
-    polar_panel(ax4, vmi.fitted_input, "4")
+    fit = basis.factorize(legendre_orders=[0, 2]).project(vmi, mode="polared")
+    signed = basis.factorize()
+    rays(ax3, sampled, fit=fit)
+    polar_panel(ax4, fit, "4")
     panel(ax5, vmi.sliced, "5", cart)
     label_image(ax5)
     ax6.set_title("6", loc="left", fontweight="bold")
@@ -343,7 +352,10 @@ def render(output, basis, ordinary, plus, minus, vmi, a, b):
     polar_panel(ax3, difference, "3", signed=True)
     ax4.set_title("4", loc="left", fontweight="bold")
     rays(
-        ax4, difference, fit=(a.fitted_input - b.fitted_input) / 2, ylabel="ΔI/2 (a.u.)"
+        ax4,
+        difference,
+        fit=(signed.project(a, mode="polared") - signed.project(b, mode="polared")) / 2,
+        ylabel="ΔI/2 (a.u.)",
     )
     panel(ax5, (a.sliced - b.sliced) / 2, "5", cart, signed=True)
     label_image(ax5)

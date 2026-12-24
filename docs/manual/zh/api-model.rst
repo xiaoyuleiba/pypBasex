@@ -10,47 +10,25 @@ PBasex
 
 .. automethod:: pypbasex.PBasex.transform
 
-   反演单幅探测器图像，不修改模型状态。传入 ``variance=True`` 时，将独立的非负原始计数作为泊松方差传播至 ``result.uncertainty``，不改变拟合得到的谐波系数。
+   径向结果和切片在首次访问时计算并复用。对独立泊松计数调用 ``u = result.compute_uncertainty(block_size=1)``。参数指定每批半径数。
 
    :param image: 有限实数二维类数组输入，形状须与 ``geometry.image_shape`` 一致；内部转换为 ``float64``。
-   :param output: 默认 ``"full"`` 立即计算全部图像输出；``"spectra"`` 将图像类属性延迟至首次访问时计算。
-   :param variance_cache_bytes: 协方差核内存预算（字节），须为非负整数；设为 0 时使用流式计算。
-   :param variance: 设为 ``True`` 时将非负原始像素计数作为独立泊松方差传播；默认 ``False`` 跳过误差传播。
-   :param uncertainty_block_size: 不确定度传播时每批处理的输出半径数，须为正整数（默认 ``1``）。
    :param rcond: 有限非负的相对奇异值截断阈值。小于等于 ``max(rcond, eps(dtype) * max(m, n)) * s_max`` 的奇异值将被舍弃，其中 ``(m, n)`` 为掩码后原始设计矩阵的形状。
-   :param reconstruct: 控制是否重建笛卡尔与极坐标中心切片。设为 ``False`` 时跳过 ``sliced`` 与 ``sliced_polar``，同时保留径向输出、``sampled_input`` 与 ``fitted_input``。
    :param progress: ``"auto"``、``True`` 或 ``False``。
    :return: :py:class:`pypbasex.PBasexResult`。
    :raises TypeError: 当参数类型无效时抛出。
-   :raises ValueError: 当图像形状不匹配、包含非有限值，或 ``uncertainty_block_size``、``rcond``、``progress`` 无效时抛出。
+   :raises ValueError: 当图像形状不匹配、包含非有限值，或 ``rcond``、``progress`` 无效时抛出。
 
-.. automethod:: pypbasex.PBasex.clear_variance_cache
-
-   释放缓存的协方差核，同时保留复用的采样插值算子。
 
 .. automethod:: pypbasex.PBasex.project
 
-   按拟合系数在完整笛卡尔探测器网格上执行直接正向投影。接受与 :py:meth:`project_cartesian` 相同的参数（不含 ``use_fitting``）；对极坐标模型及笛卡尔模型中的非整数镜像列均采用直接视线积分。
+   默认 ``mode="cartesian"`` 返回探测器数组。``mode="polared"`` 按角度和整数半径排列，笛卡尔模型使用 180 个角度。默认按系数计算投影。``use_fitting=True`` 从原生拟合值重采样，极坐标转笛卡尔采用径向三次样条，反向采用双线性插值。相同极坐标网格直接复用投影基。
 
-.. automethod:: pypbasex.PBasex.project_cartesian
-
-   在完整笛卡尔探测器网格上计算拟合结果的正向投影，``rmax`` 之外的像素置零。当极坐标模型采用直接投影且阶数在 0 至 4 之间时，``float64`` 半径完全相同的像素会先共享径向积分再施加角向权重，与逐像素直接求积在浮点舍入精度内一致（详见 :ref:`opt-project-radii`）。
-
-   极坐标模型默认按拟合系数执行直接视线积分。设置 ``use_fitting=True`` 时，从 ``result.fitted_input`` 在整数半径处提取勒让德展开系数，再沿半径作三次样条插值预览；该模式在非整数半径处为近似值，若角向采样矩阵秩不足则抛出 ``ValueError``。定量评估拟合残差时建议使用默认值。
-
-   笛卡尔模型直接复用已拟合的右半幅图像，并将缺失列 :math:`j` 映射至镜像列 :math:`2j_0 - j`：非整数位置作线性插值并钳位至有效端点，无有效样本的行采用最近的有效行。如需对非整数镜像列执行直接积分，请使用 :py:meth:`project`。
-
-   :param result: 几何、采样模式、勒让德阶数、径向中心、数组形状与数据类型均匹配的 :py:class:`pypbasex.PBasexResult`。
-   :param use_fitting: 是否复用极坐标拟合图像生成样条预览，默认 ``False``；笛卡尔模型始终复用原生拟合。
-   :param n_jobs: Joblib 并行工作数。直接积分使用进程池，插值预览使用线程池，整数镜像直接复制数据。
-   :param progress: ``"auto"``、``True`` 或 ``False``。
-   :return: 与探测器图像形状相同的 ``float64`` 数组。
-   :raises TypeError: 当参数类型无效时抛出。
-   :raises ValueError: 当 ``result`` 不兼容，或 ``n_jobs``、``progress`` 无效时抛出。
+   非整数镜像位置仅在 ``use_fitting=True`` 时做线性插值。
 
 .. automethod:: pypbasex.PBasex.save
 
-   将已分解的模型以原子方式写入新目录，不保存输入图像或反演结果。若模型基于角向 QR 压缩构建，保存时会展开为原始采样行以便持久化存储；重新加载后保持展开形式。磁盘文件压缩（``.npz``）与角向压缩彼此独立。
+   保存时保留 QR 压缩行和角向矩阵，加载时也支持原有的未压缩行格式。
 
    :param path: 目标目录路径；其父目录必须存在，且目标目录尚不存在。
    :param compression: ``"uncompressed"`` 写入可内存映射的 ``.npy`` 因子；``"compressed"`` 写入 ``.npz`` 压缩归档。

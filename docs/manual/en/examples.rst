@@ -53,10 +53,10 @@ Counting uncertainty in yield and anisotropy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Treating the noiseless detector image as expected pixel counts, drawing
-one independent Poisson realization, and inverting with
-``transform(variance=True)`` yields pointwise standard deviations on the
-radial yield and second-order anisotropy directly in ``intensity_std`` and
-``beta_std[0]``.
+one independent Poisson realization, inverting with ``model.transform()``,
+and calling ``result.compute_uncertainty()`` yields pointwise standard
+deviations on the radial yield and second-order anisotropy directly in
+``intensity_std`` and ``beta_std[1]``.
 
 .. figure:: ../figures/vmi-errors.svg
    :alt: Counting uncertainty in radial yield and second-order anisotropy across both shells.
@@ -218,8 +218,7 @@ Kinetic energy spectrum and paired PECD script
 
 The self-contained :download:`spectra script <../examples/spectra.py>`
 combines polar angular QR compression (``compressed=True``), deferred
-image evaluation (``output="spectra"``), covariance kernel caching
-(``variance_cache_bytes``), unequal-exposure PECD pairing
+image evaluation, unequal-exposure PECD pairing
 (``paired_process``), and kinetic-energy conversion
 (``energy_spectrum``).
 
