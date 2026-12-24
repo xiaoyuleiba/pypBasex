@@ -48,10 +48,17 @@ def measure(size: int, compressed: bool = True) -> None:
         json.dumps(dict(rows=f.u.shape[0], columns=f.vh.shape[1], rank=int(keep.sum())))
     )
 
-    def spectra(m=model, **kw):
-        return m.transform(image, output="spectra", progress=False, **kw)
+    def spectra(m=model):
+        result = m.transform(image, progress=False)
+        _ = result.intensity, result.beta
+        return result
 
-    full = stage("full", lambda: model.transform(image, progress=False))
+    def with_slices():
+        result = spectra()
+        _ = result.sliced, result.sliced_polar
+        return result
+
+    full = stage("full", with_slices)
     del full
     stage("warmup", spectra)
     results = []
@@ -69,21 +76,17 @@ def measure(size: int, compressed: bool = True) -> None:
             }
         )
     )
-    stage("first fitted image", lambda: results[0].fitted_input)
+    stage("first fitted image", lambda: model.project(results[0], mode="polared"))
     stage("first slice", lambda: results[0].sliced)
     del sample
     results.clear()
 
-    def cached():
-        return spectra(variance=True, variance_cache_bytes=256 << 20)
-
-    left = stage("build or stream", cached)
-    right = stage("reuse or stream", cached)
-    kernel = model._cache.kernel
-    print(json.dumps(dict(kernel_bytes=0 if kernel is None else kernel[1].nbytes)))
-    del kernel
-    stage("clear", model.clear_variance_cache)
-    stage("pair", lambda: tools.pecd.paired_process(left, right, variance=True))
+    left, right = spectra(), spectra()
+    reports = (
+        stage("stream 1", left.compute_uncertainty),
+        stage("stream 2", right.compute_uncertainty),
+    )
+    stage("pair", lambda: tools.pecd.paired_process(left, right, uncertainty=reports))
     with TemporaryDirectory() as root:
         stage("save", lambda: model.save(root + "/model"))
         print(

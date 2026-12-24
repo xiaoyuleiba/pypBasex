@@ -33,13 +33,10 @@ def benchmark(size: int, block: int) -> None:
     )
 
     def run(x, variance=None):
-        return model.transform(
-            x,
-            variance=variance is not None,
-            uncertainty_block_size=block,
-            reconstruct=False,
-            progress=False,
-        )
+        result = model.transform(x, progress=False)
+        if variance is None:
+            return result
+        return result, result.compute_uncertainty(block_size=block, progress=False)
 
     for key, v in [("nominal", None), ("analytical", image), ("repeat", image)]:
         start = perf_counter()

@@ -10,25 +10,27 @@ independently of any unpublished procedure.
 ## Using the API
 
 Run [the complete example](../manual/_shared/uncertainty.py). With a prepared
-model, use `model.transform(x, variance=True, reconstruct=False)` for
+model, use `result = model.transform(x)` and then
+`u = result.compute_uncertainty()` for
 independent event counts. The estimator uses observed counts, including
-zeros, with no floor. Omit variance to skip propagation.
+zeros, with no floor. Omit the second call to skip propagation.
 
-For independent Poisson exposures use `tools.pecd.paired_process(left, right, variance=True)`.
+For independent Poisson exposures compute the two reports `ul` and `ur`, then
+call `tools.pecd.paired_process(left, right, uncertainty=(ul, ur))`.
 Each frame is normalized by its own sum N. The first-order covariance of the
 normalized pixels p is $(\mathrm{diag}(p)-pp^T)/N$. For normalized harmonic
 covariances C_L and C_R, the half-sum and half-difference each have covariance
 $(C_L+C_R)/4$ and their cross-covariance is $(C_L-C_R)/4$.
 
-For L fitted degrees and R radii in pixels, `result.uncertainty` exposes
+For L fitted degrees and R radii in pixels, `u` exposes
 
 | Field | Shape | Units |
 | --- | --- | --- |
 | harmonics_std | L,R | H |
 | harmonics_cov | L,L,R | H squared |
 | intensity_std | R | yield per radial pixel, $4\pi r^2\sigma_0$ |
-| beta_std | L−1,R | dimensionless |
-| beta_cov | L−1,L−1,R | dimensionless |
+| beta_std | L,R | dimensionless |
+| beta_cov | L,L,R | dimensionless |
 | beta_valid | R | Boolean |
 | beta_snr | R | dimensionless |
 
@@ -78,9 +80,9 @@ For N pixels, k singular modes and block size p radii, the leading work
 is $O(RL[k(n+m)+32m+N]+RL^2N)$, plus basis and small ratio operations.
 Additional storage scales as $O(32m+N+pL(N+m+k+n)+RL^2)$ plus the radial
 basis, bounded float32 conversion buffers and the separate sample batch
-described in the [performance note](uncertainty-performance.md). The result keeps references
+described in the [performance note](uncertainty-performance.md). The uncertainty report keeps references
 to SVD factors, a sparse scatter matrix and its own variance copy.
-`uncertainty_block_size=1` bounds the default batch to one radius.
+`block_size=1` bounds the default batch to one radius.
 Increasing it can improve throughput at higher memory cost. The model
 reuses its sampling stencil across calls. No full detector covariance or persisted
 dense T is required. The impulse oracle is reserved for tiny detectors.
@@ -89,7 +91,7 @@ dense T is required. The impulse oracle is reserved for tiny detectors.
 
 For $b_l=H_l/H_0$ use rows $J_l=(e_l-b_l e_0)^T/H_0$ and $JCJ^T$
 for same-radius covariance C. For $Q=w^TH/H_0$ the gradient is
-$(w-Qe_0)/H_0$. Thus `result.normalized_combination({1:2, 3:-0.5})`
+$(w-Qe_0)/H_0$. Thus `u.normalized_combination({1:2, 3:-0.5})`
 returns dimensionless Q and SD arrays of length R for one PECD convention.
 The variance is $4V_1+0.25V_3-2C^{(b)}_{13}$. Keys are fitted degrees.
 Negative quadratic forms within 64 float64 eps times the sum of absolute
@@ -97,9 +99,10 @@ contributions round to zero. Larger negative values raise ArithmeticError.
 
 Linear propagation is exact for the specified model up to floating-point
 error. Ratios use a first-order approximation when $H_0$ is finite and
-nonzero. Other bins have NaN beta uncertainties and NaN Q and SD.
+nonzero. The order-zero beta row is fixed at one with zero uncertainty.
+Other bins have NaN higher-order beta uncertainties and NaN Q and SD.
 The reported denominator signal-to-noise ratio $|H_0|/\sigma_0$ lets callers
-apply their own threshold. Nominal beta retains its historical zero at exact
+apply their own threshold. Nominal higher-order beta retains its historical zero at exact
 zero. Ill-conditioned retained modes can amplify rounding and noise.
 
 CCD or CMOS grayscale requires calibrated gain and readout noise.

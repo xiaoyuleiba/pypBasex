@@ -86,8 +86,7 @@ def _regression_assertions(model: Any, result: Any) -> dict[str, bool]:
         )
         checks["uses_interpolation"] = not all_integer_reflected
 
-    # fitted_input and sliced exist on result
-    checks["result_has_fitted_input"] = result.fitted_input is not None
+    checks["fit_on_demand"] = not hasattr(result, "fitted_input")
     checks["result_has_no_calc_projection"] = not hasattr(result, "calc_projection")
 
     return checks
@@ -101,7 +100,7 @@ def _run_one_worker(
 ) -> dict[str, Any]:
     """Run one projection timing for *worker_count*, returning all metrics.
 
-    *worker_count == 1* uses the serial ``model.project_cartesian()`` path.
+    *worker_count == 1* uses the serial ``model.project()`` path.
     *worker_count >= 2* uses processes for integration and threads for interpolation.
     """
     import numpy as np
@@ -130,7 +129,7 @@ def _run_one_worker(
 
     image = np.ones(cfg["image_shape"], dtype=dtype)
     result = model.transform(image, progress=False)
-    serial_projection = model.project_cartesian(result, n_jobs=1, progress=False)
+    serial_projection = model.project(result, n_jobs=1, progress=False)
 
     regression = _regression_assertions(model, result)
 
@@ -141,10 +140,10 @@ def _run_one_worker(
     inside_count = int(np.count_nonzero(serial_projection != 0.0))
 
     # Warmup, then time the production method for every worker count.
-    model.project_cartesian(result, n_jobs=worker_count, progress=False)
+    model.project(result, n_jobs=worker_count, progress=False)
     for _ in range(repeats):
         t0 = time.perf_counter()
-        worker_projection = model.project_cartesian(
+        worker_projection = model.project(
             result,
             n_jobs=worker_count,
             progress=False,

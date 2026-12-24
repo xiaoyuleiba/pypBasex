@@ -37,32 +37,36 @@ def run(n, folder, fast):
         ),
     )
     model = timed("factor", lambda: basis.factorize())
-    opts = {"output": "spectra"} if fast else {}
 
-    def spectra(**kw):
-        return model.transform(image, reconstruct=False, **opts, **kw)
+    def spectra():
+        r = (
+            model.transform(image)
+            if fast
+            else model.transform(image, reconstruct=False)
+        )
+        return r.intensity
 
     timed("first", spectra)
     timed("warm", spectra, 9)
-    result = timed("full", lambda: model.transform(image), 3)
-    noise = timed(
-        "poisson", lambda: spectra(variance=True if fast else "poisson"), 3
-    ).uncertainty
-    if fast and n <= 513:
 
-        def cached():
-            return spectra(variance=True, variance_cache_bytes=4 << 30)
+    def full():
+        r = model.transform(image)
+        _ = r.beta, r.intensity, r.sliced, r.sliced_polar if fast else None
+        return r
 
-        timed("cache_build", cached)
-        hot = timed("cached", cached, 5).uncertainty
-        np.testing.assert_allclose(
-            hot.harmonics_cov, noise.harmonics_cov, rtol=1e-9, atol=1e-12
-        )
+    result = timed("full", full, 3)
+
+    def poisson():
+        if fast:
+            return model.transform(image).compute_uncertainty()
+        return model.transform(image, variance="poisson", reconstruct=False).uncertainty
+
+    noise = timed("poisson", poisson, 3)
     if fast:
-        direct = timed("direct", lambda: model.project_cartesian(result, n_jobs=1), 3)
+        direct = timed("direct", lambda: model.project(result, n_jobs=1), 3)
         preview = timed(
             "preview",
-            lambda: model.project_cartesian(result, use_fitting=True, n_jobs=1),
+            lambda: model.project(result, use_fitting=True, n_jobs=1),
             3,
         )
         print(
@@ -78,7 +82,6 @@ def run(n, folder, fast):
             "beta",
             "intensity",
             "sliced",
-            "fitted_input",
         )
     }
     data.update(
@@ -93,6 +96,13 @@ def run(n, folder, fast):
             )
         }
     )
+    data["fitted_input"] = (
+        model.project(result, mode="polared") if fast else result.fitted_input
+    )
+    if fast:
+        data["beta"] = data["beta"][1:]
+        data["beta_std"] = data["beta_std"][1:]
+        data["beta_cov"] = data["beta_cov"][1:, 1:]
     a = np.zeros_like(result.harmonics)
     a[1, int(0.25 * n) : int(0.33 * n)] = 1
     data["odd_variance"] = noise.linear_variance(a)
