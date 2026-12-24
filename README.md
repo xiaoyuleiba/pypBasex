@@ -20,7 +20,7 @@ factorization and image inversion:
 * **`PBasex`** is an immutable, weighted economy-SVD model created via
   `PBasexBasis.factorize()` (including Legendre-order and radial subsets) or
   loaded from disk. It transforms detector images into `PBasexResult` objects
-  and supports on-demand full-detector forward projection via `project_cartesian()`.
+  and supports on-demand full-detector forward projection via `project()`.
 
 ## Installation
 
@@ -48,22 +48,25 @@ the full API reference.
 
 ## Choosing a workflow
 
-Existing 2.0.1 `float64` models and bases load directly.
+Existing 2.0.1 and 3.0.0 `float64` models and bases (native schemas 2 and 4)
+load directly. Default polar QR artifacts (schemas 3 and 5) require 4.0.0 or
+newer; pass `compressed=False` on first preparation to write native artifacts
+readable by earlier releases.
 
 | Task | API |
 |---|---|
 | Full inversion | `model.transform(image)` |
-| Repeated polar fits | `basis.prepare(compressed=True)` before factorization |
-| Spectra without slices | `model.transform(image, output="spectra", reconstruct=False)` |
-| Independent raw counts | `model.transform(image, variance=True)` |
-| Repeated Poisson fits | Set `variance_cache_bytes` per call, release with `model.clear_variance_cache()` |
+| Repeated polar fits | `basis.prepare()` uses angular QR automatically when supported |
+| Spectra without slices | `model.transform(image).harmonics` |
+| Independent raw counts | `result = model.transform(image)` |
+| Separate Poisson propagation | `u = result.compute_uncertainty()` |
 | Signed data with external noise | `result.adjoint(weights)` with the model alive |
-| Detector projection | `model.project_cartesian(result)` or `use_fitting=True` for polar previews |
+| Detector projection | `model.project(result)` or `use_fitting=True` for polar previews |
 | Direct integration at fractional Cartesian reflections | `model.project(result)` |
 | Calibrated energy | `tools.energy_spectrum(result, k)` |
 | Single or paired helicities | `tools.pecd.lpecd(result)` or `tools.pecd.paired_process(left, right)` |
 
-* [3.0.0 timings, accuracy and memory](https://github.com/xiaoyuleiba/pypBasex/blob/main/docs/research/3.0-performance.md)
+* [Historical 3.0.0 timings, accuracy and memory baseline](https://github.com/xiaoyuleiba/pypBasex/blob/main/docs/research/3.0-performance.md)
 * [Energy and unequal-exposure PECD example](https://github.com/xiaoyuleiba/pypBasex/blob/main/docs/manual/examples/spectra.py)
 * [QR accuracy, memory budgets and timings](https://github.com/xiaoyuleiba/pypBasex/blob/main/docs/research/polar-qr-benchmark.md)
 * [Independent Poisson trials for PECD](https://github.com/xiaoyuleiba/pypBasex/blob/main/docs/research/pecd-uncertainty.md)
@@ -89,15 +92,25 @@ result = model.transform(counts)
 print(result.harmonics.shape)  # (2, 21) for orders 0, 2 and radii 0 through 20
 radial_yield = result.intensity
 central_slice = result.sliced
-fitted_detector = model.project_cartesian(result)
-preview = model.project_cartesian(result, use_fitting=True, n_jobs=2)
+fitted_detector = model.project(result)
+fitted_polar = model.project(result, mode="polared")
+preview = model.project(result, use_fitting=True)
 ```
 
-For polar models, the default computes the VMI image from the fitted
-coefficients. The preview uses cubic interpolation of the angular coefficients
-of `result.fitted_input` between integer radii. Cartesian models always reuse
-their fitted half-image, interpolating fractional reflections linearly.
-Both modes return the full detector shape, with zeros outside `rmax`.
+The default inversion solves for coefficients. Radial profiles and slices
+are computed once on first access. When order zero is present, `beta[0]`
+is one. Use `beta_orders` for sparse selections such as `[0, 2]`.
+Without order zero, accessing `intensity`, `beta`, `beta_orders` or their
+uncertainty fields raises `ValueError`. Harmonics and both slices remain available.
+Read fit and uncertainty fields by name. Unpack rows of an individual array
+in fitted order, for example `h0, h2 = result.harmonics` for orders `[0, 2]`.
+
+`mode="cartesian"` returns detector rows and columns. `mode="polared"`
+returns angles by integer radii. A Cartesian model uses 180 angles.
+`use_fitting=False` evaluates the projected basis at the target points.
+`True` resamples the native fit, using radial cubic splines from polar
+samples or bilinear interpolation from Cartesian samples for polar output.
+For a matching polar grid both paths use the same projected basis.
 
 Reuse the model for images with the same geometry and fit settings. To
 save and reload the basis and model, choose fresh destination directories.
@@ -122,13 +135,14 @@ in eV/px². The spectrum retains the original samples at energies `k * r**2`.
 ```python
 from pypbasex import tools
 
-result = model.transform(counts, variance=True)
-es = tools.energy_spectrum(result, k=1e-4, variance=True)
-energy_eV, yield_per_eV, sd_per_eV = es.pKE, es.spectrum, es.std
+result = model.transform(counts)
+u = result.compute_uncertainty()
+es = tools.energy_spectrum(result, k=1e-4, uncertainty=u)
+energy_eV, yield_per_eV, sd_per_eV = es
 ```
 
 By default, `energy_spectrum()` returns only `pKE` and `spectrum`.
-Requesting `variance=True` raises `ValueError` if the fit lacks uncertainty.
+Pass the report from the same inversion to request `std`.
 The standard deviation assumes an exact calibration coefficient.
 
 Omit `normalization` or pass `None` to keep the original density. Use
@@ -150,17 +164,16 @@ Each transform retains a read-only copy of the detector image in `original`.
 ```python
 from pypbasex import tools
 
-model = PBasexBasis(counts.shape, legendre_orders=[0, 1, 2, 3]).prepare(
-    compressed=True
-).factorize()
+model = PBasexBasis(counts.shape, legendre_orders=[0, 1, 2, 3]).prepare().factorize()
 rng = np.random.default_rng(42)
 mu = 2000 * np.exp(-r2 / 72)
 asymmetry = 0.1 * (20 - row) / 20
 lcp_counts = rng.poisson(mu * (1 + asymmetry))
 rcp_counts = rng.poisson(0.5 * mu * (1 - asymmetry))
-left = model.transform(lcp_counts, variance=True)
-right = model.transform(rcp_counts, variance=True)
-pair = tools.pecd.paired_process(left, right, variance=True)
+left = model.transform(lcp_counts)
+right = model.transform(rcp_counts)
+reports = left.compute_uncertainty(), right.compute_uncertainty()
+pair = tools.pecd.paired_process(left, right, uncertainty=reports)
 lpecd, lpecd_std, orders = pair.lpecd_result
 for degree, beta, sd in zip(pair.odd_orders, pair.odd_beta, pair.odd_beta_std):
     print(degree, beta, sd)
@@ -170,14 +183,16 @@ for degree, beta, sd in zip(pair.odd_orders, pair.odd_beta, pair.odd_beta_std):
 `odd_orders` labels both odd harmonics and odd beta. Each standard deviation
 array follows the same row order as its corresponding values.
 
-`pair.lpecd_result` is an `LPECDResult`. Unpack it as above or read
-`pair.lpecd_result.lpecd` and `pair.lpecd_result.lpecd_std`. The latter defaults to `None`.
+Passing both reports returns `PECDResultWithStd` with an `LPECDResultWithStd`
+in `pair.lpecd_result`. Omitting the reports returns `PECDResult` with an
+`LPECDResult` that unpacks as `values, orders`. Only the propagated result
+provides standard deviations, `odd_beta_cov`, and the two derived reports.
 For both APIs, `calc_order` on the result is a read-only integer array of the
 degrees used, in the requested order. By default it lists every fitted odd
 degree in fit order. For fits including orders 1 and 3, select these two with
 
 ```python
-pair = tools.pecd.paired_process(left, right, variance=True, calc_order=[1, 3])
+pair = tools.pecd.paired_process(left, right, uncertainty=reports, calc_order=[1, 3])
 values, sd, orders = pair.lpecd_result
 ```
 
@@ -205,14 +220,17 @@ also select degrees 1 and 3 in either order.
 ```python
 full = tools.pecd.lpecd(left)
 single = tools.pecd.lpecd(left, [1, 3])
-values, sd, orders = tools.pecd.lpecd(left, [3, 1], variance=True)
+values, sd, orders = tools.pecd.lpecd(left, [3, 1], uncertainty=reports[0])
 ```
 
 Only a `PBasexResult` is accepted. Passing a `PECDResult` raises `TypeError`.
 To select a subset, supply a nonempty list or 1D NumPy integer array of
 distinct fitted odd orders. Each weight is evaluated independently. The returned
-named tuple contains `(lpecd, lpecd_std, calc_order)`. The SD defaults to `None`.
-Requesting propagation without input uncertainty raises `ValueError`.
+named tuple contains `(lpecd, calc_order)` by default and
+`(lpecd, lpecd_std, calc_order)` with an uncertainty report.
+Each report belongs to one inversion. For paired processing, pass the two
+reports in LCP, RCP order. Read the propagated half-sum and half-difference
+reports from `pair.averaged_uncertainty` and `pair.diff_uncertainty`.
 
 ## Pixel uncertainty and integrated yields
 
@@ -222,8 +240,11 @@ order-zero row of `harmonics`. The variance of this sum includes correlations
 between radii that share detector pixels.
 
 ```python
-result = model.transform(counts, variance=True, reconstruct=False)
-u = result.uncertainty
+result = model.transform(counts)
+u = result.compute_uncertainty()
+intensity_std = u.intensity_std
+beta_std = u.beta_std
+harmonics_std = u.harmonics_std
 a = np.zeros_like(result.harmonics)
 a[0, 4:9] = 4 * np.pi * result.radii[4:9] ** 2
 yield_sum = result.intensity[4:9].sum()
@@ -231,8 +252,7 @@ yield_sd = np.sqrt(u.linear_variance(a))
 print(f"Yield = {yield_sum:.1f}, SD = {yield_sd:.1f}")
 ```
 
-`variance` accepts only booleans. Use `True` for independent raw counts and
-`False` (the default) to skip propagation. For ratio estimates, `u.beta_snr` reports
+Keep the model alive while computing the report. For ratio estimates, `u.beta_snr` reports
 the order-zero signal-to-noise ratio by radius so you can select an analysis
 threshold. First-order ratio standard deviations can be too small at low
 signal-to-noise ratios.
@@ -251,13 +271,13 @@ detector gradients, and normalized combinations in
   as read-only.
   `PBasex.save()` supports both memory-mappable `compression="uncompressed"`
   (`.npy`, default) and `compression="compressed"` (`.npz`).
-* **Analytical uncertainty propagation**: `PBasex.transform(variance=...)`
+* **Analytical uncertainty propagation**: `result.compute_uncertainty()`
   propagates independent Poisson noise from raw counts
-  through the fixed linear inversion into `PBasexResult.uncertainty`, exposing
+  through the fixed linear inversion into an independent report, exposing
   same-radius covariances, `beta_snr`, `normalized_combination()`, and exact
   cross-radius linear variances via detector-space adjoints.
   For signed data, keep the model alive and use `result.adjoint(weights)`
-  with `variance=False` to propagate external pixel variances. See the
+  to propagate external pixel variances. See the
   [background subtraction example](https://github.com/xiaoyuleiba/pypBasex/blob/main/docs/manual/examples/background.py).
 * **Precision**: computation and saved bases and models require `float64`.
   Regenerate older `float32` artifacts from the original configuration.
@@ -265,21 +285,25 @@ detector gradients, and normalized combinations in
   `float64`.
 * **Polar acceleration and angular QR compression**: `prepare(acceleration=True)`
   is the default, sharing shifted radial moments for polar grids with at least
-  16 angles and orders 0 through 4. Opt in to `prepare(compressed=True)` on
-  first preparation to orthonormalize the angular basis via thin QR and shrink
-  SVD factorization and memory usage while preserving the minimum-norm solution.
+  16 angles and orders 0 through 4. On first preparation, the default
+  `compressed="auto"` uses angular QR on these grids to reduce SVD size.
+  Use `compressed=True` to require QR or `compressed=False` for native rows.
+  With QR, `model.factors.u` uses angular modes. Angle-dependent weights
+  require native rows. Saving preserves QR with its exact angular matrix.
 * **Kinetic energy and PECD tools**: `pypbasex.tools.energy_spectrum()` converts
   calibrated radial yields to counts per eV with optional normalization, while
   `pypbasex.tools.pecd.lpecd()` and `paired_process()` compute single- and
   paired-exposure PECD observables with full covariance propagation.
-* **Parallel execution**: `PBasexBasis.prepare()` and `PBasex.project_cartesian()` accept
+* **Parallel execution**: `PBasexBasis.prepare()` and `PBasex.project()` accept
   Joblib `n_jobs` (`1` or `None` for serial execution, `-1` for all available
   CPUs). Basis preparation and direct projection use processes. Interpolation
   uses threads. Exact Cartesian reflection is a copy.
 * **Zero-dependency progress reporting**: `prepare()`, `factorize()`,
-  `transform()`, and `project_cartesian()` default to `progress="auto"`, updating a
+  `transform()`, and `project()` default to `progress="auto"`, updating a
   single status line in interactive terminals and Jupyter notebooks while
   staying silent when output is redirected (`True` or `False` overrides).
+* **Static typing**: ships a PEP 561 `py.typed` marker with typed public APIs
+  and distinct return types for plain versus uncertainty-propagated results.
 * **Numerical stability and bounded memory**: minimum-norm numerical-rank SVD
   inversion with configurable `rcond` in `float64`, sparse CSR basis storage,
   and blockwise Cartesian slice reconstruction. See the
@@ -325,7 +349,8 @@ Citation metadata is provided in
 GitHub's "Cite this repository" button renders it in APA and BibTeX formats.
 
 If you use `pypBasex` in published work, please cite both the archived software
-version you used and the original pBasex method paper:
+version you used and the original pBasex method paper. The 4.0.0 example
+uses the concept DOI pending its version-specific archive.
 
 ```bibtex
 @software{pypbasex,
@@ -333,9 +358,9 @@ version you used and the original pBasex method paper:
   title     = {pypBasex: A Python implementation of the pBasex image inversion method},
   year      = {2026},
   publisher = {Zenodo},
-  version   = {v3.0.0},
-  doi       = {10.5281/zenodo.25581821},
-  url       = {https://doi.org/10.5281/zenodo.25581821}
+  version   = {v4.0.0},
+  doi       = {10.5281/zenodo.25195082},
+  url       = {https://doi.org/10.5281/zenodo.25195082}
 }
 ```
 

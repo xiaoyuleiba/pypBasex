@@ -1,5 +1,62 @@
 # Release notes
 
+## 4.0.0 (2026-12-25)
+
+### Breaking changes and migration from 3.0.0
+
+* Removed `reconstruct`, `variance`, `uncertainty_block_size`, `output`, and
+  `variance_cache_bytes` from `PBasex.transform()`, along with
+  `PBasex.clear_variance_cache()`. Radial profiles and both central slices
+  (`sliced`, `sliced_polar`) are now evaluated lazily and cached independently
+  on first access.
+* Call `u = result.compute_uncertainty(block_size=...)` to stream independent
+  Poisson propagation into a separate `Uncertainty` report, and call
+  `u.normalized_combination(weights)` on that report. `PBasexResult` no longer
+  contains an `uncertainty` field; save new reports alongside their fits.
+* Without Legendre order zero, accessing `intensity`, `beta_orders`, `beta`,
+  or the corresponding uncertainty fields raises `ValueError` instead of
+  returning `None`.
+* `beta_orders` now includes fitted order zero. Its ratio is identically one
+  (`beta[0] == 1`) with zero standard deviation and covariances (`beta_std[0]`
+  and `beta_cov[0]`); update positional row indices accordingly.
+* Removed `result.fitted_input` and `PBasex.project_cartesian()`. Replace
+  `project_cartesian(result)` with `model.project(result)` (pass
+  `use_fitting=True` for polar spline previews or linearly interpolated
+  fractional Cartesian reflections), and replace `result.fitted_input` with
+  `model.project(result, mode="polared")` for polar fits.
+* Pass `uncertainty=u` to `tools.energy_spectrum()` and `tools.pecd.lpecd()`,
+  or `uncertainty=(left_report, right_report)` to
+  `tools.pecd.paired_process()`. Helpers return plain result types
+  (`EnergySpectrum`, `LPECDResult`, `PECDResult`) without propagation and
+  return `*WithStd` types (`EnergySpectrumWithStd`, `LPECDResultWithStd`,
+  `PECDResultWithStd`, with `averaged_uncertainty` and `diff_uncertainty`)
+  only when propagation is requested. Access uncertainty fields by name.
+
+### Polar QR persistence and defaults
+
+* `PBasexBasis.prepare()` now defaults to `compressed="auto"`. Accelerated
+  polar grids with at least 16 angles and maximum order 4 or lower use
+  angular QR automatically, including single-order bases; other configurations
+  keep native rows. Code indexing `model.factors.u` by detector angle should
+  request `compressed=False` on first preparation.
+* Saving QR-compressed bases and models retains the compressed rows and
+  orthonormal angular frame (basis schema 3, model schema 5). These QR
+  artifacts cannot be loaded directly by `pypBasex` 2.0.1 or 3.0.0 (which
+  raise `PBasexArtifactVersionError`); prepare with `compressed=False` when
+  backward-compatible native artifacts (schemas 2 and 4) are required.
+
+### Typing and compatibility
+
+* Added PEP 561 static typing support (`py.typed` marker and
+  `Typing :: Typed` classifier) with tightened public type annotations checked
+  by `ty` and `pyright`.
+* Existing 2.0.1 and 3.0.0 `float64` basis and model artifacts (native schemas
+  2 and 4) load directly. Loading legacy 2.0.1 or 3.0.0 `PBasexResult` pickles
+  omits embedded uncertainty reports, prepends order zero to `beta_orders` and
+  `beta`, and leaves unavailable slices (`sliced_polar` in 2.0.1 or
+  `reconstruct=False` slices) as `None`; standalone legacy `Uncertainty`
+  pickles pad order zero with zeros.
+
 ## 3.0.0 (2026-12-24)
 
 ### Breaking changes and migration from 2.0.1

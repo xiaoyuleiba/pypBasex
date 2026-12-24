@@ -9,7 +9,7 @@ import pypbasex
 
 def test_package_version() -> None:
     """Check that pypbasex publishes the expected release version."""
-    assert pypbasex.__version__ == "3.0.0"
+    assert pypbasex.__version__ == "4.0.0"
 
 
 def test_package_version_matches_pyproject() -> None:
@@ -106,6 +106,7 @@ def test_python_compatibility_metadata_is_declared() -> None:
     pyproject = Path("pyproject.toml").read_text()
 
     assert 'requires-python = ">=3.10"' in pyproject
+    assert '"Typing :: Typed"' in pyproject
     for minor in range(10, 16):
         assert f'"Programming Language :: Python :: 3.{minor}"' in pyproject
 
@@ -123,7 +124,9 @@ def test_pecd_exports_are_scoped_to_tools() -> None:
     tools = pypbasex.tools
     assert {"pecd", "PECDResult"} <= set(tools.__all__)
     assert tools.PECDResult is tools.pecd.PECDResult
-    assert tools.pecd.LPECDResult._fields == ("lpecd", "lpecd_std", "calc_order")
+    assert tools.pecd.LPECDResult._fields == ("lpecd", "calc_order")
+    assert tools.pecd.LPECDResultWithStd._fields == ("lpecd", "lpecd_std", "calc_order")
+    assert tools.PECDResultWithStd is tools.pecd.PECDResultWithStd
     assert not hasattr(pypbasex, "PECDResult")
 
 

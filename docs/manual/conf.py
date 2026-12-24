@@ -9,7 +9,7 @@ from sphinx.errors import ConfigError
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 project = "pypBasex"
-release = "3.0.0"
+release = "4.0.0"
 root_doc = "index"
 extensions = [
     "sphinx.ext.mathjax",
@@ -175,7 +175,7 @@ def use_localized_api_text(app, what, name, obj, options, lines):
     if app.config.language in {"zh_CN", "ja"} and app.env.docname == "api-modules":
         lines.clear()
     elif name == "pypbasex.PBasexBasis" or name.startswith(
-        ("pypbasex.PBasexBasis.", "pypbasex.PBasex.")
+        ("pypbasex.PBasexBasis.", "pypbasex.PBasex.", "pypbasex.PBasexResult.")
     ):
         lines.clear()
 
