@@ -14,6 +14,7 @@
   *J. Chem. Phys.* **125**, 114309 (2006)、光電子円二色性（PECD）、
   `doi:10.1063/1.2336432 <https://doi.org/10.1063/1.2336432>`_。
 - `pypBasex ソフトウェアアーカイブ（全バージョン） <https://doi.org/10.5281/zenodo.25195082>`_。
+- `pypBasex v4.0.0 ソフトウェアアーカイブ <https://doi.org/10.5281/zenodo.25656387>`_。
 - `pypBasex v3.0.0 ソフトウェアアーカイブ <https://doi.org/10.5281/zenodo.25581821>`_。
 - `pypBasex v2.0.1 ソフトウェアアーカイブ <https://doi.org/10.5281/zenodo.25533498>`_。
 - `pypBasex v2.0.0 ソフトウェアアーカイブ <https://doi.org/10.5281/zenodo.25527673>`_。
