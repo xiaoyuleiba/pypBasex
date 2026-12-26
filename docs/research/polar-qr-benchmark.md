@@ -1,48 +1,42 @@
 # Polar QR and repeated uncertainty propagation
 
-This branch adds opt-in acceleration for experiments that use a fixed detector
-geometry. The example assumes independent, nonnegative detector counts.
+These measurements describe the original QR implementation. The packed
+covariance kernel has since been removed. The current checkout streams detector
+sensitivities and preserves angular QR rows in saved artifacts.
 
 ```python
 from pypbasex import PBasexBasis
 
 basis = PBasexBasis(counts.shape, legendre_orders=[0, 1, 2, 3, 4])
-model = basis.prepare(compressed=True).factorize()
-
+model = basis.prepare().factorize()
 for image in frames:
-    result = model.transform(
-        image,
-        output="spectra",
-        variance=True,
-        variance_cache_bytes=4 << 30,
-    )
+    result = model.transform(image)
+    errors = result.compute_uncertainty()
     spectrum = result.intensity
-    errors = result.uncertainty.intensity_std
-
-model.clear_variance_cache()
+    sigma = errors.intensity_std
 ```
 
-## Choosing settings
+## Local check of the revised API
 
-* Pass `compressed=True` on the first `prepare()` call. It requires accelerated
-  polar sampling, at least 16 angles and Legendre orders through four. The
-  default preparation remains available for comparison and other geometries.
-  Saving a compressed basis or model expands it into the existing artifact
-  format. A reloaded model therefore uses native rows.
-* `output="spectra"` skips both image calculations until the corresponding
-  fields are read. `reconstruct=False` keeps `sliced` at None even on access.
-  A pending fitted image retains a reference to its model. For disk-backed
-  models preserve the artifact until the image has been evaluated.
-* For one frame, omit `variance_cache_bytes`. For a scan, pass the same
-  positive budget on every call and reuse one model. The default zero budget
-  uses streaming propagation. If the packed kernel exceeds the budget the
-  calculation also streams. The cap covers the kernel alone. Allow additional
-  memory for interpolation stencils, scratch arrays, results and the SVD.
-  Changing rcond rebuilds a requested kernel. Call `clear_variance_cache()`
-  to free it early. The model keeps its interpolation stencil.
-* Public transforms require independent raw counts for Poisson propagation.
-  Do not pass variance arrays or background-subtracted data as counts. The cache never
-  replaces the full adjoint used for cross-radius linear statistics.
+A single run on Python 3.14.4 used a 1199 × 1199 centered image with
+`np.random.default_rng(0).poisson(100, (1199, 1199))`, orders 0 through 4,
+180 angles, FWHM 6 px, radial step 4 px and the default QR selection.
+BLAS thread limits were set to one. The transpose filter can use its own
+worker pool. These are single observations, not median timings.
+
+| Operation | Seconds |
+|---|---:|
+| Prepare | 0.869 |
+| Factorize | 0.249 |
+| First transform of raw counts | 0.153 |
+| Native polar projection | 0.001 |
+| Save model | 0.330 |
+| Load, transform and verify polar projection | 0.213 |
+| Separate streaming uncertainty after accessing beta | 23.850 |
+
+The model occupied 33.41 MiB on disk with default NPY factors. Both models
+retained U of shape (3000, 755). Peak process RSS was 529.3 MiB with both
+models present. No packed sensitivity products were retained.
 
 ## Numerical method
 
@@ -57,8 +51,8 @@ varying weights request an expanded, weighted SVD. The relative cutoff uses
 the original number of fitted samples. The adjoint restores native rows via T
 before applying weights and the transpose of the cubic sampling operation.
 
-The model caches the folded cubic interpolation stencil. The optional
-covariance cache stores pixelwise products of pairs of sensitivities for
+The model caches the folded cubic interpolation stencil. The historical
+covariance cache stored pixelwise products of pairs of sensitivities for
 each radius. For L orders, R radii and P effective pixels, its size is
 8 R P L(L+1)/2 bytes. For a centered odd detector P includes the center
 column and one side. Every new frame supplies fresh pixel variances and

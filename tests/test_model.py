@@ -92,9 +92,8 @@ class TestPBasexTransform:
     """
 
     @pytest.mark.parametrize("sampling", ["polar", "cartesian"])
-    @pytest.mark.parametrize("output", ["full", "spectra"])
     @pytest.mark.parametrize("fit_radius", [None, (1, 2)])
-    def test_sampled_input_on_native_grid(self, sampling, output, fit_radius) -> None:
+    def test_sampled_input_on_native_grid(self, sampling, fit_radius) -> None:
         model = _prepare_basis(sampling=sampling).factorize(fit_radius=fit_radius)
         image = np.arange(100.0).reshape(10, 10) ** 2
         grid = model._grid
@@ -104,11 +103,11 @@ class TestPBasexTransform:
         else:
             expected = sample_polar_image(image, grid)
 
-        result = model.transform(image, output=output, reconstruct=False)
+        result = model.transform(image)
         image.fill(0)
-        assert result.sliced_polar is None
+        assert result.sliced_polar.shape[1] == len(result.radii)
         assert not result.sampled_input.flags.writeable
-        assert result.sampled_input.shape == result.fitted_input.shape
+        assert result.sampled_input.shape == result._model._native_fit(result).shape
         np.testing.assert_allclose(result.sampled_input, expected, rtol=1e-13)
 
     def test_transform_returns_pbasexresult(self) -> None:
@@ -134,22 +133,19 @@ class TestPBasexTransform:
         """
         model = _prepare_basis().factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
-        assert result.fitted_input.ndim == 2
+        assert result._model._native_fit(result).ndim == 2
         assert result.sliced is not None
         assert not hasattr(result, "reconstructed")
 
-    def test_transform_can_skip_slice_only(self) -> None:
-        """Disable reconstruction and verify that the native
-        fitted input is still computed.
-        """
+    def test_native_fit_keeps_slice_lazy(self) -> None:
+        """Computing the native fit leaves the slice deferred."""
         model = _prepare_basis().factorize()
         result = model.transform(
             np.ones((10, 10)),
-            reconstruct=False,
             progress=False,
         )
-        assert result.fitted_input.ndim == 2
-        assert result.sliced is None
+        assert result._model._native_fit(result).ndim == 2
+        assert object.__getattribute__(result, "sliced").value is None
 
     def test_transform_sliced_by_default(self) -> None:
         """Check that default reconstruction produces a
@@ -208,7 +204,7 @@ class TestPBasexTransform:
 
         result = model.transform(np.ones((10, 10)), progress=False)
 
-        assert result.fitted_input.ndim == 2
+        assert result._model._native_fit(result).ndim == 2
         for order, values in expected.items():
             np.testing.assert_array_equal(model._projected[order].toarray(), values)
 
@@ -221,18 +217,18 @@ class TestPBasexTransform:
         polar_basis = _prepare_basis(sampling="polar")
         polar_model = polar_basis.factorize()
         polar_result = polar_model.transform(np.ones((10, 10)), progress=False)
-        assert polar_result.fitted_input.shape == (4, 4)
+        assert polar_result._model._native_fit(polar_result).shape == (4, 4)
 
         # Cartesian: fitted_input is the right-half rectangle
         cart_basis = _prepare_basis(sampling="cartesian")
         cart_model = cart_basis.factorize()
         cart_result = cart_model.transform(np.ones((10, 10)), progress=False)
-        assert cart_result.fitted_input.ndim == 2
+        assert cart_result._model._native_fit(cart_result).ndim == 2
 
     def test_transform_progress_total_polar(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Progress total matches design formula for polar backend."""
+        """Transform reports one solve and excludes deferred outputs."""
         import pypbasex.model as model_module
 
         class _Recorder:
@@ -279,21 +275,14 @@ class TestPBasexTransform:
         model.transform(np.ones((10, 10)), progress=True)
 
         # Compute expected total dynamically
-        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
-        radius = np.hypot(
-            columns - model.geometry.origin[1],
-            model.geometry.origin[0] - rows,
-        )
-        inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
-        native_count = 4 * 4  # n_theta * (rmax+1)
-        expected_total = 2 * native_count + inside_count
+        expected_total = 1
         assert recorder.total == expected_total
         assert sum(recorder.increments) == expected_total
 
     def test_transform_progress_total_cartesian(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Progress total uses native valid rows for cartesian backend."""
+        """Transform reports one solve and excludes deferred outputs."""
         import pypbasex.model as model_module
 
         class _Recorder:
@@ -340,21 +329,14 @@ class TestPBasexTransform:
         model.transform(np.ones((10, 10)), progress=True)
 
         # Compute expected total dynamically
-        rows, columns = np.indices(model.geometry.image_shape, dtype=model.dtype)
-        radius = np.hypot(
-            columns - model.geometry.origin[1],
-            model.geometry.origin[0] - rows,
-        )
-        inside_count = int(np.count_nonzero(radius <= model.geometry.rmax))
-        native_valid = int(np.count_nonzero(model._grid.valid))
-        expected_total = 2 * native_valid + inside_count
+        expected_total = 1
         assert recorder.total == expected_total
         assert sum(recorder.increments) == expected_total
 
-    def test_transform_progress_total_no_reconstruct(
+    def test_transform_progress_excludes_lazy_outputs(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Progress total excludes slice term when reconstruct=False."""
+        """Transform reports one solve and excludes deferred outputs."""
         import pypbasex.model as model_module
 
         class _Recorder:
@@ -372,11 +354,11 @@ class TestPBasexTransform:
                 return self
 
             def __exit__(self, *args: object) -> bool:
-                """Propagate exceptions from the no-reconstruction transform context."""
+                """Propagate exceptions from the transform context."""
                 return False
 
             def advance(self, completed: int) -> None:
-                """Record an increment for the no-reconstruction transform."""
+                """Record an increment for the transform."""
                 self.increments.append(completed)
 
         basis = _prepare_basis(sampling="polar", n_theta=4)
@@ -396,10 +378,9 @@ class TestPBasexTransform:
 
         monkeypatch.setattr(model_module, "_make_progress_reporter", recording_factory)
 
-        model.transform(np.ones((10, 10)), progress=True, reconstruct=False)
+        model.transform(np.ones((10, 10)), progress=True)
 
-        native_count = 4 * 4
-        expected_total = 2 * native_count
+        expected_total = 1
         assert recorder.total == expected_total
 
     def test_transform_forward_failure_cleans_up_reporter(
@@ -493,7 +474,7 @@ class TestPBasexTransform:
             """Inject an error before the detector sampling stage can finish."""
             raise RuntimeError("sampling failure")
 
-        monkeypatch.setattr(model_module, "sample_polar_image", fail_sampling)
+        monkeypatch.setattr(model_module, "_sample_cached", fail_sampling)
 
         with pytest.raises(RuntimeError, match="sampling failure"):
             model.transform(np.ones((10, 10)), progress=True)
@@ -550,7 +531,7 @@ class TestPBasexTransform:
         image = np.ones((10, 10))
         result_on = model.transform(image, progress=True)
         result_off = model.transform(image, progress=False)
-        for field in ("coefficients", "fitted_input", "sliced"):
+        for field in ("coefficients", "sampled_input", "sliced"):
             np.testing.assert_allclose(
                 getattr(result_on, field), getattr(result_off, field)
             )
@@ -570,7 +551,7 @@ class TestPBasexTransform:
             start=np.zeros(model._projected[0].shape[0]),
         ).reshape(4, 4)
 
-        np.testing.assert_allclose(result.fitted_input, expected)
+        np.testing.assert_allclose(result._model._native_fit(result), expected)
 
     def test_project_reflects_canonical_cartesian_fitted_input(
         self, monkeypatch: pytest.MonkeyPatch
@@ -601,8 +582,8 @@ class TestPBasexTransform:
         rows = grid.rows[valid].astype(np.intp)
         columns = grid.columns[valid].astype(np.intp)
         reflected = np.rint(grid.reflected_columns[valid]).astype(np.intp)
-        expected[rows, columns] = result.fitted_input[valid]
-        expected[rows, reflected] = result.fitted_input[valid]
+        expected[rows, columns] = result._model._native_fit(result)[valid]
+        expected[rows, reflected] = result._model._native_fit(result)[valid]
         np.testing.assert_array_equal(actual, expected)
         assert not actual.flags.writeable
 
@@ -1185,7 +1166,7 @@ class TestPBasexPersistence:
         expected_rectangle = np.zeros(cart_grid_full.valid.shape)
         expected_rectangle[cart_grid_full.valid] = G @ result.coefficients.ravel()
         np.testing.assert_allclose(
-            result.fitted_input,
+            result._model._native_fit(result),
             expected_rectangle,
             rtol=1e-12,
             atol=1e-12,
@@ -1237,7 +1218,7 @@ class TestPBasexPersistence:
         expected_rectangle = np.zeros(cart_grid.valid.shape)
         expected_rectangle[cart_grid.valid] = G @ result.coefficients.ravel()
         np.testing.assert_allclose(
-            result.fitted_input,
+            result._model._native_fit(result),
             expected_rectangle,
             rtol=1e-12,
             atol=1e-12,
@@ -1328,7 +1309,10 @@ class TestPBasexPersistence:
         orig_result = model.transform(image, progress=False)
         loaded_result = loaded.transform(image, progress=False)
 
-        np.testing.assert_allclose(orig_result.fitted_input, loaded_result.fitted_input)
+        np.testing.assert_allclose(
+            orig_result._model._native_fit(orig_result),
+            loaded_result._model._native_fit(loaded_result),
+        )
         np.testing.assert_allclose(orig_result.sliced, loaded_result.sliced)
 
     def test_model_artifact_contains_projected_orders(self, tmp_path) -> None:
@@ -1348,7 +1332,7 @@ class TestPBasexPersistence:
         assert "projected/order_0.npz" in metadata["digests"]
         assert "projected/order_2.npz" in metadata["arrays"]
 
-    def test_loaded_model_defers_projected_npz_until_transform(
+    def test_loaded_model_defers_projected_npz_until_projection(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Check that model loading defers reading projected archives
@@ -1373,8 +1357,14 @@ class TestPBasexPersistence:
             return original(path)
 
         monkeypatch.setattr(scipy.sparse, "load_npz", recording)
-        loaded.transform(np.ones((10, 10)), progress=False)
-        loaded.transform(np.ones((10, 10)), progress=False)
+        loaded.transform(np.ones((10, 10)))
+        assert not calls
+        loaded.project(
+            loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+        )
+        loaded.project(
+            loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+        )
 
         assert len(calls) == loaded.legendre_orders.size
 
@@ -1400,7 +1390,9 @@ class TestPBasexPersistence:
         loaded = PBasex.load(target)
 
         # Trigger lazy loading
-        loaded.transform(np.ones((10, 10)), progress=False)
+        loaded.project(
+            loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+        )
 
         for order in loaded.legendre_orders:
             order_int = int(order)
@@ -2272,7 +2264,7 @@ class TestTransformDoesNotCallProjection:
         monkeypatch.setattr(model_module, "build_calc_projection", fail_calc)
         model = _prepare_basis(sampling="polar").factorize()
         result = model.transform(np.ones((10, 10)), progress=False)
-        assert result.fitted_input is not None
+        assert result._model._native_fit(result) is not None
         assert len(called) == 0, "build_calc_projection called during transform"
 
 
@@ -2563,7 +2555,7 @@ class TestProjectCompatibilityValidation:
         else:
             incompatible = replace(
                 result,
-                fitted_input=result.fitted_input[:-1],
+                sampled_input=result.sampled_input[:-1],
             )
 
         build_called: list[object] = []
@@ -2774,7 +2766,9 @@ class TestLazyCSRCorruption:
 
         loaded = PBasex.load(target)
         with pytest.raises(PBasexArtifactFormatError, match="shape"):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
     def test_lazy_csr_rejects_wrong_dtype(self, saved_model) -> None:
         """Reject a projected CSR payload whose floating dtype
@@ -2800,7 +2794,9 @@ class TestLazyCSRCorruption:
 
         loaded = PBasex.load(target)
         with pytest.raises(PBasexArtifactFormatError, match="dtype"):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
     def test_lazy_csr_rejects_nonfinite(self, saved_model) -> None:
         """Reject a lazy CSR block containing NaN or infinity in its numerical data."""
@@ -2823,7 +2819,9 @@ class TestLazyCSRCorruption:
 
         loaded = PBasex.load(target)
         with pytest.raises(PBasexArtifactFormatError, match="non-finite"):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
     def test_lazy_csr_rejects_explicit_zero(self, saved_model) -> None:
         """Reject stored zero values in projected CSR data even
@@ -2848,7 +2846,9 @@ class TestLazyCSRCorruption:
 
         loaded = PBasex.load(target)
         with pytest.raises(PBasexArtifactFormatError, match="explicit zeros"):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
     def test_lazy_csr_rejects_noncanonical(self, saved_model) -> None:
         """Reject a lazy CSR block with noncanonical index ordering or duplication."""
@@ -2892,7 +2892,9 @@ class TestLazyCSRCorruption:
 
         loaded = PBasex.load(target)
         with pytest.raises(PBasexArtifactFormatError, match="canonical"):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
     def test_lazy_csr_digest_toctou(self, saved_model) -> None:
         """File changed between load-time digest and lazy-load digest."""
@@ -2908,13 +2910,17 @@ class TestLazyCSRCorruption:
         sp.save_npz(str(order_path), wrong, compressed=True)
 
         with pytest.raises(PBasexArtifactIntegrityError, match="digest mismatch"):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
     def test_lazy_csr_frozen_after_load(self, saved_model) -> None:
         """Check that data, indices and indptr are made read-only after lazy loading."""
         tmp_path, target, _ = saved_model
         loaded = PBasex.load(target)
-        loaded.transform(np.ones((10, 10)), progress=False)
+        loaded.project(
+            loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+        )
 
         for order in loaded.legendre_orders:
             block = loaded._projected[int(order)]
@@ -2952,11 +2958,15 @@ class TestLazyCSRCorruption:
         with pytest.raises(
             PBasexArtifactIntegrityError, match="simulated load failure"
         ):
-            loaded.transform(np.ones((10, 10)), progress=False)
+            loaded.project(
+                loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+            )
 
         assert call_count == 1
         # The failed order is NOT cached, so retry succeeds
-        loaded.transform(np.ones((10, 10)), progress=False)
+        loaded.project(
+            loaded.transform(np.ones((10, 10)), progress=False), mode="polared"
+        )
         assert call_count >= 2
 
 
@@ -3118,7 +3128,7 @@ class TestProjectCartesian:
         model = _prepare_basis().factorize()
         result = model.transform(np.ones((10, 10)))
         with pytest.raises(TypeError, match="use_fitting"):
-            model.project_cartesian(result, use_fitting=bad)
+            model.project(result, use_fitting=bad)
 
     def test_polar_sources_and_parallel_dispatch(self, monkeypatch):
         import pypbasex.forward as forward
@@ -3132,14 +3142,13 @@ class TestProjectCartesian:
         r = grid.radii[None, :]
         mu = np.cos(grid.theta[:, None])
         fit = 7 + r * mu + r**2 * mu**2 + r**3
-        synthetic = replace(result, fitted_input=fit)
-        np.testing.assert_array_equal(
-            model.project_cartesian(synthetic), model.project(result)
-        )
+        synthetic = result
+        monkeypatch.setattr(type(model), "_native_fit", lambda self, r: fit)
+        np.testing.assert_array_equal(model.project(synthetic), model.project(result))
         y, x = np.ogrid[4:-5:-1, -4:5]
         radius = np.hypot(x, y)
         expected = np.where(radius <= 4, 7 + y + y**2 + radius**3, 0)
-        serial = model.project_cartesian(synthetic, use_fitting=True)
+        serial = model.project(synthetic, use_fitting=True)
         np.testing.assert_allclose(serial, expected, atol=1e-12, rtol=1e-13)
         assert not serial.flags.writeable and serial.flags.owndata
         calls = []
@@ -3150,7 +3159,7 @@ class TestProjectCartesian:
             return parallel(**kwargs)
 
         monkeypatch.setattr(forward, "Parallel", record)
-        actual = model.project_cartesian(synthetic, use_fitting=True, n_jobs=2)
+        actual = model.project(synthetic, use_fitting=True, n_jobs=2)
         assert calls == [2]
         np.testing.assert_array_equal(actual, serial)
 
@@ -3158,17 +3167,17 @@ class TestProjectCartesian:
         model = _prepare_basis(n_theta=2, legendre_orders=[0, 1, 2]).factorize()
         result = model.transform(np.ones((10, 10)))
         with pytest.raises(ValueError, match="n_theta"):
-            model.project_cartesian(result, use_fitting=True)
+            model.project(result, use_fitting=True)
 
     @pytest.mark.parametrize("cx", [4.0, 4.5, 4.25, 4.75])
-    def test_cartesian_always_reuses_fit(self, cx, monkeypatch):
+    def test_cartesian_explicitly_reuses_fit(self, cx, monkeypatch):
         import pypbasex.model as module
 
         model = _prepare_basis(sampling="cartesian", origin=(4.0, cx)).factorize()
         grid = model._grid
         result = model.transform(np.ones((10, 10)))
         fit = np.where(grid.valid, 10 * grid.rows + grid.columns, 0.0)
-        result = replace(result, fitted_input=fit)
+        monkeypatch.setattr(type(model), "_native_fit", lambda self, r: fit)
 
         def fail(**kwargs):
             pytest.fail("Cartesian fits must not be reintegrated")
@@ -3181,16 +3190,16 @@ class TestProjectCartesian:
                 expected[i, j] = np.interp(
                     cx + abs(j - cx), grid.columns[i, valid], fit[i, valid]
                 )
-        for reuse, jobs in [(False, 1), (True, 2)]:
-            actual = model.project_cartesian(result, use_fitting=reuse, n_jobs=jobs)
+        for reuse, jobs in [(True, 1), (True, 2)]:
+            actual = model.project(result, use_fitting=reuse, n_jobs=jobs)
             np.testing.assert_array_equal(actual, expected)
             assert not actual.flags.writeable
 
     def test_polar_lazy_input(self):
         model = _prepare_basis().factorize()
-        result = model.transform(np.ones((10, 10)), output="spectra")
-        deferred = object.__getattribute__(result, "fitted_input")
-        model.project_cartesian(result)
+        result = model.transform(np.ones((10, 10)))
+        deferred = object.__getattribute__(result, "sliced")
+        model.project(result)
         assert deferred.value is None
-        model.project_cartesian(result, use_fitting=True)
-        assert deferred.value is not None
+        model.project(result, use_fitting=True)
+        assert deferred.value is None

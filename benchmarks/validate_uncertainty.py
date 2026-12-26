@@ -53,13 +53,11 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
         v = 50 + np.arange(mu.size).reshape(mu.shape)
     truth = c[:, None] * gaussian_radial_basis(r, [PEAK], fwhm=2)
 
-    def solve(x, variance=None):
-        return model._transform(
-            x, variance=variance, reconstruct=False, progress=False, rcond=cut
-        )
+    def solve(x):
+        return model.transform(x, progress=False, rcond=cut)
 
-    ref = solve(mu, v)
-    u = ref.uncertainty
+    ref = solve(mu)
+    u = model._propagate(ref, v, 1, False)
 
     def draw():
         if name == "difference":
@@ -126,7 +124,7 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
     )
     if name != "difference":
         w = np.array([2, 0, -0.5, 0])
-        q, qs = ref.normalized_combination({1: 2, 3: -0.5})
+        q, qs = u.normalized_combination({1: 2, 3: -0.5})
         with np.errstate(divide="ignore", invalid="ignore"):
             beta = h[:, 1:] / h[:, :1]
             pecd = np.einsum("i,kir->kr", w, beta)
@@ -136,11 +134,13 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
         fixed = np.sqrt(np.einsum("i,ijr,j->r", w, u.harmonics_cov[1:, 1:], w)) / abs(d)
         diagonal = np.sqrt((w**2) @ sd[1:] ** 2 + (q * sd[0]) ** 2) / abs(d)
         crossing = (h[:, 0] * d <= 0).mean(0)
-        grad = np.vstack((-w @ ref.beta, np.broadcast_to(w[:, None], ref.beta.shape)))
+        grad = np.vstack(
+            (-w @ ref.beta[1:], np.broadcast_to(w[:, None], ref.beta[1:].shape))
+        )
         raw = np.sqrt(np.einsum("ir,ijr,jr->r", grad, u.harmonics_cov, grad)) / abs(d)
         print(
             "beta,pecd,diag,fixed,raw,mc,cross",
-            u.beta_std[:, PEAK],
+            u.beta_std[1:, PEAK],
             bmc[:, PEAK],
             qs[PEAK],
             diagonal[PEAK],
@@ -151,9 +151,9 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
             flush=True,
         )
         data.update(
-            beta=ref.beta,
+            beta=ref.beta[1:],
             bmean=beta.mean(0),
-            bs=u.beta_std,
+            bs=u.beta_std[1:],
             bmc=bmc,
             q=q,
             qs=qs,
@@ -169,11 +169,11 @@ def simulate(name, angular=CHIRAL, level=1000, cut=0.0, sampling="polar"):
                     [
                         model.transform(
                             draw(),
-                            variance=True,
-                            reconstruct=False,
                             progress=False,
                             rcond=cut,
-                        ).uncertainty.harmonics_std[0, PEAK]
+                        )
+                        .compute_uncertainty()
+                        .harmonics_std[0, PEAK]
                         for _ in range(100)
                     ]
                 )

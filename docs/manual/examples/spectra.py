@@ -1,4 +1,4 @@
-"""Two independent exposures on a centered 25 by 25 detector."""
+"""Paired unequal-exposure PECD and kinetic-energy spectrum example."""
 
 import numpy as np
 
@@ -30,31 +30,27 @@ def experiment():
 if __name__ == "__main__":
     model, means = experiment()
     rng = np.random.default_rng(42)
-    left, right = [
-        model.transform(
-            rng.poisson(mu),
-            variance=True,
-            output="spectra",
-            variance_cache_bytes=8 << 20,
-        )
-        for mu in means
-    ]
-    model.clear_variance_cache()
-    pair = tools.pecd.paired_process(left, right, variance=True)
-    print("Totals", pair.lcp_total, pair.rcp_total)
+    left, right = [model.transform(rng.poisson(mu)) for mu in means]
+    reports = left.compute_uncertainty(), right.compute_uncertainty()
+
+    pair = tools.pecd.paired_process(left, right, uncertainty=reports)
+    print(f"Totals: LCP = {pair.lcp_total:.0f}, RCP = {pair.rcp_total:.0f}")
     for ell, beta, sd in zip(pair.odd_orders, pair.odd_beta, pair.odd_beta_std):
-        print("Order", ell, beta[6], sd[6])
-    values, sd, orders = pair.lpecd_result
-    print("LPECD", values[6], sd[6])
-    np.testing.assert_allclose(values, 2 * pair.odd_beta[0] - 0.5 * pair.odd_beta[1])
+        print(f"b_{ell}(6 px) = {beta[6]:+.4f} +/- {sd[6]:.4f}")
+
+    lpecd, lpecd_sd, orders = pair.lpecd_result
+    print(
+        f"LPECD(6 px) = {lpecd[6]:.4f} +/- {lpecd_sd[6]:.4f} (orders {orders.tolist()})"
+    )
+
     for mode in (None, "area", "minmax"):
-        es = tools.energy_spectrum(left, k=0.01, normalization=mode, variance=True)
-        peak = np.argmax(es.spectrum)
-        area = np.trapezoid(es.spectrum, es.pKE)
-        print(mode, es.pKE[peak], es.spectrum[peak], es.std[peak], area)
-        assert peak == 6
-        if mode == "area":
-            np.testing.assert_allclose(area, 1)
-        if mode is None:
-            radial = np.trapezoid(left.intensity, left.radii)
-            np.testing.assert_allclose(area + 0.005 * es.spectrum[-1], radial)
+        es = tools.energy_spectrum(
+            left, k=0.01, normalization=mode, uncertainty=reports[0]
+        )
+        peak = int(np.argmax(es.spectrum))
+        area = float(np.trapezoid(es.spectrum, es.pKE))
+        print(
+            f"normalization={mode!r}: peak = {es.pKE[peak]:.2f} eV, "
+            f"S = {es.spectrum[peak]:.3f} +/- {es.std[peak]:.3f}, "
+            f"area = {area:.2f}"
+        )

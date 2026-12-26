@@ -4,13 +4,17 @@ import re
 import subprocess
 import sys
 from importlib.metadata import version
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pypbasex
 
 root = Path(__file__).resolve().parents[1]
-assert Path(pypbasex.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+package_dir = Path(pypbasex.__file__).resolve().parent
+assert package_dir.is_relative_to(Path(sys.prefix).resolve())
+assert files("pypbasex").joinpath("py.typed").is_file()
+assert not list(package_dir.rglob(".DS_Store"))
 assert version("pypbasex") == pypbasex.__version__
 assert f'version = "{pypbasex.__version__}"' in (root / "pyproject.toml").read_text()
 blocks = re.findall(

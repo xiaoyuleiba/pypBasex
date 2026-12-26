@@ -38,7 +38,10 @@ def main() -> None:
             basis = PBasexBasis(**CONFIG)
             start = perf_counter()
             basis.prepare(
-                n_jobs=jobs, acceleration=name.startswith("moments_"), progress=False
+                n_jobs=jobs,
+                acceleration=name.startswith("moments_"),
+                compressed=False,
+                progress=False,
             )
             seconds = perf_counter() - start
             timings[name].append(seconds)
@@ -48,7 +51,14 @@ def main() -> None:
             for order in CONFIG["legendre_orders"]:
                 block = basis._projected[order]
                 expected = reference[order]
-                assert block.shape == expected.shape == (108000, 151)
+                assert (
+                    block.shape
+                    == expected.shape
+                    == (
+                        basis.n_theta * (basis.geometry.rmax + 1),
+                        basis.radial_centers.size,
+                    )
+                )
                 np.testing.assert_array_equal(block.indptr, expected.indptr)
                 np.testing.assert_array_equal(block.indices, expected.indices)
                 np.testing.assert_allclose(

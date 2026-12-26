@@ -29,20 +29,15 @@ def main() -> None:
         parser.error("Use an odd detector centered on its middle column.")
     rng = np.random.default_rng(42)
     image = rng.poisson(np.linspace(5.0, 200.0, shape[1]), size=shape).astype(float)
-    model.transform(image, reconstruct=False, progress=False)
+    model.transform(image, progress=False)
 
     def measure(domain):
         with patch.object(uncertainty, "_covariance_domain", domain):
             start = perf_counter()
-            result = model.transform(
-                image,
-                variance=True,
-                reconstruct=False,
-                progress=False,
-                uncertainty_block_size=args.block,
+            u = model.transform(image, progress=False).compute_uncertainty(
+                block_size=args.block, progress=False
             )
             print(domain.__name__, perf_counter() - start, "s", flush=True)
-        u = result.uncertainty
         return u.harmonics_cov, u.beta_cov
 
     reference = measure(full_domain)

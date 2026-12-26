@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import ceil
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.ndimage import map_coordinates
 
 from pypbasex._validation import floating_dtype as _floating_dtype
@@ -17,7 +17,7 @@ def _finite_image(
     image: ArrayLike,
     *,
     dtype: np.dtype[np.float64],
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Convert an image to a finite array of the requested floating dtype.
 
     Return a two-dimensional (row, column) array. Raise ValueError for a
@@ -32,9 +32,9 @@ def _finite_image(
 
 
 def _coordinates_are_covered(
-    image: NDArray[np.floating],
-    rows: NDArray[np.floating],
-    columns: NDArray[np.floating],
+    image: NDArray[np.float64],
+    rows: NDArray[np.float64],
+    columns: NDArray[np.float64],
 ) -> bool:
     """Check that all sample positions fall inside the image's pixel bounds.
 
@@ -50,10 +50,10 @@ def _coordinates_are_covered(
 
 
 def _sample(
-    image: NDArray[np.floating],
-    rows: NDArray[np.floating],
-    columns: NDArray[np.floating],
-) -> NDArray[np.floating]:
+    image: NDArray[np.float64],
+    rows: NDArray[np.float64],
+    columns: NDArray[np.float64],
+) -> NDArray[np.float64]:
     """Evaluate an image at matching row and column coordinate arrays.
 
     Return samples with the coordinate arrays' shape. Use cubic spline
@@ -86,18 +86,18 @@ class CartesianSamplingGrid:
         Positions no farther than rmax from the origin.
     """
 
-    rows: NDArray[np.floating]
-    columns: NDArray[np.floating]
-    reflected_columns: NDArray[np.floating]
-    radii: NDArray[np.floating]
-    detector_cosine: NDArray[np.floating]
+    rows: NDArray[np.float64]
+    columns: NDArray[np.float64]
+    reflected_columns: NDArray[np.float64]
+    radii: NDArray[np.float64]
+    detector_cosine: NDArray[np.float64]
     valid: NDArray[np.bool_]
 
 
 def cartesian_sampling_grid(
     geometry: DetectorGeometry,
     *,
-    dtype: object = np.float64,
+    dtype: DTypeLike = np.float64,
 ) -> CartesianSamplingGrid:
     """Build the right-half Cartesian rectangle and valid-radius mask.
 
@@ -147,8 +147,8 @@ def sample_polar_image(
     image: ArrayLike,
     grid: PolarSamplingGrid,
     *,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Average cubic samples across the vertical symmetry axis.
 
     Parameters
@@ -188,8 +188,8 @@ def sample_cartesian_image(
     image: ArrayLike,
     grid: CartesianSamplingGrid,
     *,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Average cubic samples across the vertical symmetry axis.
 
     Parameters

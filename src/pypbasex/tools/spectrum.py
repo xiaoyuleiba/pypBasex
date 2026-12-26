@@ -2,26 +2,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, NamedTuple, overload
 
 import numpy as np
 from numpy.typing import NDArray
 
-from pypbasex._validation import positive_real
+from pypbasex._validation import RealScalar, positive_real
 from pypbasex.result import PBasexResult
+from pypbasex.uncertainty import Uncertainty, _validate_report
 
 
-@dataclass(frozen=True, slots=True)
-class EnergySpectrum:
+class EnergySpectrum(NamedTuple):
     """Kinetic energy and yield per unit energy on the original radial grid."""
 
     pKE: NDArray[np.float64]
     spectrum: NDArray[np.float64]
 
 
-@dataclass(frozen=True, slots=True)
-class EnergySpectrumWithStd:
+class EnergySpectrumWithStd(NamedTuple):
     """Energy spectrum with pointwise standard deviations in spectrum units."""
 
     pKE: NDArray[np.float64]
@@ -29,10 +27,31 @@ class EnergySpectrumWithStd:
     std: NDArray[np.float64]
 
 
+@overload
 def energy_spectrum(
     result: PBasexResult,
-    k: float,
-    variance: bool = False,
+    k: RealScalar,
+    *,
+    uncertainty: None = None,
+    normalization: Literal["minmax", "area"] | None = None,
+) -> EnergySpectrum: ...
+
+
+@overload
+def energy_spectrum(
+    result: PBasexResult,
+    k: RealScalar,
+    *,
+    uncertainty: Uncertainty,
+    normalization: Literal["minmax", "area"] | None = None,
+) -> EnergySpectrumWithStd: ...
+
+
+def energy_spectrum(
+    result: PBasexResult,
+    k: RealScalar,
+    *,
+    uncertainty: Uncertainty | None = None,
     normalization: Literal["minmax", "area"] | None = None,
 ) -> EnergySpectrum | EnergySpectrumWithStd:
     """Convert an order-zero fit using pKE = k * r**2 for radius r in pixels.
@@ -40,8 +59,8 @@ def energy_spectrum(
     Supply a finite positive k in eV/px**2 for energies in eV and yield per eV.
     Each read-only array has shape (rmax + 1,) in increasing radius order.
     The energy grid is nonuniform. The raw density and its SD are zero at r = 0
-    for finite harmonics. Set variance=True to include std. This raises
-    ValueError if result lacks uncertainty. The calibration is treated as exact.
+    for finite harmonics. Pass the report from result.compute_uncertainty()
+    to include std. The calibration is treated as exact.
 
     None preserves the raw density. "minmax" maps its extrema to 0 and 1.
     "area" divides by the trapezoidal integral over pKE. A zero or nonfinite
@@ -55,20 +74,18 @@ def energy_spectrum(
             raise TypeError("normalization must be a string or None")
         if normalization not in ("minmax", "area"):
             raise ValueError("normalization must be 'minmax', 'area' or None")
-    if type(variance) is not bool:
-        raise TypeError("variance must be a Boolean")
+    if uncertainty is not None:
+        _validate_report(result, uncertainty)
     k = positive_real(k, name="k")
-    if result.intensity is None:
+    if result.legendre_orders[0] != 0:
         raise ValueError("energy_spectrum requires Legendre order zero")
-
-    if variance and result.uncertainty is None:
-        raise ValueError("variance=True requires uncertainty on result")
 
     r = result.radii
     energy = k * r**2
     # Cancel r analytically in intensity / (2*k*r) to include the origin.
     factor = 2 * np.pi * r / k
     spectrum = factor * result.harmonics[0]
+    scale = 1.0
     if normalization is not None:
         if normalization == "minmax":
             spectrum -= spectrum.min()
@@ -83,10 +100,10 @@ def energy_spectrum(
 
     energy.setflags(write=False)
     spectrum.setflags(write=False)
-    if not variance:
+    if uncertainty is None:
         return EnergySpectrum(energy, spectrum)
 
-    std = factor * result.uncertainty.harmonics_std[0]
+    std = factor * uncertainty.harmonics_std[0]
     if normalization is not None:
         std /= abs(scale)
     std.setflags(write=False)

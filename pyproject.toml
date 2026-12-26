@@ -1,6 +1,6 @@
 [project]
 name = "pypbasex"
-version = "3.0.0"
+version = "4.0.0"
 description = "Python implementation of the pBasex image inversion method"
 readme = "README.md"
 license = "MIT"
@@ -22,6 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
 ]
 dependencies = [
     "numpy>=2.0",
@@ -38,6 +39,10 @@ Issues = "https://github.com/xiaoyuleiba/pypBasex/issues"
 [build-system]
 requires = ["uv_build>=0.12.0,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-exclude = ["**/.DS_Store"]
+wheel-exclude = ["**/.DS_Store"]
 
 [dependency-groups]
 dev = ["pytest", "ruff"]

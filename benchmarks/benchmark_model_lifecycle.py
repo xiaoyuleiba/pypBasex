@@ -357,7 +357,9 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         model = basis.factorize()
         # Numerical rank threshold consistent with solver.py
         eps = np.finfo(model.factors.s.dtype).eps
-        numerical_rcond = eps * max(model.factors.u.shape[0], model.factors.vh.shape[1])
+        numerical_rcond = eps * max(
+            model.factors.weights.size, model.factors.vh.shape[1]
+        )
         num_rank = int(np.sum(model.factors.s > numerical_rcond * model.factors.s[0]))
         results["model"] = {
             "rank": num_rank,
@@ -430,7 +432,7 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
         results["transform"] = _timed(_do_transform, warmup=1, repeats=repeats)
 
         results["spectra"] = _timed(
-            lambda: model.transform(image, output="spectra", progress=False),
+            lambda: model.transform(image, progress=False).intensity,
             warmup=1,
             repeats=repeats,
         )
@@ -440,7 +442,7 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
 
         def _do_project() -> None:
             """Reproject the fixed inversion result with progress reporting disabled."""
-            model.project_cartesian(transform_result, progress=False)
+            model.project(transform_result, progress=False)
 
         results["project"] = _timed(_do_project, warmup=1, repeats=repeats)
 
@@ -464,8 +466,8 @@ def run_case(cfg: dict[str, object], tmp_dir: str, repeats: int) -> dict[str, ob
             ),
             "in_memory_vs_loaded_projection_match": bool(
                 np.allclose(
-                    model.project_cartesian(orig_r, progress=False),
-                    loaded_uncomp.project_cartesian(
+                    model.project(orig_r, progress=False),
+                    loaded_uncomp.project(
                         loaded_uncomp.transform(image, progress=False),
                         progress=False,
                     ),

@@ -1,19 +1,19 @@
 PBasexBasis
 ===========
 
-Configure a projected basis and prepare it once. A prepared or loaded
-basis can be factorized into any number of independent
+Configure and prepare a projected radial–angular basis once. A prepared
+or loaded basis can be factorized into any number of independent
 :py:class:`pypbasex.PBasex` models.
 
 .. autoclass:: pypbasex.PBasexBasis
 
-   Validates configuration parameters without computing any projections.
-   Call :py:meth:`prepare` to compute the projected basis columns.
+   Validate detector geometry and basis configuration without computing
+   projections. Call :py:meth:`prepare` to generate the projected basis.
 
-   :param image_shape: Square detector image dimensions ``(rows, columns)`` as positive Python integers.
-   :param legendre_orders: Nonempty sequence of nonnegative Python integer orders, sorted and deduplicated automatically. ``None`` selects ``[0, 2]``. Include odd orders explicitly for PECD.
+   :param image_shape: Square detector dimensions ``(rows, columns)`` as positive integers.
+   :param legendre_orders: Nonempty sequence of nonnegative integer Legendre orders, automatically sorted and deduplicated. ``None`` selects ``[0, 2]``. Include odd orders explicitly for PECD.
    :param sampling: Native solver grid, either ``"polar"`` or ``"cartesian"``. Both modes average left–right reflections across the vertical axis while keeping upper and lower hemispheres separate.
-   :param dtype: Floating-point precision; only ``float64`` is supported.
+   :param dtype: Floating-point precision; ``float64`` only.
    :param fwhm: Positive finite full width at half maximum of the radial Gaussian basis functions, in pixels.
    :param radial_step: Positive integer spacing between radial basis centers, in pixels. The final center always includes ``rmax`` even if it is not a multiple of ``radial_step``.
    :param n_theta: Positive integer number of polar angles spanning ``[0, π)`` measured from detector ``+y``. Applies to ``"polar"`` sampling only.
@@ -29,11 +29,13 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.prepare
 
-   Compute the projected basis columns and return this instance in the ready state. Repeated calls validate arguments and reuse the existing basis; concurrent calls share a single preparation.
+   Compute the projected basis columns and return this instance ready for
+   factorization. Subsequent calls validate arguments and reuse the
+   prepared basis.
 
-   :param compressed: Set ``True`` on initial preparation to enable polar angular QR compression (see :ref:`opt-polar-qr`). Requires accelerated polar sampling, at least 16 angles, and orders in 0 through 4; defaults to ``False``.
-   :param acceleration: Enable accelerated polar projection when supported (default ``True``), sharing shifted radial moments for polar grids with at least 16 angles and orders in 0 through 4. Set ``False`` to use standard per-order quadrature; floating-point rounding may differ at machine precision (see :ref:`opt-polar-moments`).
-   :param n_jobs: ``None`` or ``1`` runs serially. Other nonzero Python integers follow Joblib's worker convention; ``-1`` uses all available CPUs.
+   :param n_jobs: Number of parallel workers. ``None`` or ``1`` runs serially; ``-1`` uses all available CPUs.
+   :param acceleration: Enable shared shifted radial moments for polar grids with ``n_theta >= 16`` and orders in 0 through 4 (default ``True``; see :ref:`opt-polar-moments`). Set ``False`` for per-order quadrature.
+   :param compressed: Controls polar angular QR compression on initial preparation (see :ref:`opt-polar-qr`). The default ``"auto"`` enables QR compression on accelerated polar grids with ``n_theta >= 16`` and orders in 0 through 4, and keeps native sampling rows otherwise. Set ``True`` to require QR compression or ``False`` to retain native rows.
    :param progress: ``"auto"`` displays progress in interactive sessions, ``True`` forces display, and ``False`` disables it.
    :return: This instance. A failed call leaves the basis unprepared.
    :raises TypeError: If an argument has an invalid type.
@@ -41,7 +43,8 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.factorize
 
-   Assemble the selected projected columns into a weighted design matrix and factorize it with economy SVD.
+   Assemble the selected projected columns into a weighted design matrix
+   and factorize it via economy SVD.
 
    :param legendre_orders: Subset of prepared Legendre orders; ``None`` uses all prepared orders.
    :param radial_center_range: Inclusive bounds on selected basis-center columns, in pixels; ``None`` uses all centers.
@@ -54,9 +57,10 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.save
 
-   Write a prepared basis atomically to a new directory. If angular QR compression was enabled, saving expands the basis blocks to native sampling rows for persistent storage, and reloading retains those expanded rows. On-disk archive compression is independent of angular compression.
+   Save the prepared basis (retaining angular QR compression when used)
+   to a new directory without overwriting existing paths.
 
-   :param path: Destination directory. Its parent must exist, and an existing destination is never overwritten.
+   :param path: Destination directory whose parent must already exist.
    :returns: ``None``.
    :raises pypbasex.errors.PBasexBasisNotPreparedError: If the basis has not been prepared.
    :raises FileExistsError: If ``path`` already exists.
@@ -64,19 +68,20 @@ Methods
 
 .. automethod:: pypbasex.PBasexBasis.load
 
-   Restore a saved ``float64`` basis without recomputing projections. Projected arrays for each order are loaded lazily on first access.
+   Restore a saved ``float64`` basis from disk without recomputing
+   projections.
 
    :param path: Path to an existing saved basis directory.
-   :return: An independent, ready basis instance.
+   :return: An independent, prepared basis instance.
    :raises FileNotFoundError: If ``path`` does not exist.
-   :raises pypbasex.errors.PBasexArtifactError: If format, integrity, or schema-version validation fails. Lazy loading may also raise a file error when an order is accessed later.
+   :raises pypbasex.errors.PBasexArtifactError: If format, integrity, or version validation fails.
 
 Attributes
 ----------
 
 .. py:attribute:: pypbasex.PBasexBasis.geometry
 
-   Validated :py:class:`pypbasex.geometry.DetectorGeometry` holding shape, origin, and maximum radius.
+   Validated :py:class:`pypbasex.geometry.DetectorGeometry` holding image shape, origin, and maximum radius.
 
 .. py:attribute:: pypbasex.PBasexBasis.image_shape
 

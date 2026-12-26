@@ -71,13 +71,10 @@ def measure(folder: Path, mode: str, block: int) -> dict:
     image = np.full(model.geometry.image_shape, 100.0)
 
     def run(x, v=None):
-        return model.transform(
-            x,
-            variance=v is not None,
-            reconstruct=False,
-            progress=False,
-            uncertainty_block_size=block,
-        )
+        result = model.transform(x, progress=False)
+        if v is None:
+            return result
+        return result, result.compute_uncertainty(block_size=block, progress=False)
 
     run(image)
     t = perf_counter()
@@ -100,18 +97,18 @@ def measure(folder: Path, mode: str, block: int) -> dict:
     ):
         t = perf_counter()
         profiler.enable()
-        result = run(image, image)
+        result, report = run(image, image)
         profiler.disable()
         stats["analytical"] = perf_counter() - t
         stats["peak_mib"] = rss()
         np.savez(
             folder / f"{mode}.npz",
             h=result.harmonics,
-            c=result.uncertainty.harmonics_cov,
-            b=result.uncertainty.beta_cov,
+            c=report.harmonics_cov,
+            b=report.beta_cov,
         )
         pstats.Stats(profiler).sort_stats("tottime").print_stats(20)
-        del result
+        del result, report
         if mode == "optimized":
             t = perf_counter()
             run(image, image)

@@ -61,13 +61,11 @@ def main() -> None:
             with patch.object(uncertainty, "_point_covariance", method):
                 for _ in range(3):
                     start = perf_counter()
-                    cov = model.transform(
-                        image,
-                        variance=True,
-                        uncertainty_block_size=2,
-                        progress=False,
-                        reconstruct=False,
-                    ).uncertainty.harmonics_cov
+                    cov = (
+                        model.transform(image, progress=False)
+                        .compute_uncertainty(block_size=2, progress=False)
+                        .harmonics_cov
+                    )
                     times.append(perf_counter() - start)
             if method is not center_covariance:
                 reference = cov

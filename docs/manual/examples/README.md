@@ -1,8 +1,11 @@
-# Manual examples
+# Manual Examples
 
-- `workflows.py`: reproduces the ordinary VMI and PECD examples with `pypbasex`.
-- `matrix_walkthrough.py`: standalone numerical walkthrough exporting figures
-  and intermediate `.npz` arrays.
-
-Run either script from the repository root; see [`../README.md`](../README.md)
-for dependencies and commands.
+- `workflows.py`: synthetic ordinary VMI and paired-helicity PECD inversion
+  examples, including counting-uncertainty error bars.
+- `background.py`: uncertainty propagation through a signed
+  background-subtracted detector image using detector-space adjoints.
+- `spectra.py`: paired unequal-exposure PECD analysis combined with calibrated
+  kinetic-energy spectrum conversion.
+- `matrix_walkthrough.py`: step-by-step linear-algebra walkthrough tracing
+  subpixel sampling, design-matrix construction, SVD inversion, and
+  full-detector reprojection.

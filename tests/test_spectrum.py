@@ -14,10 +14,11 @@ def model():
 
 @pytest.mark.parametrize("variance", [False, True])
 def test_energy_spectrum(model, variance):
-    result = model.transform(np.ones((9, 9)), variance=variance)
+    result = model.transform(np.ones((9, 9)))
     k = 0.125
     with np.errstate(divide="raise", invalid="raise"):
-        out = tools.energy_spectrum(result, k, variance=variance)
+        u = result.compute_uncertainty() if variance else None
+        out = tools.energy_spectrum(result, k, uncertainty=u)
     assert_allclose(out.pKE, [0, 0.125, 0.5, 1.125, 2])
     jac = 2 * k * result.radii[1:]
     assert out.spectrum[0] == 0
@@ -30,20 +31,20 @@ def test_energy_spectrum(model, variance):
         assert isinstance(out, tools.EnergySpectrumWithStd)
         fields += ("std",)
         assert out.std[0] == 0
-        assert_allclose(
-            out.std[1:] * jac, result.uncertainty.intensity_std[1:], rtol=1e-13
-        )
-    assert tuple(out.__annotations__) == fields
+        assert_allclose(out.std[1:] * jac, u.intensity_std[1:], rtol=1e-13)
+    assert out._fields == fields
     assert tuple(type(out).__annotations__) == fields
     for name in fields:
         assert not getattr(out, name).flags.writeable
 
 
 def test_uncertainty_is_opt_in(model):
-    result = model.transform(np.ones((9, 9)), variance=True)
+    result = model.transform(np.ones((9, 9)))
     default = tools.energy_spectrum(result, 1)
-    plain = tools.energy_spectrum(result, 1, variance=False)
-    propagated = tools.energy_spectrum(result, 1, variance=True)
+    plain = tools.energy_spectrum(result, 1, uncertainty=None)
+    propagated = tools.energy_spectrum(
+        result, 1, uncertainty=result.compute_uncertainty()
+    )
     for out in (default, plain):
         assert isinstance(out, tools.EnergySpectrum)
         assert not hasattr(out, "std")
@@ -51,17 +52,18 @@ def test_uncertainty_is_opt_in(model):
         assert_allclose(out.spectrum, propagated.spectrum)
 
 
-def test_missing_uncertainty(model):
-    result = model.transform(np.ones((9, 9)))
-    with pytest.raises(ValueError, match="variance=True requires uncertainty"):
-        tools.energy_spectrum(result, 1, variance=True)
+def test_mismatched_uncertainty(model):
+    result = model.transform(np.eye(9))
+    other = model.transform(np.ones((9, 9)))
+    with pytest.raises(ValueError, match="uncertainty"):
+        tools.energy_spectrum(result, 1, uncertainty=other.compute_uncertainty())
 
 
-@pytest.mark.parametrize("variance", [0, 1, None, "True", np.bool_(True)])
+@pytest.mark.parametrize("variance", [0, 1, True, "True", np.bool_(True)])
 def test_invalid_variance(model, variance):
-    result = model.transform(np.ones((9, 9)), variance=True)
-    with pytest.raises(TypeError, match="variance"):
-        tools.energy_spectrum(result, 1, variance=variance)
+    result = model.transform(np.ones((9, 9)))
+    with pytest.raises(TypeError, match="uncertainty"):
+        tools.energy_spectrum(result, 1, uncertainty=variance)
 
 
 @pytest.mark.parametrize("k", [0, -1, np.nan, np.inf, True, "1"])
@@ -82,9 +84,12 @@ def test_missing_order_zero():
 @pytest.mark.parametrize("variance", [False, True])
 @pytest.mark.parametrize("normalization", [None, "minmax", "area"])
 def test_normalization(model, variance, normalization):
-    result = model.transform(np.eye(9), variance=variance)
-    raw = tools.energy_spectrum(result, 0.125, variance)
-    out = tools.energy_spectrum(result, 0.125, variance, normalization=normalization)
+    result = model.transform(np.eye(9))
+    u = result.compute_uncertainty() if variance else None
+    raw = tools.energy_spectrum(result, 0.125, uncertainty=u)
+    out = tools.energy_spectrum(
+        result, 0.125, uncertainty=u, normalization=normalization
+    )
     assert_allclose(out.pKE, raw.pKE)
     offset, scale = 0.0, 1.0
     if normalization == "minmax":
@@ -120,12 +125,14 @@ def test_fixed_normalization_does_not_cancel_peak_noise(model, mode):
     """Use a negative area and a noisy maximum to distinguish the SD convention."""
     from dataclasses import replace
 
-    r = model.transform(np.eye(9), variance=True)
+    r = model.transform(np.eye(9))
+    report = r.compute_uncertainty()
     h = r.harmonics.copy()
     h[0] = [0, 2, -1, -2, -3]
     r = replace(r, harmonics=h)
-    raw = tools.energy_spectrum(r, 0.125, True)
-    out = tools.energy_spectrum(r, 0.125, True, normalization=mode)
+    report = replace(report, _harmonics=h)
+    raw = tools.energy_spectrum(r, 0.125, uncertainty=report)
+    out = tools.energy_spectrum(r, 0.125, uncertainty=report, normalization=mode)
     if mode == "area":
         divisor = np.trapezoid(raw.spectrum, raw.pKE)
         assert divisor < 0

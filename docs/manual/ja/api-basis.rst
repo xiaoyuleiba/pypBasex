@@ -1,24 +1,24 @@
 PBasexBasis
 ===========
 
-投影基底を設定し、一度だけ準備します。
+投影済みの動径–角度基底を一度だけ設定・準備します。
 準備済みまたは読み込み済みの基底から、互いに独立した :py:class:`pypbasex.PBasex` モデルをいくつでも生成できます。
 
 .. autoclass:: pypbasex.PBasexBasis
 
-   設定パラメータの検証のみを行い、投影計算は実行しません。投影基底列を計算するには :py:meth:`prepare` を呼び出してください。
+   投影計算を行わずに検出器幾何と基底設定を検証します。投影基底を生成するには :py:meth:`prepare` を呼び出してください。
 
-   :param image_shape: 正方形検出器画像の寸法 ``(行数, 列数)``。正の Python 整数で指定します。
-   :param legendre_orders: 非負の Python 整数からなる空でないルジャンドル次数列。自動的に重複を除き昇順へ並べ替えます。``None`` は ``[0, 2]`` を選択します。PECD 解析では奇数次を明示してください。
+   :param image_shape: 正方形検出器の寸法 ``(行数, 列数)``\ （正の整数）。
+   :param legendre_orders: 非負整数からなる空でないルジャンドル次数列。自動的に重複を除き昇順へ並べ替えます。``None`` は ``[0, 2]`` を選択します。PECD 解析では奇数次を明示してください。
    :param sampling: ソルバー固有の格子（``"polar"`` または ``"cartesian"``）。いずれのモードも鉛直軸に関する左右の鏡映点を平均し、上下の半球は分離したままにします。
-   :param dtype: 浮動小数点精度。``float64`` のみをサポートします。
-   :param fwhm: 動径ガウス基底の半値全幅（ピクセル単位）。有限の正値です。
+   :param dtype: 浮動小数点精度（``float64`` のみ）。
+   :param fwhm: 動径ガウス基底の半値全幅（ピクセル単位、有限の正値）。
    :param radial_step: 動径基底中心の間隔（ピクセル単位の正整数）。割り切れない場合も末尾の中心に ``rmax`` を含めます。
-   :param n_theta: 極座標の角度サンプル数（正整数）。検出器の ``+y`` 軸から ``[0, π)`` にわたります。``"polar"`` サンプリングのみに適用されます。
-   :param projection_step: 視線方向の数値積分刻み（ピクセル単位）。有限の正値です。
-   :param projection_cutoff: ガウス指数の絶対値に対する無次元の打ち切りしきい値。有限の正値です。
+   :param n_theta: 検出器の ``+y`` 軸から ``[0, π)`` にわたる極座標角度サンプル数（正整数）。``"polar"`` サンプリングのみに適用されます。
+   :param projection_step: 視線方向の数値積分刻み（ピクセル単位、有限の正値）。
+   :param projection_cutoff: ガウス指数の絶対値に対する無次元の打ち切りしきい値（有限の正値）。
    :param origin: 画像内の 0 始まりの有限な ``(行, 列)`` ピクセル座標（非整数も可）。``None`` は幾何中心を選択します。
-   :param rmax: 非負整数の最大半径（ピクセル単位）。省略時は ``origin`` を中心として画像に内接する最大の整数半径になります。
+   :param rmax: 非負整数の最大半径（ピクセル単位）。省略時は ``origin`` を中心として画像内に収まる最大の整数半径になります。
    :raises TypeError: 設定引数の型が不正な場合。
    :raises ValueError: 値、範囲、幾何、次数リスト、またはサンプリングモードが不正な場合。
 
@@ -27,11 +27,11 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.prepare
 
-   投影基底列を計算し、準備済み状態のこのインスタンス自身を返します。再呼び出しでは引数のみ検証して既存の結果を再利用し、並行呼び出しは単一の準備処理を共有します。
+   投影基底列を計算し、分解可能な状態のこのインスタンスを返します。再呼び出しでは引数のみ検証して準備済み基底を再利用します。
 
-   :param compressed: 初回準備時に ``True`` を指定すると極座標の角度方向 QR 圧縮を有効にします（詳細は :ref:`opt-polar-qr`）。高速極座標サンプリング、角度数 16 以上、および全次数が 0 から 4 の範囲にあることが条件です。既定値は ``False`` です。
-   :param acceleration: 対応する設定で極座標投影の高速化を有効にします（既定値は ``True``）。角度数 16 以上かつ次数 0 から 4 の極座標格子でシフト動径モーメントを共有します。``False`` では次数ごとの標準積分を使用し、計算機精度レベルで浮動小数点丸めが異なる場合があります（詳細は :ref:`opt-polar-moments`）。
-   :param n_jobs: ``None`` または ``1`` で直列実行します。その他の非ゼロ Python 整数は Joblib のワーカー規約に従い、``-1`` は利用可能な全 CPU を使用します。
+   :param n_jobs: 並列ワーカー数。``None`` または ``1`` で直列実行し、``-1`` は利用可能な全 CPU を使用します。
+   :param acceleration: ``n_theta >= 16`` かつ全次数が 0 から 4 の範囲にある極座標格子でシフト動径モーメントの共有を有効にします（既定値 ``True``、詳細は :ref:`opt-polar-moments`）。``False`` では次数ごとの積分を使用します。
+   :param compressed: 初回準備時の極座標角度方向 QR 圧縮を制御します（詳細は :ref:`opt-polar-qr`）。既定値 ``"auto"`` は高速化が有効で ``n_theta >= 16`` かつ全次数が 0 から 4 の極座標格子で QR 圧縮を有効にし、それ以外では元の標本行を保持します。``True`` は QR 圧縮を必須とし、``False`` は元の行を保持します。
    :param progress: ``"auto"`` は対話セッションで進捗を表示し、``True`` は強制表示、``False`` は非表示にします。
    :return: このインスタンス自身。呼び出しが失敗した場合、基底は未準備のままになります。
    :raises TypeError: 引数の型が不正な場合。
@@ -52,9 +52,9 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.save
 
-   準備済み基底を新しいディレクトリへアトミックに書き込みます。角度方向 QR 圧縮が有効な場合、保存時に永続化形式を統一するため元の標本行へ展開され、再読み込み後も展開形式を保持します。ファイル圧縮と角度圧縮は互いに独立です。
+   準備済み基底（角度方向 QR 圧縮を用いている場合はその表現を含む）を既存の保存先を上書きせず新しいディレクトリへ保存します。
 
-   :param path: 保存先ディレクトリ。親ディレクトリは既存である必要があり、既存の保存先は上書きしません。
+   :param path: 親ディレクトリが既存である保存先ディレクトリ。
    :return: ``None``。
    :raises pypbasex.errors.PBasexBasisNotPreparedError: 基底が未準備の場合。
    :raises FileExistsError: ``path`` がすでに存在する場合。
@@ -62,19 +62,19 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.load
 
-   保存済みの ``float64`` 基底を投影の再計算なしに復元します。各次数の投影配列は初回アクセス時に遅延読み込みされます。
+   保存済みの ``float64`` 基底を投影の再計算なしにディスクから復元します。
 
    :param path: 既存の保存済み基底ディレクトリへのパス。
    :return: 独立した準備済み基底インスタンス。
    :raises FileNotFoundError: ``path`` が存在しない場合。
-   :raises pypbasex.errors.PBasexArtifactError: 形式、完全性、または保存形式バージョンの検証に失敗した場合。遅延読み込みにより、後から次数へアクセスした際にもファイルエラーが発生する場合があります。
+   :raises pypbasex.errors.PBasexArtifactError: 形式、完全性、またはバージョンの検証に失敗した場合。
 
 属性
 ----
 
 .. py:attribute:: pypbasex.PBasexBasis.geometry
 
-   形状、原点、最大半径を保持する検証済みの :py:class:`pypbasex.geometry.DetectorGeometry`。
+   画像形状、原点、最大半径を保持する検証済みの :py:class:`pypbasex.geometry.DetectorGeometry`。
 
 .. py:attribute:: pypbasex.PBasexBasis.image_shape
 

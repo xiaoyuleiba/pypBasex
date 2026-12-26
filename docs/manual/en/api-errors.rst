@@ -7,16 +7,16 @@ Exceptions
 
 .. py:exception:: pypbasex.errors.PBasexArtifactError
 
-   Base class for saved basis and model validation failures (subclass of ``RuntimeError``). Catch this class to handle all three concrete validation errors below.
+   Base class for saved basis and model validation failures (subclass of ``RuntimeError``). Catch this exception to handle all three concrete validation errors below.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   Raised when saved metadata, directory structure, array shapes, or dtypes violate the artifact format. Subclass of :py:exc:`PBasexArtifactError`.
+   Raised when saved metadata, directory structure, array shapes, or dtypes do not match the expected format. Subclass of :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   Raised when a required file is missing, fails its SHA-256 digest check, or is a symbolic link. Subclass of :py:exc:`PBasexArtifactError`.
+   Raised when a saved artifact is incomplete, corrupted, or fails integrity verification. Subclass of :py:exc:`PBasexArtifactError`.
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 
-   Raised when a saved artifact uses a storage schema version incompatible with the installed version of pypBasex. Subclass of :py:exc:`PBasexArtifactError`.
+   Raised when a saved artifact uses a storage version incompatible with the installed version of pypBasex. Subclass of :py:exc:`PBasexArtifactError`.

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from numbers import Real
 from typing import Sequence
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.special import eval_legendre
 
+from pypbasex._validation import RealScalar
 from pypbasex._validation import (
     floating_dtype as _floating_dtype,
 )
@@ -57,8 +57,8 @@ def radial_centers(
     rmax: int,
     *,
     radial_step: int = 1,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Generate Gaussian radial centers in detector pixels.
 
     Parameters
@@ -94,9 +94,9 @@ def gaussian_radial_basis(
     radii: ArrayLike,
     centers: ArrayLike,
     *,
-    fwhm: Real = 2.0,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    fwhm: RealScalar = 2.0,
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Evaluate the radial Gaussian family, with unit peak at each center.
 
     Parameters
@@ -138,8 +138,8 @@ def legendre_angular_basis(
     cosine: ArrayLike,
     legendre_orders: Sequence[int],
     *,
-    dtype: object = np.float64,
-) -> NDArray[np.floating]:
+    dtype: DTypeLike = np.float64,
+) -> NDArray[np.float64]:
     """Evaluate Legendre polynomials at the supplied angular cosines.
 
     Parameters

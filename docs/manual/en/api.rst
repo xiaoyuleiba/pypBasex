@@ -1,12 +1,10 @@
 API reference
 =============
 
-This chapter documents all top-level exported classes and their public
-members, analysis helpers, public exceptions, and lower-level numerical
-modules. See :doc:`analyze-data` for a complete analysis workflow. The
-string ``pypbasex.__version__`` reports the installed package version, and
-every public class and function also carries docstrings detailing
-parameters, return values, physical units, and array axis orders.
+This chapter documents the public classes, analysis tools, exceptions,
+and lower-level numerical modules provided by pypBasex. For a complete
+analysis workflow, see :doc:`analyze-data`. The module attribute
+``pypbasex.__version__`` reports the installed package version.
 
 .. py:data:: pypbasex.__version__
    :type: str

@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from numbers import Real
-from typing import TypeAlias
+from typing import Iterable, Protocol, TypeAlias, cast
 
 import numpy as np
 from joblib import Parallel, delayed, effective_n_jobs, parallel_config
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.interpolate import CubicSpline
 from scipy.sparse import csr_array
 
+from pypbasex._validation import RealScalar, positive_real, validate_n_jobs
 from pypbasex._validation import floating_dtype as _floating_dtype
-from pypbasex._validation import positive_real, validate_n_jobs
-from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid
+from pypbasex.geometry import DetectorGeometry, PolarSamplingGrid, _FloatCoordinate
 from pypbasex.projection import (
     _moment_coefficients,
     _polar_moments,
@@ -33,9 +32,9 @@ def build_fitted_input(
     projected: dict[int, csr_array],
     legendre_orders: ArrayLike,
     coefficients: ArrayLike,
-    dtype: object = np.float64,
+    dtype: DTypeLike = np.float64,
     advance: ProgressAdvance | None = None,
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Apply the projected basis on the solver's unmasked native grid.
 
     Parameters
@@ -65,7 +64,7 @@ def build_fitted_input(
     update = advance if advance is not None else lambda completed: None
     expected_shape = (
         orders.size,
-        next(iter(projected.values())).shape[1],
+        cast(tuple[int, int], next(iter(projected.values())).shape)[1],
     )
     if coefficient_values.shape != expected_shape:
         raise ValueError(f"coefficients must have shape {expected_shape}")
@@ -143,7 +142,7 @@ def _project_fitted_input(
         first = int(grid.columns[0, 0])
         image[:, first:] = fitted
         image[~inside] = 0
-        if (2 * cx).is_integer():
+        if cast(_FloatCoordinate, 2 * cx).is_integer():
             rows, cols = np.nonzero(grid.valid)
             image[rows, int(2 * cx) - first - cols] = fitted[rows, cols]
             advance(int(inside.sum()))
@@ -181,25 +180,25 @@ def _project_fitted_input(
         completed = Parallel(
             n_jobs=jobs, require="sharedmem", return_as="generator_unordered"
         )(delayed(evaluate)(block) for block in blocks)
-        for count in completed:
+        for count in cast(Iterable[int], completed):
             advance(count)
     return image
 
 
 def _project_coordinate_block(
     *,
-    radii: NDArray[np.floating],
-    cosine: NDArray[np.floating],
-    centers: NDArray[np.floating],
+    radii: NDArray[np.float64],
+    cosine: NDArray[np.float64],
+    centers: NDArray[np.float64],
     orders: NDArray[np.integer],
-    coefficients: NDArray[np.floating],
+    coefficients: NDArray[np.float64],
     start: int,
     stop: int,
-    fwhm: Real,
-    projection_step: Real,
-    projection_cutoff: Real,
-    dtype: object,
-) -> tuple[int, int, NDArray[np.floating]]:
+    fwhm: RealScalar,
+    projection_step: RealScalar,
+    projection_cutoff: RealScalar,
+    dtype: DTypeLike,
+) -> tuple[int, int, NDArray[np.float64]]:
     """Evaluate a contiguous slice of flattened detector coordinates.
 
     At each point in ``[start, stop)``, combine projected radial columns with
@@ -244,6 +243,13 @@ def _contract_moments(
     return start, values
 
 
+class _OrderExtrema(Protocol):
+    """Scalar reductions on a nonempty vector of integer degrees."""
+
+    def min(self) -> np.int64: ...
+    def max(self) -> np.int64: ...
+
+
 def _project_by_radius(
     radii: NDArray[np.float64],
     cosine: NDArray[np.float64],
@@ -259,7 +265,9 @@ def _project_by_radius(
     """Group equal float64 radii without interpolation. Keep signed pixel cosines."""
     unique, inverse, counts = np.unique(radii, return_inverse=True, return_counts=True)
     terms = [
-        (i, n) for i, order in enumerate(orders) for n in range(order % 2, order + 1, 2)
+        (i, n)
+        for i, order in enumerate(orders)
+        for n in range(cast(int, order % 2), cast(int, order + 1), 2)
     ]
     powers = tuple(sorted({n for _, n in terms}))
     radial = np.empty((len(terms), unique.size))
@@ -295,7 +303,9 @@ def _project_by_radius(
             completed = Parallel(n_jobs=jobs, return_as="generator_unordered")(
                 delayed(_contract_moments)(*args) for args in tasks
             )
-            for start, values in completed:
+            for start, values in cast(
+                Iterable[tuple[int, NDArray[np.float64]]], completed
+            ):
                 collect(start, values)
 
     image = np.zeros_like(radii)
@@ -315,14 +325,14 @@ def build_calc_projection(
     radial_centers: ArrayLike,
     legendre_orders: ArrayLike,
     coefficients: ArrayLike,
-    fwhm: Real,
-    projection_step: Real,
-    projection_cutoff: Real,
-    dtype: object = np.float64,
+    fwhm: RealScalar,
+    projection_step: RealScalar,
+    projection_cutoff: RealScalar,
+    dtype: DTypeLike = np.float64,
     n_jobs: int | None = None,
     acceleration: bool = True,
     advance: ProgressAdvance | None = None,
-) -> NDArray[np.floating]:
+) -> NDArray[np.float64]:
     """Evaluate a fitted forward projection directly on full detector pixels.
 
     Parameters
@@ -382,7 +392,12 @@ def build_calc_projection(
 
     calc_flat = np.zeros(radii.size, dtype=resolved_dtype)
     inside = np.flatnonzero(radii.ravel() <= geometry.rmax)
-    if acceleration and inside.size >= 64 and orders.min() >= 0 and orders.max() <= 4:
+    if (
+        acceleration
+        and inside.size >= 64
+        and cast(_OrderExtrema, orders).min() >= 0
+        and cast(_OrderExtrema, orders).max() <= 4
+    ):
         if not np.all(np.isfinite(centers)) or np.any(centers < 0):
             raise ValueError("centers must be finite and nonnegative")
         calc_flat[inside] = _project_by_radius(
@@ -440,8 +455,51 @@ def build_calc_projection(
                 n_jobs=resolved_n_jobs,
                 return_as="generator_unordered",
             )(tasks)
-            for start, stop, values in completed:
+            for start, stop, values in cast(
+                Iterable[tuple[int, int, NDArray[np.float64]]], completed
+            ):
                 inside_values[start:stop] = values
                 update((stop - start) * orders.size)
         calc_flat[inside] = inside_values
     return calc_flat.reshape(geometry.image_shape)
+
+
+def _polar_from_cartesian(model, result, fitted):
+    """Use direct polar quadrature or bilinear interpolation of the fitted half."""
+    from pypbasex.geometry import polar_sampling_grid
+    from pypbasex.projection import project_polar_block
+
+    target = polar_sampling_grid(model.geometry)
+    if fitted is not None:
+        from scipy.ndimage import distance_transform_edt, map_coordinates
+
+        # Extend the circular boundary by the nearest valid sample before
+        # interpolation so zero padding cannot attenuate edge values.
+        grid = model._grid
+        nearest = distance_transform_edt(
+            ~grid.valid, return_distances=False, return_indices=True
+        )
+        extended = fitted[tuple(cast(NDArray[np.int32], nearest))]
+        return map_coordinates(
+            extended,
+            [target.rows, target.columns_positive - grid.columns[0, 0]],
+            order=1,
+            mode="nearest",
+        )
+
+    out = np.zeros_like(target.rows)
+    for degree, coeff in zip(model.legendre_orders, result.coefficients, strict=True):
+        for start in range(0, len(coeff), 16):
+            part = slice(start, start + 16)
+            block = project_polar_block(
+                target.radii,
+                np.cos(target.theta),
+                model.radial_centers[part],
+                int(degree),
+                fwhm=model.fwhm,
+                projection_step=model.projection_step,
+                projection_cutoff=model.projection_cutoff,
+                dtype=model.dtype,
+            )
+            out += block @ coeff[part]
+    return out

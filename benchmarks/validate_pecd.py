@@ -19,16 +19,16 @@ def simulate(trials: int, scale: float, seed: int) -> None:
     n = means[0].size
     operator = np.stack(
         [
-            model.transform(x.reshape(means[0].shape), reconstruct=False).harmonics[
-                [0, 1, 3]
-            ][:, radii]
+            model.transform(x.reshape(means[0].shape)).harmonics[[0, 1, 3]][:, radii]
             for x in np.eye(n)
         ]
     )
-    left, right = [
-        model.transform(scale * x, variance=True, reconstruct=False) for x in means
-    ]
-    pair = tools.pecd.paired_process(left, right, variance=True)
+    left, right = [model.transform(scale * x) for x in means]
+    pair = tools.pecd.paired_process(
+        left,
+        right,
+        uncertainty=(left.compute_uncertainty(), right.compute_uncertainty()),
+    )
 
     def samples(mu):
         x = rng.poisson(scale * mu.ravel(), size=(trials, n))
