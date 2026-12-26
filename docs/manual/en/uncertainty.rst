@@ -1,34 +1,39 @@
-Uncertainty propagation and numerical optimizations
-===================================================
+Uncertainty propagation and exact numerical formulations
+========================================================
 
-With the sampling geometry, basis, radial mask, residual weights, and
-singular-value cutoff fixed, pBasex inversion is an exact linear map from
-detector pixels to radial harmonics. This linearity enables analytical
-propagation of independent pixel variances to arbitrary linear and ratio
-observables, and also permits algebraically exact numerical reformulations
-that reduce computational cost without changing the discrete inverse
-problem. The first part of this chapter describes analytical uncertainty
-propagation; the second part documents each numerical optimization, its
-applicability conditions, and its floating-point equivalence.
+Once the sampling geometry, basis, radial mask, residual weights, and
+singular-value cutoff are fixed, pBasex inversion is a fixed linear map
+from detector pixels to radial harmonics. That linearity serves two
+purposes: it enables analytical propagation of independent pixel
+variances to any linear or ratio observable, and it permits algebraically
+exact reformulations that reduce computational cost without changing the
+discrete inverse problem. The first half of this chapter covers
+analytical uncertainty propagation; the second half documents the four
+exact numerical formulations and the parameter correspondence with the
+original pBasex method.
 
 Pixel uncertainty propagation
 -----------------------------
 
-Use ``u = result.compute_uncertainty(block_size=1)`` for independent Poisson counts. The block size specifies radii per batch. On centered odd-width detectors,
-pointwise covariance propagation folds mirrored columns analytically,
-agreeing with full-detector evaluation to floating-point roundoff (see
+For independent raw Poisson counts, call
+``u = result.compute_uncertainty(block_size=1)`` while the parent
+``model`` remains alive; ``block_size`` sets the number of radii processed
+per batch and returns a separate :py:class:`~pypbasex.uncertainty.Uncertainty`
+report without altering the nominal fit or the least-squares residual
+weights. On odd-width detectors whose origin column lies at the center,
+pointwise covariance propagation folds mirrored columns analytically (see
 :ref:`opt-mirror-covariance`).
 
 Integrating a radial band and cross-radius covariance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Because individual detector pixels contribute to multiple reconstructed
-radii, summing squared ``intensity_std`` values across a radial window
-omits cross-radius covariance. For any weight array :math:`A` with the
-same shape as ``result.harmonics``, let :math:`T` denote the fixed linear
-operator mapping the flattened detector image to the flattened harmonics.
-The linear functional, its detector-space sensitivity gradient, and its
-covariance with a second functional :math:`Y_B` are
+Because each detector pixel contributes to multiple reconstructed radii,
+summing squared ``intensity_std`` values across a radial interval omits
+cross-radius covariance. For any weight array :math:`A` shaped like
+``result.harmonics``, let :math:`T` be the fixed linear operator mapping
+the flattened detector image to the flattened harmonics. The linear
+observable, its detector-space sensitivity gradient, and its covariance
+with a second linear observable :math:`Y_B` are
 
 .. math::
 
@@ -36,23 +41,23 @@ covariance with a second functional :math:`Y_B` are
    G_A = T^\mathsf{T}\operatorname{vec}(A), \qquad
    \operatorname{Cov}(Y_A, Y_B) = \sum_i v_i G_{A,i} G_{B,i}.
 
-Calling ``u.adjoint(a)`` returns the detector-space sensitivity map
-:math:`G_A`, ``u.linear_variance(a)`` evaluates :math:`\operatorname{Var}(Y_A)`
-including all cross-radius covariances, and ``u.linear_covariance(a, b)``
-evaluates :math:`\operatorname{Cov}(Y_A, Y_B)`. By contrast,
-``harmonics_cov[:, :, r]`` records only the order-to-order covariance at a
-single radius :math:`r`.
+On the report ``u``, ``u.adjoint(a)`` returns the detector-space
+sensitivity map :math:`G_A`, ``u.linear_variance(a)`` evaluates
+:math:`\operatorname{Var}(Y_A)` including all cross-radius covariances,
+and ``u.linear_covariance(a, b)`` evaluates :math:`\operatorname{Cov}(Y_A, Y_B)`.
+By contrast, ``harmonics_cov[:, :, r]`` stores only the order-to-order
+covariance at a single radius :math:`r`.
 
-The :download:`example script <../_shared/uncertainty.py>` generates a
-21 × 21 raw counting image centered at ``(10, 10)``, fits Legendre orders
-0 through 4, and computes the integrated radial yield across radii 4
-through 8 px (slice ``4:9``) together with its propagated standard
-deviation:
+The example below simulates a 21 × 21 raw counting image centered at
+``(10, 10)``, fits Legendre orders 0 through 4, integrates the radial
+yield across radii 4 through 8 px (slice ``4:9``) with full cross-radius
+variance propagation, and evaluates a normalized harmonic combination at
+radius 6 px:
 
 .. literalinclude:: ../_shared/uncertainty.py
    :language: python
 
-Running this script produces the reference output:
+Output:
 
 .. code-block:: text
 
@@ -62,13 +67,14 @@ Running this script produces the reference output:
 Signed data and external variances (background subtraction)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``result.compute_uncertainty()`` applies strictly to independent nonnegative raw Poisson
-counts. For background-subtracted, normalized, difference, or
-Gaussian-noise images that may contain negative values, compute the
-nominal inversion with ``model.transform(image)``, extract the detector-space
-gradient :math:`g = T^\mathsf{T}w` of any linear observable via
-:py:meth:`pypbasex.PBasexResult.adjoint`, and propagate an arbitrary
-detector covariance :math:`C_x` externally:
+``result.compute_uncertainty()`` applies exclusively to independent
+nonnegative raw Poisson counts. For background-subtracted, normalized,
+difference, or Gaussian-noise images that may contain negative entries,
+compute the nominal fit with ``model.transform(image)``, obtain the
+detector-space gradient :math:`g = T^\mathsf{T}w` of any linear
+observable via :py:meth:`pypbasex.PBasexResult.adjoint` (keeping the
+parent ``model`` alive), and propagate an arbitrary detector covariance
+:math:`C_x` externally:
 
 .. math::
 
@@ -77,22 +83,20 @@ detector covariance :math:`C_x` externally:
 
 For independent paired helicity exposures, prefer
 :py:func:`pypbasex.tools.pecd.paired_process` rather than subtracting
-images directly before inversion.
+images directly prior to inversion.
 
-The :download:`background-subtraction example <../examples/background.py>`
-inverts the signed difference :math:`S - aB` for a fixed exposure ratio
-:math:`a = 0.5` and sums the unit-spaced radial yield across radii 2
-through 5 px. Assuming independent exposures and independent pixels, the
-pixel-space sum automatically captures all correlations across
-reconstructed radii; for a different diagonal variance model, replace
-``pixel_variance`` with the corresponding detector-shaped variance map.
-Keep the parent ``model`` alive when calling ``result.adjoint(weights)``
-on a fit performed with ``model.transform(image)``.
+In the background-subtraction example below, a signed difference image
+:math:`S - aB` with fixed exposure ratio :math:`a = 0.5` is inverted, and
+the radial yield is summed over radii 2 through 5 px. Assuming
+independent exposures and independent pixels, the pixel-space sum
+captures all correlations across reconstructed radii; for a different
+diagonal variance model, replace ``pixel_variance`` with the
+corresponding detector-shaped variance array:
 
 .. literalinclude:: ../examples/background.py
    :language: python
 
-Expected output:
+Output:
 
 .. code-block:: text
 
@@ -103,8 +107,8 @@ Normalized harmonic combinations and low-SNR behavior
 
 For single-image normalized combinations, ``u.normalized_combination()``
 accepts a mapping from fitted Legendre orders to real weights and returns
-the ratio together with its first-order standard deviation at each radius.
-In the counting example above, this evaluates
+the ratio together with its first-order standard deviation at each
+radius. In the counting example above, this evaluates
 
 .. math::
 
@@ -112,39 +116,30 @@ In the counting example above, this evaluates
 
 Order 0 and every requested Legendre degree must be included in the fit.
 Where ``beta_valid`` is ``False``, both the ratio and its standard
-deviation are ``NaN``; use ``beta_snr`` to impose an analysis-specific
+deviation are ``NaN``; use ``beta_snr`` to apply an analysis-specific
 signal-to-noise threshold. At low signal-to-noise ratios, the first-order
-ratio approximation can underestimate uncertainty, so check interval
-coverage by simulating repeated exposures and re-running the full
+ratio approximation can underestimate uncertainty, so verify interval
+coverage by simulating repeated exposures and repeating the full
 inversion.
 
 For paired PECD measurements, form the difference of unnormalized odd
 harmonics and the sum of isotropic harmonics before dividing rather than
-combining single-image ratios (see :ref:`example-pecd`). When two helicity
-exposures share a common background measurement, resample paired
+combining single-image ratios (see :ref:`example-pecd`). When two
+helicity exposures share a common background measurement, resample paired
 acquisition blocks together and repeat background subtraction in each
 replicate. See :doc:`api-result` for full details of uncertainty arrays
 and validity masks.
 
-Keep the model alive and call ``u = result.compute_uncertainty()`` on independent Poisson counts. Propagation streams radius batches and returns a separate report.
+Exact numerical formulations
+----------------------------
 
-Numerical optimizations and floating-point equivalence
-------------------------------------------------------
-
-To reduce redundant quadrature, matrix factorization, and sensitivity work
-on large detectors, pypBasex applies four algebraically exact
-reformulations in ``float64``: shared shifted radial moments in polar
-basis preparation, polar angular QR compression, radius reuse in direct
-forward projection, and mirrored-column covariance folding.
-
-Each optimization solves the exact same discrete problem on the same grid
-without adding radial interpolation or altering quadrature nodes or
-cutoffs. Because finite summation orders, orthogonal projections, and
-interpolation coordinate evaluations differ from unoptimized execution,
-results can differ at floating-point roundoff level (typically
-:math:`10^{-14}` to :math:`10^{-12}` in ``float64``). The subsections
-below record the mathematical identities, applicability conditions, and
-numerical boundaries of all four paths.
+To avoid redundant quadrature, factorization, and sensitivity work on
+large detectors, pypBasex uses four algebraically exact reformulations in
+``float64``: shared shifted radial moments in polar basis preparation,
+polar angular QR compression, radius grouping in direct forward
+projection, and mirrored-column covariance folding. Each reformulation
+solves the same discrete problem on the same grid without introducing
+radial approximations or altering quadrature nodes or cutoffs.
 
 .. _opt-polar-moments:
 
@@ -152,13 +147,12 @@ Shared shifted radial moments in polar projection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Evaluating Legendre orders 0 through 4 independently repeats identical
-three-dimensional radii and radial Gaussian evaluations along the line of
-sight. Under the default ``prepare(acceleration=True)``, pypBasex enables
-the shared-moment path whenever ``sampling="polar"``, ``n_theta >= 16``,
-and every requested order lies in 0 through 4; Cartesian sampling, fewer
-than 16 angles, orders above 4, or ``acceleration=False`` use the standard
-per-order quadrature path. Because a prepared basis caches its columns,
-compare both paths on separate instances:
+three-dimensional radii and Gaussian evaluations along the line of sight.
+Under the default ``prepare(acceleration=True)``, pypBasex shares radial
+moments whenever ``sampling="polar"``, ``n_theta >= 16``, and every
+requested order lies in 0 through 4; Cartesian sampling, fewer than 16
+angles, orders above 4, or ``acceleration=False`` use per-order
+quadrature. To compare both paths, prepare separate basis instances:
 
 .. code-block:: python
 
@@ -173,10 +167,10 @@ compare both paths on separate instances:
    accelerated = PBasexBasis(**options).prepare(acceleration=True)
    standard = PBasexBasis(**options).prepare(acceleration=False)
 
-Following :doc:`principle`, let :math:`w` be the line-of-sight coordinate,
-:math:`c = \cos\theta` the detector direction cosine, and :math:`W_k` the
-finite line-of-sight cutoff for radial center :math:`R_k` at detector
-radius :math:`\rho`:
+Following :doc:`principle`, let :math:`w` be the line-of-sight
+coordinate, :math:`c = \cos\theta` the detector direction cosine, and
+:math:`W_k` the finite line-of-sight cutoff for radial center :math:`R_k`
+at detector radius :math:`\rho`:
 
 .. math::
 
@@ -184,15 +178,15 @@ radius :math:`\rho`:
    Q_{\ell k}(\rho, \theta) = 2 \int_0^{W_k} G_k(r)\, P_\ell(a c)\,\mathrm{d}w,
 
 with :math:`a = 0` at :math:`r = 0`. An axial integral cannot simply be
-multiplied by :math:`P_\ell(c)` because :math:`a` decreases along the line
-of sight: at :math:`c = 1/\sqrt{3}`, for instance, :math:`P_2(c) = 0`, yet
-:math:`P_2(a c) = (a^2 - 1)/2 < 0` for all :math:`w > 0`, making the true
-second-order projection strictly negative.
+multiplied by :math:`P_\ell(c)` because :math:`a` decreases along the
+line of sight: at :math:`c = 1/\sqrt{3}`, for example,
+:math:`P_2(c) = 0`, yet :math:`P_2(a c) = (a^2 - 1)/2 < 0` for all
+:math:`w > 0`, making the true second-order projection strictly negative.
 
-Writing :math:`t = c^2` and :math:`q = a^2 - 1` (integrating the small
-quantity :math:`q` directly avoids catastrophic cancellation near
-:math:`a \approx 1`), define five angle-independent shifted radial moments
-(suppressing indices :math:`\rho, k`):
+Writing :math:`t = c^2` and :math:`q = a^2 - 1` (integrating :math:`q`
+directly preserves accuracy near :math:`a \approx 1`), define five
+angle-independent shifted radial moments (suppressing indices
+:math:`\rho, k`):
 
 .. math::
 
@@ -201,8 +195,8 @@ quantity :math:`q` directly avoids catastrophic cancellation near
    \begin{pmatrix} 1 \\ a \\ q \\ a q \\ q^2 \end{pmatrix}\,\mathrm{d}w.
 
 Substituting :math:`a^2 = 1 + q` into each Legendre polynomial and
-integrating term by term recovers all five projected orders at every polar
-angle from the same radial moments:
+integrating term by term recovers all five projected orders at every
+polar angle from the same radial moments:
 
 .. math::
 
@@ -214,14 +208,10 @@ angle from the same radial moments:
    \end{aligned}
 
 By linearity of the composite trapezoidal rule, these identities hold
-exactly for the discrete quadrature sum on the same regular nodes, cutoff
+exactly for the discrete quadrature sum on identical nodes, cutoff
 :math:`W_k`, and final partial interval. Even-order subsets evaluate only
 :math:`S_0, S_2, S_4`, and odd-order subsets evaluate only
-:math:`S_1, S_3`. Differences relative to ``acceleration=False`` arise
-purely from floating-point summation order (and parallel reduction order
-under ``n_jobs``), typically at :math:`10^{-14}`–:math:`10^{-13}`, without
-altering the discretization error governed by ``projection_step`` and
-``projection_cutoff``.
+:math:`S_1, S_3`.
 
 .. _opt-polar-qr:
 
@@ -230,18 +220,19 @@ Polar angular QR compression
 
 In the shifted-moment expansion above, the dependence of orders 0 through
 4 on :math:`c = \cos\theta` lies inside a low-dimensional polynomial
-subspace. By default, the first call to ``prepare()``
-(requiring accelerated polar sampling, ``n_theta >= 16``, and orders in 0
-through 4) orthonormalizes this angular basis via thin QR decomposition,
-substantially reducing the row count of the design matrix and its SVD.
+subspace. Under the default ``prepare(compressed="auto")``, accelerated
+polar bases with ``n_theta >= 16`` and orders in 0 through 4
+orthonormalize this angular basis via thin QR decomposition, reducing the
+row count of the design matrix and its SVD.
 
-Let :math:`R` be the number of fitted radii, :math:`T` the number of polar
-angles, :math:`q` the number of independent angular modes, and :math:`C`
-the number of basis coefficients. With angle as the outer index, thin QR
-of the angular polynomial matrix yields :math:`Q \in \mathbb{R}^{T \times q}`
-satisfying :math:`Q^\mathsf{T}Q = I_q`. Setting :math:`U = Q \otimes I_R`,
-the design matrix factors exactly as :math:`A_{TR \times C} = U\widetilde{A}_{qR \times C}`,
-and orthogonality gives
+Let :math:`R` be the number of fitted radii, :math:`T` the number of
+polar angles, :math:`q` the number of independent angular modes, and
+:math:`C` the number of basis coefficients. With angle as the outer
+index, thin QR of the angular polynomial matrix yields
+:math:`Q \in \mathbb{R}^{T \times q}` satisfying
+:math:`Q^\mathsf{T}Q = I_q`. Setting :math:`U = Q \otimes I_R`, the
+design matrix factors as :math:`A_{TR \times C} = U\widetilde{A}_{qR \times C}`,
+and orthogonality yields
 
 .. math::
 
@@ -251,43 +242,42 @@ and orthogonality gives
 Because the second term is independent of :math:`x`, the compressed
 least-squares problem preserves the exact solution set and minimum-norm
 solution. Purely radial residual weights commute with angular projection
-and stay compressed; angle-dependent weights trigger expansion to native
-rows during factorization. Singular-value truncation retains the original
-uncompressed matrix dimensions in the numerical-rank floor so the same
-modes are retained up to floating-point roundoff. Saving preserves QR factors and the angular matrix. Loading also supports earlier native rows.
+and stay compressed; angle-dependent weights expand to native sampling
+rows during factorization. Singular-value truncation retains the
+uncompressed matrix dimensions in its rank cutoff so the same modes are
+kept. Saved polar bases and models preserve this compressed
+representation.
 
 .. _opt-project-radii:
 
 Radius reuse in direct forward projection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-When :py:meth:`pypbasex.PBasex.project` evaluates a fitted
-distribution across the full Cartesian detector (``mode="cartesian"``), the
-basis coefficients :math:`C_{\ell k}` are already fixed. Cartesian models
-with an exact horizontal mirror (where ``2 * origin[1]`` is an integer)
-directly reuse the fitted right-half image by reflection; at fractional
-mirror columns, the default ``use_fitting=False`` uses direct integration
+When :py:meth:`pypbasex.PBasex.project` evaluates a fitted distribution
+across the Cartesian detector (``mode="cartesian"``), the basis
+coefficients :math:`C_{\ell k}` are already fixed. Cartesian models with
+an exact horizontal mirror (where ``2 * origin[1]`` is an integer)
+reflect the fitted right-half image directly; at fractional mirror
+columns, the default ``use_fitting=False`` performs direct integration
 while ``use_fitting=True`` interpolates linearly from the native fit. For
-polar models using the default direct integration (``use_fitting=False``),
-whenever at least 64 pixels lie inside ``rmax`` and all fitted orders lie
-in 0 through 4, ``project()`` groups pixels by identical radius and sums
-over radial centers before applying angular weights.
+polar models using direct integration (``use_fitting=False``), whenever
+at least 64 pixels lie inside ``rmax`` and all fitted orders lie in 0
+through 4, ``project()`` groups pixels sharing the exact same radius and
+sums over radial centers before applying angular weights.
 
 For pixel indices :math:`(i, j)` and origin :math:`(i_0, j_0)`, the
 detector coordinates are :math:`x = j - j_0`, :math:`y = i_0 - i`,
 :math:`\rho = \sqrt{x^2 + y^2}`, and :math:`c = y / \rho` (with
-:math:`c = 0` at :math:`\rho = 0`). Distinct pixels such as :math:`(3, 4)`,
-:math:`(4, 3)`, and :math:`(3, -4)` share the exact radius
-:math:`\rho = 5` while carrying signed direction cosines :math:`4/5`,
-:math:`3/5`, and :math:`-4/5`; keeping the sign of :math:`c` preserves
-odd-order parity. Pixels within ``rmax`` are grouped strictly by exact
-``float64`` equality of :math:`\rho` without radial rounding or
-interpolation, giving distinct radii :math:`u_s` with
-:math:`\rho_p = u_{s(p)}`.
+:math:`c = 0` at :math:`\rho = 0`). Distinct pixels such as
+:math:`(3, 4)`, :math:`(4, 3)`, and :math:`(3, -4)` share the exact
+radius :math:`\rho = 5` while carrying signed direction cosines
+:math:`4/5`, :math:`3/5`, and :math:`-4/5`; keeping the sign of :math:`c`
+preserves odd-order parity. Grouping pixels by exact radius yields
+distinct radii :math:`u_s` with :math:`\rho_p = u_{s(p)}`.
 
 Denoting the angular coefficient of shifted moment :math:`S_{nk}` in
 :math:`Q_{\ell k}` by :math:`A_{\ell n}(c)` (independent of center
-:math:`k`), reordering the finite sums yields
+:math:`k`), reordering the finite sums gives
 
 .. math::
 
@@ -300,17 +290,15 @@ Denoting the angular coefficient of shifted moment :math:`S_{nk}` in
    \end{aligned}
 
 where :math:`N_\ell = \{\ell - 2j \mid j = 0, \ldots, \lfloor \ell / 2 \rfloor\}`.
-Every radial center keeps its exact trapezoidal nodes, cutoff, and final
-partial interval. Orders above 4 or small pixel counts fall back to direct
-per-pixel integration, and pixels outside ``rmax`` are zero. Reordering
-the sums preserves exact equivalence up to floating-point roundoff
-(typically :math:`\lesssim 10^{-12}` relative to per-pixel integration).
+Each radial center keeps its exact quadrature nodes, cutoff, and final
+partial interval. Orders above 4 or smaller pixel counts use direct
+per-pixel integration, and pixels outside ``rmax`` are zero.
 
-Polar models also offer a fast preview option via ``use_fitting=True``,
-which recovers the Legendre expansion of the native fit at
-integer radii and interpolates radially with cubic splines. Because this
-option is approximate between integer radii, use the default direct
-integration whenever evaluating quantitative residuals.
+Polar models also support a fast preview mode via ``use_fitting=True``,
+which recovers the Legendre expansion of the native fit at integer radii
+and interpolates radially with cubic splines. Because this mode
+interpolates between integer radii, use the default direct integration
+when evaluating quantitative residuals.
 
 .. _opt-mirror-covariance:
 
@@ -319,9 +307,10 @@ Mirrored-column covariance folding
 
 With the sampling geometry, basis, mask, weights, and singular-value
 cutoff fixed, the map from the flattened detector image :math:`X` to the
-harmonics :math:`H(r)` at radius :math:`r` is linear. With pixel unit
-vector :math:`e_p`, sensitivity vector :math:`g_p(r) = T_r e_p`, and
-independent pixel variances :math:`v_p`, the same-radius covariance is
+harmonics :math:`H(r)` at radius :math:`r` is a linear operator
+:math:`T_r`. With pixel unit vector :math:`e_p`, sensitivity vector
+:math:`g_p(r) = T_r e_p`, and independent pixel variances :math:`v_p`,
+the same-radius covariance is
 
 .. math::
 
@@ -340,11 +329,11 @@ fitting the left–right averaged image and using :math:`R^2 = I`,
    T_r = B_r \frac{I + R}{2}, \qquad T_r R = T_r, \qquad
    g_{i, m - d}(r) = g_{i, m + d}(r).
 
-Because horizontal reflection leaves row indices unchanged, this identity
-holds for both even and odd Legendre orders. Setting
-:math:`u_{id} = g_{i, m + d}(r)`, the same-radius covariance folds exactly
-onto the right half of the detector even when left and right pixel counts
-or variances differ:
+Because horizontal reflection preserves row indices, this identity holds
+for both even and odd Legendre orders. Setting
+:math:`u_{id} = g_{i, m + d}(r)`, the same-radius covariance folds onto
+the right half of the detector even when left and right pixel counts or
+variances differ:
 
 .. math::
 
@@ -354,12 +343,12 @@ or variances differ:
    \right].
 
 Because the averaging factor of :math:`1/2` is already absorbed into
-:math:`u_{id}`, the independent variances of each mirrored pair add
-directly while the center column enters once.
+:math:`u_{id}`, independent variances of mirrored pixels add directly
+while the center column enters once.
 
-To maintain exact equivalence in the adjoint of the cubic B-spline row
-prefilter :math:`F`, note that its inverse :math:`A = F^{-1}` has interior
-stencil :math:`(1, 4, 1)/6` and mirror-boundary endpoint stencil
+To preserve exact equivalence in the adjoint of the cubic B-spline row
+prefilter :math:`F`, note that its inverse :math:`A = F^{-1}` has
+interior stencil :math:`(1, 4, 1)/6` and mirror-boundary endpoint stencil
 :math:`(4, 2)/6`. Halving both endpoint rows symmetrizes :math:`A`, so
 with :math:`D = \operatorname{diag}(1/2, 1, \ldots, 1, 1/2)`,
 
@@ -369,25 +358,20 @@ with :math:`D = \operatorname{diag}(1/2, 1, \ldots, 1, 1/2)`,
 
 On horizontally symmetrized rows, the neighbors of column :math:`m` are
 equal, reducing its interior stencil to the mirror-boundary stencil on
-columns :math:`m, \ldots, 2m`. Applying the transpose filter to the folded
-half-row introduces an extra input factor of 2 from :math:`D^{-1}` and an
-output factor of :math:`1/2` from :math:`D` at column :math:`m`, which
-pypBasex cancels analytically before and after filtering.
-
-Even-width detectors, single-column detectors, off-center origin columns,
-and all full-detector linear queries (``adjoint()``, ``linear_variance()``,
-and ``linear_covariance()``) use the unfolded full-detector operator.
-Because mirrored interpolation coordinates can round slightly differently
-in ``float64``, folded and full-detector covariances can differ at machine
-precision (normalized differences around :math:`10^{-14}`), far below
-counting uncertainty.
+columns :math:`m, \ldots, 2m`. Applying the transpose filter to the
+folded half-row introduces an input factor of 2 from :math:`D^{-1}` and
+an output factor of :math:`1/2` from :math:`D` at column :math:`m`, which
+pypBasex cancels analytically before and after filtering. Even-width
+detectors, single-column detectors, off-center origin columns, and
+full-detector linear queries (``adjoint()``, ``linear_variance()``, and
+``linear_covariance()``) evaluate the unfolded full-detector operator.
 
 Parameter correspondence with the original pBasex formulation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Relative to the radial Gaussian parameterization
 :math:`\exp[-(r - R_k)^2 / \sigma]` in García, Nahon, and Powis (2004),
-pypBasex parameterizes width by full width at half maximum ``fwhm``:
+pypBasex specifies width via full width at half maximum ``fwhm``:
 
 .. math::
 
@@ -395,6 +379,6 @@ pypBasex parameterizes width by full width at half maximum ``fwhm``:
 
 With matched sampling grids, finite projection cutoffs, quadrature steps,
 and singular-value truncation rules, the polar path solves the same
-discrete inverse problem; because ``result.intensity`` includes the full
-:math:`4\pi r^2` solid-angle factor, compare radial yields after applying
-a consistent normalization.
+discrete inverse problem. Because ``result.intensity`` includes the full
+:math:`4\pi r^2` solid-angle factor, compare radial yields under a
+consistent normalization.

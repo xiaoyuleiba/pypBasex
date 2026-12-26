@@ -38,16 +38,15 @@ PBasexResult
 
 .. py:attribute:: pypbasex.PBasexResult.beta_orders
 
-   Rows match ``legendre_orders`` when order zero is fitted. Its ratio is always one with zero variance and covariance. Otherwise both fields raise ``ValueError`` on access.
+   Order labels for ``beta``, matching ``legendre_orders`` when order 0 is fitted. Order 0 has ratio 1 with zero variance and covariance. Access raises ``ValueError`` if order 0 was omitted.
 
 .. py:attribute:: pypbasex.PBasexResult.beta
 
-   Ratios :math:`H_\ell / H_0` with shape ``(n_orders, rmax + 1)``. Access raises ``ValueError`` if order 0 was omitted. Higher orders with an exact zero denominator are filled with zero without raising a division error.
+   Anisotropy ratios :math:`H_\ell / H_0` with shape ``(n_orders, rmax + 1)``. Access raises ``ValueError`` if order 0 was omitted. Nonzero orders where :math:`H_0(r) = 0` are set to zero without raising a division error.
 
 .. py:attribute:: pypbasex.PBasexResult.sampled_input
 
-   Unweighted mean of the symmetric detector samples at :math:`(x, y)` and :math:`(-x, y)` on the native grid, retaining samples excluded by ``fit_radius``. Cartesian entries with :math:`r > \mathrm{rmax}` are zero.
-
+   Unweighted mean of the symmetric detector samples at :math:`(x, y)` and :math:`(-x, y)` on the native grid, retaining points excluded by ``fit_radius``. Cartesian entries with :math:`r > \mathrm{rmax}` are zero.
 
 .. py:attribute:: pypbasex.PBasexResult.sliced_polar
 
@@ -84,16 +83,30 @@ PBasexResult
 
    Identifier for the detector-axis convention: ``x`` increases rightward, ``y`` increases upward, and polar angle is measured from ``+y``.
 
-.. py:method:: pypbasex.PBasexResult.adjoint(weights)
+.. automethod:: pypbasex.PBasexResult.adjoint
 
-   Keep the model alive to compute the detector gradient of ``sum(weights * result.harmonics)``. Signed data are supported.
+   Compute the detector-space sensitivity gradient of
+   ``sum(weights * result.harmonics)`` for a weight array shaped like
+   ``harmonics``. Supports signed data and external variance models;
+   requires the parent model to remain alive.
+
+.. automethod:: pypbasex.PBasexResult.compute_uncertainty
+
+   Propagate independent nonnegative raw Poisson pixel counts into a
+   separate :py:class:`pypbasex.uncertainty.Uncertainty` report. Requires
+   the parent model to remain alive.
+
+   :param block_size: Positive integer number of radii processed per batch.
+   :param progress: ``"auto"``, ``True``, or ``False``.
+   :return: :py:class:`pypbasex.uncertainty.Uncertainty`.
 
 Uncertainty
 -----------
 
 .. py:class:: pypbasex.uncertainty.Uncertainty
 
-   Use ``u = result.compute_uncertainty(block_size=1)`` for independent Poisson counts. The block size specifies radii per batch.
+   Separate uncertainty report returned by
+   :py:meth:`pypbasex.PBasexResult.compute_uncertainty`.
 
    .. py:attribute:: harmonics_std
 
@@ -109,7 +122,7 @@ Uncertainty
 
    .. py:attribute:: beta_std
 
-      First-order standard deviations of ``beta``; shape ``(n_orders, rmax + 1)`` ordered by ``beta_orders``. Access raises ``ValueError`` if order 0 was omitted. Nonzero orders are ``NaN`` where ``beta_valid`` is ``False``.
+      First-order standard deviations of ``beta``; shape ``(n_orders, rmax + 1)``, ordered by ``beta_orders``. Access raises ``ValueError`` if order 0 was omitted. Nonzero orders are ``NaN`` where ``beta_valid`` is ``False``.
 
    .. py:attribute:: beta_cov
 
@@ -141,28 +154,28 @@ Uncertainty
 
 Uncertainty propagation assumes statistically independent detector pixels
 and reflects the fixed linear inversion only; pixel correlations from
-external smoothing, basis-approximation bias, and centering errors must be
-assessed separately. At low signal-to-noise ratios, the first-order ratio
-approximation can underestimate uncertainty, so verify interval coverage
-by simulating repeated exposures and repeating the full inversion. See
-:doc:`uncertainty` for worked examples and cross-radius statistics.
+external smoothing, basis-approximation bias, and centering errors must
+be assessed separately. At low signal-to-noise ratios, the first-order
+ratio approximation can underestimate uncertainty, so verify interval
+coverage by simulating repeated exposures and repeating the full
+inversion. See :doc:`uncertainty` for worked examples and cross-radius
+statistics.
 
-Deferred evaluation and result lifetime
+On-demand evaluation and model lifetime
 ---------------------------------------
 
-Profiles and slices are computed on first access.
+Radial profiles and central slices are evaluated on first access and
+cached on the result. Keep the parent :py:class:`pypbasex.PBasex` model
+alive while calling :py:meth:`PBasexResult.compute_uncertainty`,
+:py:meth:`PBasexResult.adjoint`, or paired PECD helpers. Once computed,
+an :py:class:`~pypbasex.uncertainty.Uncertainty` report is self-contained
+for its own adjoint and linear-variance queries. Access result and report
+fields by attribute name, and unpack individual arrays along axis 0 in
+fitted order:
 
-.. automethod:: pypbasex.PBasexResult.compute_uncertainty
+.. code-block:: python
 
-   Keep the model alive and call ``u = result.compute_uncertainty()`` on independent Poisson counts. Propagation streams radius batches and returns a separate report.
-
-   Read results and reports by field name. Unpack individual arrays in fitted order.
-
-   .. code-block:: python
-
-      u = result.compute_uncertainty()
-      intensity_std = u.intensity_std
-      beta_std = u.beta_std
-      harmonics_std = u.harmonics_std
-
-Keep the model alive for pairing, gradients and propagation. Pickling a fit materializes deferred arrays and excludes the model. A saved report supports its own adjoint queries.
+   u = result.compute_uncertainty()
+   intensity_std = u.intensity_std
+   beta_std = u.beta_std
+   harmonics_std = u.harmonics_std

@@ -11,7 +11,8 @@ References
   **4**, 2132 (2013), photoelectron circular dichroism (PECD),
   `doi:10.1038/ncomms3132 <https://doi.org/10.1038/ncomms3132>`_.
 - L. Nahon, G. A. García, C. J. Harding, E. Mikajlo, and I. Powis,
-  *J. Chem. Phys.* **125**, 114309 (2006), photoelectron circular dichroism (PECD),
+  *J. Chem. Phys.* **125**, 114309 (2006), photoelectron circular
+  dichroism (PECD),
   `doi:10.1063/1.2336432 <https://doi.org/10.1063/1.2336432>`_.
 - `pypBasex software archive (all versions) <https://doi.org/10.5281/zenodo.25195082>`_.
 - `pypBasex v3.0.0 software archive <https://doi.org/10.5281/zenodo.25581821>`_.

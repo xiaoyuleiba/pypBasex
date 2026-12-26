@@ -7,15 +7,15 @@
 
 .. py:exception:: pypbasex.errors.PBasexArtifactError
 
-   保存済み基底およびモデルの検証エラーの基底クラス（``RuntimeError`` のサブクラス）。この例外を捕捉することで、以下の三つの検証エラーを一括処理できます。
+   保存済み基底およびモデルの検証失敗の基底クラス（``RuntimeError`` のサブクラス）。この例外を捕捉することで、以下の三つの具体的な検証エラーを一括処理できます。
 
 .. py:exception:: pypbasex.errors.PBasexArtifactFormatError
 
-   保存済みのメタデータ、ディレクトリ構造、配列形状、またはデータ型が形式仕様に適合しない場合に送出されます。:py:exc:`PBasexArtifactError` のサブクラスです。
+   保存済みのメタデータ、ディレクトリ構造、配列形状、またはデータ型が期待される形式に一致しない場合に送出されます。:py:exc:`PBasexArtifactError` のサブクラスです。
 
 .. py:exception:: pypbasex.errors.PBasexArtifactIntegrityError
 
-   必須ファイルの欠落、SHA-256 ダイジェストの不一致、または必須パスがシンボリックリンクである場合に送出されます。:py:exc:`PBasexArtifactError` のサブクラスです。
+   保存データが不完全・破損している場合、または完全性検証に失敗した場合に送出されます。:py:exc:`PBasexArtifactError` のサブクラスです。
 
 .. py:exception:: pypbasex.errors.PBasexArtifactVersionError
 

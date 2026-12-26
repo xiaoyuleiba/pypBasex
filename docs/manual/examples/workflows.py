@@ -124,7 +124,6 @@ def poisson_example(basis, ordinary, plus, minus):
             rcond=RCOND,
             progress=False,
         )
-
         return result, result.compute_uncertainty(progress=False)
 
     return fit(even, ordinary), fit(signed, plus), fit(signed, minus)

@@ -1,24 +1,24 @@
 PBasexBasis
 ===========
 
-配置并一次性准备投影基组。
+配置并一次性准备投影径向–角向基组。
 已准备或从磁盘载入的基组可分解为任意多个相互独立的 :py:class:`pypbasex.PBasex` 模型。
 
 .. autoclass:: pypbasex.PBasexBasis
 
-   仅校验配置参数，不执行投影计算。请调用 :py:meth:`prepare` 计算投影基函数列。
+   校验探测器几何与基组配置，不执行投影计算。请调用 :py:meth:`prepare` 生成投影基组。
 
-   :param image_shape: 正方形探测器图像的 ``(行数, 列数)``，须为 Python 正整数。
-   :param legendre_orders: 非空的非负 Python 整数勒让德阶数序列，自动排序并去重。``None`` 表示选用 ``[0, 2]``。分析 PECD 时请显式包含奇数阶。
-   :param sampling: 原生求解网格，可选 ``"polar"`` 或 ``"cartesian"``。两种模式均对关于竖轴的左右镜像点取平均，同时保持上下半球独立。
-   :param dtype: 浮点计算精度，仅支持 ``float64``。
-   :param fwhm: 径向高斯基函数的半高全宽，单位为像素，须为有限正数。
-   :param radial_step: 径向基函数中心的间距，以正整数像素指定。即使不能整除，最后一个中心仍会包含 ``rmax``。
-   :param n_theta: 极坐标角度采样数，取正整数，从探测器 ``+y`` 起覆盖 ``[0, π)``。仅适用于 ``"polar"`` 采样。
-   :param projection_step: 视线方向数值积分步长，单位为像素，须为有限正数。
+   :param image_shape: 正方形探测器尺寸 ``(行数, 列数)``，须为正整数。
+   :param legendre_orders: 非空的非负整数勒让德阶数序列，自动排序并去重。``None`` 选用 ``[0, 2]``。分析 PECD 时请显式包含奇数阶。
+   :param sampling: 原生求解网格，可选 ``"polar"`` 或 ``"cartesian"``。两种模式均对关于竖直轴的左右镜像点取平均，同时保持上下半球独立。
+   :param dtype: 浮点精度，仅支持 ``float64``。
+   :param fwhm: 径向高斯基函数的半高全宽（像素），须为有限正数。
+   :param radial_step: 径向基函数中心的间距（正整数像素）。即使不能整除，最后一个中心仍会包含 ``rmax``。
+   :param n_theta: 极坐标角度采样数（正整数），从探测器 ``+y`` 起覆盖 ``[0, π)``。仅适用于 ``"polar"`` 采样。
+   :param projection_step: 视线方向数值求积步长（像素），须为有限正数。
    :param projection_cutoff: 高斯指数绝对值的无量纲截断阈值，须为有限正数。
-   :param origin: 图像内从 0 开始的有限 ``(行, 列)`` 像素坐标，允许为非整数。``None`` 表示选用几何中心。
-   :param rmax: 非负整数最大半径，单位为像素。默认取以 ``origin`` 为圆心且内接于图像的最大整数半径。
+   :param origin: 图像内从 0 开始的有限 ``(行, 列)`` 像素坐标（允许非整数）。``None`` 选用几何中心。
+   :param rmax: 非负整数最大半径（像素）。默认取以 ``origin`` 为圆心且内接于图像的最大整数半径。
    :raises TypeError: 当配置参数类型无效时抛出。
    :raises ValueError: 当取值、范围、几何、阶数列表或采样模式无效时抛出。
 
@@ -27,11 +27,11 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.prepare
 
-   计算投影基函数列并返回处于就绪状态的当前实例。重复调用仅校验参数并复用已有结果；并发调用共享同一次准备过程。
+   计算投影基函数列并返回可供分解的当前实例。后续调用仅校验参数并复用已准备的基组。
 
-   :param compressed: 首次准备时，默认值 ``"auto"`` 在启用极坐标加速、角度数至少为 16 且所有阶数均在 0 至 4 之间时自动启用角向 QR 压缩，其余配置保留原始采样行。设为 ``True`` 时要求满足上述条件，设为 ``False`` 时保留原始采样行。压缩后 ``model.factors.u`` 按角向模式排列（详见 :ref:`opt-polar-qr`）。
-   :param acceleration: 在支持的配置下启用极坐标加速投影（默认 ``True``），对角度数不少于 16 且阶数在 0 至 4 之间的极坐标网格共享移位径向矩。设为 ``False`` 时使用常规逐阶求积；两种路径在机器精度量级可能存在浮点舍入差异（详见 :ref:`opt-polar-moments`）。
-   :param n_jobs: ``None`` 或 ``1`` 表示串行执行。其他非零 Python 整数遵循 Joblib 工作进程约定，``-1`` 表示使用全部可用 CPU。
+   :param n_jobs: 并行工作数。``None`` 或 ``1`` 表示串行执行；``-1`` 使用全部可用 CPU。
+   :param acceleration: 在 ``n_theta >= 16`` 且阶数均在 0 至 4 之间的极坐标网格上启用移位径向矩共享（默认 ``True``，详见 :ref:`opt-polar-moments`）。设为 ``False`` 时采用逐阶求积。
+   :param compressed: 控制首次准备时的极坐标角向 QR 压缩（详见 :ref:`opt-polar-qr`）。默认值 ``"auto"`` 在启用加速且满足 ``n_theta >= 16``、阶数均在 0 至 4 之间的极坐标网格上自动启用 QR 压缩，其余情形保留原生采样行；设为 ``True`` 强制要求 QR 压缩，设为 ``False`` 保留原生行。
    :param progress: ``"auto"`` 在交互式会话中显示进度，``True`` 强制显示，``False`` 禁用。
    :return: 当前实例。若调用失败，基组保持未准备状态。
    :raises TypeError: 当参数类型无效时抛出。
@@ -41,10 +41,10 @@ PBasexBasis
 
    将选定的投影列组装为加权设计矩阵，并执行经济型 SVD 分解。
 
-   :param legendre_orders: 已准备勒让德阶数的子集；``None`` 表示选用全部已准备阶数。
-   :param radial_center_range: 筛选基函数中心列的闭区间，单位为像素；``None`` 表示选用全部中心。
-   :param fit_radius: 筛选探测器采样行的闭区间，单位为像素；``None`` 表示选用全部几何有效行。
-   :param weights: 应用 ``fit_radius`` 之前，在完整原生网格上指定的有限非负残差乘子。``"polar"`` 采样下形状为 ``(n_theta, rmax + 1)``，``"cartesian"`` 采样下形状为 ``(n_rows, n_right_columns)``。``None`` 对全部有效行赋予单位权重。权重为 0 的行不计入目标函数；至少须有一条选中行具有正权重。
+   :param legendre_orders: 已准备勒让德阶数的子集；``None`` 选用全部已准备阶数。
+   :param radial_center_range: 筛选基函数中心列的闭区间（像素）；``None`` 选用全部中心。
+   :param fit_radius: 筛选探测器采样行的闭区间（像素）；``None`` 选用全部几何有效行。
+   :param weights: 应用 ``fit_radius`` 之前在完整原生网格上指定的有限非负残差乘子。``"polar"`` 下形状为 ``(n_theta, rmax + 1)``，``"cartesian"`` 下形状为 ``(n_rows, n_right_columns)``。``None`` 对全部有效行赋予单位权重。权重为 0 的行不计入目标函数；至少须有一条选中行具有正权重。
    :param progress: 进度显示设置，同 :py:meth:`prepare`。
    :return: 独立的 :py:class:`pypbasex.PBasex` 模型。
    :raises pypbasex.errors.PBasexBasisNotPreparedError: 当基组尚未准备时抛出。
@@ -52,9 +52,9 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.save
 
-   保存时保留 QR 压缩行和角向矩阵，加载时也支持原有的未压缩行格式。
+   将已准备基组（包含启用的角向 QR 压缩表示）保存到尚不存在的新目录，不覆盖已有路径。
 
-   :param path: 目标目录路径。其父目录必须存在，且不会覆盖已有目录。
+   :param path: 目标目录路径，其父目录必须已存在。
    :return: ``None``。
    :raises pypbasex.errors.PBasexBasisNotPreparedError: 当基组尚未准备时抛出。
    :raises FileExistsError: 当 ``path`` 已存在时抛出。
@@ -62,12 +62,12 @@ PBasexBasis
 
 .. automethod:: pypbasex.PBasexBasis.load
 
-   恢复已保存的 ``float64`` 基组，无需重新计算投影。各阶投影数组在首次访问时延迟加载。
+   从磁盘恢复已保存的 ``float64`` 基组，无需重新计算投影。
 
    :param path: 现有基组保存目录的路径。
-   :return: 独立且就绪的基组实例。
+   :return: 独立且已就绪的基组实例。
    :raises FileNotFoundError: 当 ``path`` 不存在时抛出。
-   :raises pypbasex.errors.PBasexArtifactError: 当格式、完整性或存储格式版本校验失败时抛出。延迟加载在后续访问某一阶时也可能触发文件错误。
+   :raises pypbasex.errors.PBasexArtifactError: 当格式、完整性或版本校验失败时抛出。
 
 属性
 ----
@@ -86,7 +86,7 @@ PBasexBasis
 
 .. py:attribute:: pypbasex.PBasexBasis.radial_centers
 
-   只读的径向基函数中心位置数组，单位为像素。
+   只读的径向基函数中心位置数组（像素）。
 
 .. py:attribute:: pypbasex.PBasexBasis.sampling
 
@@ -98,11 +98,11 @@ PBasexBasis
 
 .. py:attribute:: pypbasex.PBasexBasis.fwhm
 
-   径向高斯基函数的半高全宽，单位为像素。
+   径向高斯基函数的半高全宽（像素）。
 
 .. py:attribute:: pypbasex.PBasexBasis.radial_step
 
-   标称径向基函数中心间距，单位为像素。
+   标称径向基函数中心间距（像素）。
 
 .. py:attribute:: pypbasex.PBasexBasis.n_theta
 
@@ -110,7 +110,7 @@ PBasexBasis
 
 .. py:attribute:: pypbasex.PBasexBasis.projection_step
 
-   视线方向积分步长，单位为像素。
+   视线方向积分步长（像素）。
 
 .. py:attribute:: pypbasex.PBasexBasis.projection_cutoff
 

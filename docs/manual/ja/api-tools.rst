@@ -6,47 +6,44 @@ pypbasex.tools
 
 .. py:function:: pypbasex.tools.energy_spectrum(result, k, *, uncertainty=None, normalization=None)
 
-   ゼロオフセット二次較正の下で動径収量を単位運動エネルギー当たりのスペクトル密度へ変換します。0 次調和成分を含むフィットと有限の正の較正係数 ``k``\ （単位 eV/px²）が必要です。
-   返される配列はすべて読み取り専用であり、元の整数半径標本点を不均一なエネルギー軸上に保持します。半径 0 では元の密度と標準偏差をともに 0 とし、較正係数は確定定数として扱います。
+   ゼロオフセット二次較正の下で動径収量を単位運動エネルギー当たりのスペクトル密度へ変換します。0 次調和成分を含むフィットと有限の正の較正係数 ``k``\ （単位 eV/px²）が必要です。返される配列はすべて読み取り専用であり、不均一なエネルギー軸上に元の整数半径格子を保持します。半径 0 では元の密度と標準偏差をともに 0 とし、較正の不確かさは含めません。
 
-   既定では ``EnergySpectrum`` を返します。この結果の ``uncertainty=u`` を渡すと ``EnergySpectrumWithStd`` を返します。
+   ``uncertainty`` を省略すると :py:class:`EnergySpectrum`\ （``energy, density`` に展開可能）を返します。同一フィットから得た :py:class:`~pypbasex.uncertainty.Uncertainty` レポート ``u`` を渡すと :py:class:`EnergySpectrumWithStd`\ （``energy, density, sd`` に展開可能）を返します。
 
-   ``normalization=None`` は未規格化の密度を返し、``"minmax"`` は最小値を引いて極差で割り、``"area"`` は ``pKE`` に沿った台形積分で割ります（除数が 0 または非有限値の場合は ``ValueError``）。規格化ではオフセット :math:`b` と除数 :math:`D` を固定定数とみなし、標準偏差を :math:`|D|` で割ります。
+   ``normalization=None`` は未規格化の密度を返し、``"minmax"`` は最小値を引いて極差で割り、``"area"`` は ``pKE`` に沿った台形積分で割ります（除数が 0 または非有限値の場合は ``ValueError``）。規格化ではオフセット :math:`b` と除数 :math:`D` を固定定数とみなし、標準偏差を :math:`|D|` でスケーリングします。
 
    .. math::
 
       Y_i = \frac{S_i - b}{D}, \qquad \sigma_{Y_i} = \frac{\sigma_{S_i}}{|D|}.
 
-   報告される標準偏差には推定最小値、極差、積分の統計揺らぎおよび各点との共分散を含まないため、1 に写されたピークでも非ゼロの標準偏差を持ち得ます。ペア PECD では各露光の総計数揺らぎを別途伝播します。
-
-   通常は ``energy, density``、誤差伝播時は ``energy, density, sd`` に展開できます。
+   したがって報告される標準偏差には推定最小値、極差、積分の統計揺らぎおよび各点との共分散を含まないため、1 に写されたピークでも非ゼロの標準偏差を持ち得ます。
 
 .. py:class:: pypbasex.tools.EnergySpectrum
 
-   ``pKE``\ （:math:`k r^2`、単位 eV）および ``spectrum``\ （:math:`2\pi r H_0(r) / k`、単位 カウント/eV）を保持します。
+   ``pKE``\ （:math:`k r^2`、単位 eV）および ``spectrum``\ （:math:`2\pi r H_0(r) / k`、単位カウント/eV）を保持します。
 
 .. py:class:: pypbasex.tools.EnergySpectrumWithStd
 
-   ``pKE`` と ``spectrum`` に加え、各点標準偏差 ``std``\ （:math:`2\pi r \sigma_{H_0}(r) / k`、単位 カウント/eV）を保持します。
+   ``pKE``、``spectrum``、および各点標準偏差 ``std``\ （:math:`2\pi r \sigma_{H_0}(r) / k`、単位カウント/eV）を保持します。
 
 PECD
 ----
 
 .. py:function:: pypbasex.tools.pecd.lpecd(result, calc_order=None, *, uncertainty=None)
 
-   単一の逆解析結果に対する線形 PECD 結合を計算します。``result`` には 0 次と少なくとも一つの奇数次を含む :py:class:`pypbasex.PBasexResult` のみ指定でき、``PECDResult`` を渡すと ``TypeError`` が発生します。
+   単一の逆解析結果に対する線形 PECD 結合を計算します。``result`` には 0 次と少なくとも一つの奇数次を含む :py:class:`pypbasex.PBasexResult` を指定してください。:py:class:`PECDResult` を渡すと ``TypeError`` が発生します。
 
-   異なる奇数次を ``calc_order`` で指定します。省略時は全奇数次を使います。通常は ``values, orders``、``uncertainty=u`` で選択次数の共分散を伝播すると ``values, sd, orders`` に展開できます。
+   ``calc_order`` を省略（または ``None``）するとすべてのフィット済み奇数次を使用し、重複のない任意の順序でフィット済み奇数次の部分列を指定することもできます。``uncertainty`` を省略すると :py:class:`~pypbasex.tools.pecd.LPECDResult`\ （``values, orders`` に展開可能）を返します。同一フィットの ``uncertainty=u`` を渡すと選択次数の共分散部分行列を伝播し、:py:class:`~pypbasex.tools.pecd.LPECDResultWithStd`\ （``values, sd, orders`` に展開可能）を返します。
 
 .. py:function:: pypbasex.tools.pecd.paired_process(lcp_result, rcp_result, *, uncertainty=None, calc_order=None)
 
-   独立した二回の円偏光露光をそれぞれの全検出器総計数で規格化し、半和・半差の逆解析と対 PECD 観測量の抽出を行います。両入力はメモリ上に生存している同一モデルから同じ ``rcond`` と完全に一致する ``legendre_orders``\ （0 次を含む）で得られている必要があり、次数列が一致しない場合は ``ValueError`` を送出します。``pickle`` から復元した結果はペア処理の前に再フィットしてください。
+   独立した二回の円偏光露光をそれぞれの全検出器総計数で規格化し、半和・半差の逆解析と対 PECD 観測量の抽出を行います。両入力は生存している同一モデルから同じ ``rcond`` と一致する ``legendre_orders``\ （0 次を含む）で得られている必要があり、次数列が一致しない場合は ``ValueError`` を送出します。
 
-   対応するレポートを LCP、RCP 順に ``uncertainty=(left_u, right_u)`` として渡します。独立露光の総計数変動と交差共分散を伝播し、半和と半差のレポートを ``averaged_uncertainty`` と ``diff_uncertainty`` に返します。省略時は伝播しません。
+   ``uncertainty`` を省略すると誤差伝播なしの :py:class:`PECDResult` を返します。両フィットに対応するレポートを ``(LCP, RCP)`` 順で ``uncertainty=(left_u, right_u)`` として渡すと :py:class:`PECDResultWithStd` を返し、総計数揺らぎおよび半和・半差間の交差共分散を伝播するとともに、派生レポートを ``averaged_uncertainty`` と ``diff_uncertainty`` に格納します。
 
 .. py:class:: pypbasex.tools.PECDResult
 
-   不確かさ伝播を行わない場合の対 PECD 処理出力コンテナであり、規格化画像、半和・半差の逆解析結果、および偶奇次数ごとの調和成分と異方性比を保持します。
+   不確かさ伝播を行わない場合の対 PECD 処理結果コンテナであり、規格化画像、半和・半差の逆解析結果、および偶奇次数ごとの調和成分と異方性比を保持します。
 
    * ``lcp_total``、``rcp_total``：全画素和 :math:`N_L = \sum_i L_i`、:math:`N_R = \sum_i R_i`。
    * ``lcp_normalized``、``rcp_normalized``：総和規格化画像 :math:`P = L / N_L`、:math:`Q = R / N_R`。
@@ -64,7 +61,7 @@ PECD
    * ``odd_beta``：:math:`H_\ell^D / H_0^A`\ （:math:`\ell \in O`）。
    * ``lpecd_result``：``calc_order``\ （既定では :math:`S = O`）に対する線形 PECD 加重和を保持する :py:class:`~pypbasex.tools.pecd.LPECDResult`。
 
-   ``calc_order`` は :py:func:`lpecd` と同じ選次規則に従い既定では :math:`S = O` となります。次式の加重和（および誤差伝播時の標準偏差）のみが選択集合 :math:`S` を用い、他のフィールドは全フィット次数を保持します。奇数次を含まない場合、空和は 0 です。
+   ``calc_order`` は :py:func:`lpecd` と同じ選次規則に従い既定では :math:`S = O` です。次式の加重和（および誤差伝播時の標準偏差）のみが選択集合 :math:`S` を用い、他のフィールドは全フィット次数を保持します。奇数次を含まない場合、空和は 0 です。
 
    .. math::
 
@@ -74,7 +71,7 @@ PECD
 
 .. py:class:: pypbasex.tools.PECDResultWithStd
 
-   :py:func:`paired_process` に ``uncertainty=(left_u, right_u)`` を渡すとこの型を返します。:py:class:`PECDResult` の全フィールド（``lpecd_result`` は :py:class:`~pypbasex.tools.pecd.LPECDResultWithStd`）に加え、誤差伝播時のみ存在する以下のフィールドを保持します。
+   :py:func:`paired_process` に ``uncertainty=(left_u, right_u)`` を渡すと返されます。:py:class:`PECDResult` の全フィールド（``lpecd_result`` は :py:class:`~pypbasex.tools.pecd.LPECDResultWithStd`）に加え、次の伝播フィールドを保持します。
 
    * ``even_harmonics_std``：:math:`\sigma(H_\ell^A)`\ （:math:`\ell \in E`）。
    * ``odd_harmonics_std``：:math:`\sigma(H_\ell^D)`\ （:math:`\ell \in O`）。
@@ -93,8 +90,8 @@ PECD
 
 .. py:class:: pypbasex.tools.pecd.LPECDResult
 
-   ``(lpecd, calc_order)``
+   名前付きタプル ``(lpecd, calc_order)``。
 
 .. py:class:: pypbasex.tools.pecd.LPECDResultWithStd
 
-   ``(lpecd, lpecd_std, calc_order)``
+   名前付きタプル ``(lpecd, lpecd_std, calc_order)``。

@@ -232,7 +232,7 @@
    :param projection_step: 視線方向の積分刻み。画素単位で正の値を指定します。
    :param projection_cutoff: ガウス関数の指数の絶対値に対する正の無次元打ち切り値。
    :param dtype: 計算精度は ``float64`` のみ指定できます。
-   :param n_jobs: ``None`` と ``1`` は逐次実行です。その他のゼロ以外の整数は Joblib の並列実行規則に従います。
+   :param n_jobs: 並列ワーカー数。``None`` または ``1`` は逐次実行、``-1`` は利用可能な全 CPU を使用します。
    :param acceleration: 有効にすると、大きな格子で 0 次から 4 次までの投影にシフトした動径モーメントを再利用します。
    :param advance: 計算済みの画素と次数の組数を受け取る任意のコールバック。
    :return: 行、列の順に並べた検出器全体の投影画像。半径が ``geometry.rmax`` を超える画素は 0 です。

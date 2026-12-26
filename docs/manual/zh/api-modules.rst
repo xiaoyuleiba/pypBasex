@@ -232,7 +232,7 @@
    :param projection_step: 沿视线方向的正积分步长，单位为像素。
    :param projection_cutoff: 高斯指数绝对值的无量纲正截断阈值。
    :param dtype: 计算精度，仅支持 ``float64``。
-   :param n_jobs: ``None`` 和 ``1`` 表示串行计算，其他非零整数遵循 Joblib 的并行任务设置。
+   :param n_jobs: 并行工作数；``None`` 或 ``1`` 表示串行计算，``-1`` 表示使用全部可用 CPU。
    :param acceleration: 启用后，大网格上的 0 至 4 阶投影可复用移位径向矩。
    :param advance: 可选的进度回调，接收已计算的像素与阶数组合数。
    :return: 按行、列排列的完整投影图像，半径超过 ``geometry.rmax`` 的位置填 0。

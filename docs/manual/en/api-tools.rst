@@ -6,19 +6,35 @@ Kinetic energy spectrum
 
 .. py:function:: pypbasex.tools.energy_spectrum(result, k, *, uncertainty=None, normalization=None)
 
-   Convert a radial yield under zero-offset quadratic calibration to counts per unit kinetic energy. The fit must include Legendre order 0 and ``k`` must be a finite positive calibration constant in eV/px². Returned arrays are read-only and preserve the original integer radius grid on a nonuniform energy axis; at zero radius both the raw spectral density and its standard deviation are zero. Calibration uncertainty is not included.
+   Convert a radial yield under zero-offset quadratic calibration to
+   counts per unit kinetic energy. The fit must include Legendre order 0
+   and ``k`` must be a finite positive calibration constant in eV/px².
+   Returned arrays are read-only and retain the integer radius grid on a
+   nonuniform energy axis; at zero radius both the raw spectral density
+   and its standard deviation are zero. Calibration uncertainty is not
+   included.
 
-   The default is ``EnergySpectrum``. Pass ``uncertainty=u`` from this fit for ``EnergySpectrumWithStd``.
+   Without ``uncertainty``, this function returns
+   :py:class:`EnergySpectrum` (unpacking as ``energy, density``). Passing
+   the :py:class:`~pypbasex.uncertainty.Uncertainty` report ``u`` from
+   the same fit returns :py:class:`EnergySpectrumWithStd` (unpacking as
+   ``energy, density, sd``).
 
-   ``normalization=None`` returns the unnormalized density, ``"minmax"`` subtracts the minimum and divides by the range, and ``"area"`` divides by the trapezoidal integral over ``pKE`` (a zero or nonfinite divisor raises ``ValueError``). Normalization treats the shift :math:`b` and divisor :math:`D` as fixed constants and scales standard deviations by :math:`|D|`:
+   ``normalization=None`` returns the unnormalized density, ``"minmax"``
+   subtracts the minimum and divides by the range, and ``"area"`` divides
+   by the trapezoidal integral over ``pKE`` (a zero or nonfinite divisor
+   raises ``ValueError``). Normalization treats the shift :math:`b` and
+   divisor :math:`D` as fixed constants and scales standard deviations by
+   :math:`|D|`:
 
    .. math::
 
       Y_i = \frac{S_i - b}{D}, \qquad \sigma_{Y_i} = \frac{\sigma_{S_i}}{|D|}.
 
-   Reported standard deviations exclude statistical fluctuations in the estimated minimum, range, or integral and their covariance with individual bins, so a peak mapped to 1 may still carry a nonzero standard deviation. Paired PECD propagates total-count fluctuations separately.
-
-   Unpack as ``energy, density`` or, with propagation, ``energy, density, sd``.
+   Reported standard deviations therefore exclude statistical fluctuations
+   in the estimated minimum, range, or integral and their covariance with
+   individual bins, so a peak mapped to 1 may still carry a nonzero
+   standard deviation.
 
 .. py:class:: pypbasex.tools.EnergySpectrum
 
@@ -33,26 +49,49 @@ PECD
 
 .. py:function:: pypbasex.tools.pecd.lpecd(result, calc_order=None, *, uncertainty=None)
 
-   Evaluate the linear PECD combination for a single inversion result. ``result`` must be a :py:class:`pypbasex.PBasexResult` containing order 0 and at least one odd Legendre order; passing a ``PECDResult`` raises ``TypeError``.
+   Evaluate the linear PECD combination for a single inversion result.
+   ``result`` must be a :py:class:`pypbasex.PBasexResult` containing
+   order 0 and at least one odd Legendre order; passing a
+   :py:class:`PECDResult` raises ``TypeError``.
 
-   Select distinct fitted odd orders via ``calc_order`` or omit it to include all. Unpack as ``values, orders``. With ``uncertainty=u``, propagate the selected covariance and unpack as ``values, sd, orders``.
+   Omit ``calc_order`` (or pass ``None``) to include every fitted odd
+   order, or pass a nonempty sequence of distinct fitted odd orders in
+   any desired order. Without ``uncertainty``, returns
+   :py:class:`~pypbasex.tools.pecd.LPECDResult`, unpacking as
+   ``values, orders``. Passing ``uncertainty=u`` from the same fit
+   propagates the selected covariance submatrix and returns
+   :py:class:`~pypbasex.tools.pecd.LPECDResultWithStd`, unpacking as
+   ``values, sd, orders``.
 
 .. py:function:: pypbasex.tools.pecd.paired_process(lcp_result, rcp_result, *, uncertainty=None, calc_order=None)
 
-   Normalize two independent circular-polarization exposures by their full-detector totals, invert their half-sum and half-difference, and extract paired PECD observables. Both inputs must come from the same live model with identical ``rcond`` and matching ``legendre_orders`` (including order 0); mismatched order arrays raise ``ValueError``, and unpickled results must be refitted before pairing.
+   Normalize two independent circular-polarization exposures by their
+   full-detector totals, invert their half-sum and half-difference, and
+   extract paired PECD observables. Both inputs must come from the same
+   active model with identical ``rcond`` and matching ``legendre_orders``
+   (including order 0); mismatched order arrays raise ``ValueError``.
 
-   Pass ``uncertainty=(left_u, right_u)`` in LCP, RCP order for independent exposures. This includes total-count fluctuations and cross-covariance. The reports must belong to the corresponding fits. Read the half-sum and half-difference reports from ``averaged_uncertainty`` and ``diff_uncertainty``. Omit the tuple to skip propagation.
+   Omit ``uncertainty`` to return :py:class:`PECDResult` without error
+   propagation. Pass ``uncertainty=(left_u, right_u)`` in ``(LCP, RCP)``
+   order—using the reports belonging to the two fits—to return
+   :py:class:`PECDResultWithStd`, propagating total-count fluctuations
+   and half-sum/half-difference cross-covariance and exposing the derived
+   reports in ``averaged_uncertainty`` and ``diff_uncertainty``.
 
 .. py:class:: pypbasex.tools.PECDResult
 
-   Container for paired PECD processing outputs without uncertainty propagation, including normalized images, half-sum and half-difference inversions, and harmonics and ratios grouped by parity:
+   Container for paired PECD processing outputs without uncertainty
+   propagation, holding normalized images, half-sum and half-difference
+   inversions, and harmonics and ratios grouped by parity:
 
    * ``lcp_total``, ``rcp_total``: full-detector sums :math:`N_L = \sum_i L_i`, :math:`N_R = \sum_i R_i`.
    * ``lcp_normalized``, ``rcp_normalized``: total-normalized images :math:`P = L / N_L`, :math:`Q = R / N_R`.
    * ``averaged_image``, ``diff_image``: half-sum :math:`A = (P + Q) / 2` and half-difference :math:`D = (P - Q) / 2`.
    * ``averaged_result``, ``diff_result``: ``transform(A)`` and ``transform(D)``.
 
-   Fitted orders may contain gaps; each degree array indexes the rows of its corresponding value array, and an empty group has shape ``(0, rmax + 1)``:
+   Fitted orders may contain gaps; each degree array indexes the rows of
+   its corresponding value array, and an empty group has shape
+   ``(0, rmax + 1)``:
 
    * ``even_orders``: :math:`E = \{\ell \in \mathrm{legendre\_orders} : \ell \bmod 2 = 0\}`.
    * ``odd_orders``: :math:`O = \{\ell \in \mathrm{legendre\_orders} : \ell \bmod 2 = 1\}`.
@@ -63,7 +102,11 @@ PECD
    * ``odd_beta``: :math:`H_\ell^D / H_0^A` for :math:`\ell \in O`.
    * ``lpecd_result``: :py:class:`~pypbasex.tools.pecd.LPECDResult` holding the weighted sum over ``calc_order`` (default :math:`S = O`).
 
-   ``calc_order`` follows the selection rules of :py:func:`lpecd` with default :math:`S = O`; only the weighted sum (and its standard deviation when propagated) uses the selected subset :math:`S`, while all other fields retain the full fit. When no odd orders are fitted, the empty sum is zero.
+   ``calc_order`` follows the selection rules of :py:func:`lpecd` with
+   default :math:`S = O`; only the weighted sum (and its standard
+   deviation when propagated) uses the selected subset :math:`S`, while
+   all other fields retain the full fit. When no odd orders are fitted,
+   the empty sum is zero.
 
    .. math::
 
@@ -73,7 +116,11 @@ PECD
 
 .. py:class:: pypbasex.tools.PECDResultWithStd
 
-   Returned by :py:func:`paired_process` when ``uncertainty=(left_u, right_u)`` is supplied. Includes every field of :py:class:`PECDResult` with ``lpecd_result`` as :py:class:`~pypbasex.tools.pecd.LPECDResultWithStd`, plus the following propagated fields (absent on :py:class:`PECDResult`):
+   Returned by :py:func:`paired_process` when
+   ``uncertainty=(left_u, right_u)`` is supplied. Includes every field of
+   :py:class:`PECDResult` (with ``lpecd_result`` as
+   :py:class:`~pypbasex.tools.pecd.LPECDResultWithStd`), plus the
+   following propagated fields:
 
    * ``even_harmonics_std``: :math:`\sigma(H_\ell^A)` for :math:`\ell \in E`.
    * ``odd_harmonics_std``: :math:`\sigma(H_\ell^D)` for :math:`\ell \in O`.
@@ -92,8 +139,8 @@ PECD
 
 .. py:class:: pypbasex.tools.pecd.LPECDResult
 
-   ``(lpecd, calc_order)``
+   Named tuple ``(lpecd, calc_order)``.
 
 .. py:class:: pypbasex.tools.pecd.LPECDResultWithStd
 
-   ``(lpecd, lpecd_std, calc_order)``
+   Named tuple ``(lpecd, lpecd_std, calc_order)``.
