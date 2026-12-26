@@ -60,14 +60,19 @@ part of the same workflow rather than leaving peripheral files stale:
   `uv.lock` (verified via `uv sync --dev --locked`), and metadata assertions in
   `tests/test_package.py`.
 * **Post-release verification, badges & Zenodo DOI**: after publishing a GitHub
-  Release, confirm that `Publish to PyPI` (`publish.yml`) and Read the Docs
-  (`latest` and `stable`) succeed; inspect live `README.md` badge responses
-  (use Shields.io URLs so badges render reliably on both GitHub Camo and direct
-  surfaces like PyPI, and `curl -X PURGE` stale `camo.githubusercontent.com`
-  badge URLs if cached); and query DataCite
-  (`https://api.datacite.org/dois/10.5281/zenodo.25195082`) for the newly minted
-  Zenodo version DOI to record it in `CITATION.cff`, `README.md`, and
-  `docs/manual/{en,zh,ja}/references.rst`.
+  Release, confirm that `Publish to PyPI` (`publish.yml`) succeeds and that all
+  three Read the Docs projects (`pypbasex`, `pypbasex-zh`, `pypbasex-ja`) build
+  HTML and PDF cleanly for `latest`, `stable`, and the newly tagged release
+  `vX.Y.Z` (keep the native `Activate SemVer tags` automation rule enabled on
+  all three projects so new SemVer tags enter the bottom-right Read the Docs
+  Addons flyout automatically; use `docs/manual/rtd_versions.py` with the
+  official Read the Docs API v3 to audit, activate, or verify flyout HTML and
+  PDF downloads); inspect live `README.md` badge responses (use Shields.io URLs
+  so badges render reliably on both GitHub Camo and direct surfaces like PyPI,
+  and `curl -X PURGE` stale `camo.githubusercontent.com` badge URLs if cached);
+  and query DataCite (`https://api.datacite.org/dois/10.5281/zenodo.25195082`)
+  for the newly minted Zenodo version DOI to record it in `CITATION.cff`,
+  `README.md`, and `docs/manual/{en,zh,ja}/references.rst`.
 
 ## Research Data and Configuration
 
