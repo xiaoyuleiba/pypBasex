@@ -1,6 +1,6 @@
 # Release notes
 
-## 4.0.0 (2026-12-25)
+## 4.0.0 (2026-12-26)
 
 ### Breaking changes and migration from 3.0.0
 
@@ -45,11 +45,14 @@
   raise `PBasexArtifactVersionError`); prepare with `compressed=False` when
   backward-compatible native artifacts (schemas 2 and 4) are required.
 
-### Typing and compatibility
+### Typing, documentation, and compatibility
 
 * Added PEP 561 static typing support (`py.typed` marker and
   `Typing :: Typed` classifier) with tightened public type annotations checked
   by `ty` and `pyright`.
+* Refreshed the trilingual user manual (`en`, `zh`, `ja`) and worked examples
+  for the 4.0.0 API, removing internal build/migration clutter and adding
+  step-by-step guidance for numerical examples and 2D visualizations.
 * Existing 2.0.1 and 3.0.0 `float64` basis and model artifacts (native schemas
   2 and 4) load directly. Loading legacy 2.0.1 or 3.0.0 `PBasexResult` pickles
   omits embedded uncertainty reports, prepends order zero to `beta_orders` and

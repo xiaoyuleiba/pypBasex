@@ -7,13 +7,14 @@ title: "pypBasex: A Python implementation of the pBasex image inversion method"
 abstract: >-
   pypBasex is a Python implementation of the pBasex charged-particle image
   inversion method of García, Nahon, and Powis (2004), with explicit projected
-  basis preparation, factorized models, parallel projection, and persistent
+  basis preparation, factorized SVD models, analytical uncertainty propagation,
+  kinetic-energy and PECD analysis tools, parallel projection, and persistent
   artifacts.
 authors:
   - name: xiaoyuleiba
     website: "https://github.com/xiaoyuleiba"
 version: 4.0.0
-date-released: "2026-12-25"
+date-released: "2026-12-26"
 license: MIT
 doi: 10.5281/zenodo.25195082
 identifiers:
