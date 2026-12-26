@@ -6,7 +6,7 @@ from pypbasex import PBasexBasis, tools
 from pypbasex.forward import build_calc_projection
 
 
-def build_synthetic_pair():
+def experiment():
     model = (
         PBasexBasis((25, 25), legendre_orders=[0, 1, 2, 3], n_theta=32)
         .prepare(compressed=True)
@@ -28,7 +28,7 @@ def build_synthetic_pair():
 
 
 if __name__ == "__main__":
-    model, means = build_synthetic_pair()
+    model, means = experiment()
     rng = np.random.default_rng(42)
     left, right = [model.transform(rng.poisson(mu)) for mu in means]
     reports = left.compute_uncertainty(), right.compute_uncertainty()
