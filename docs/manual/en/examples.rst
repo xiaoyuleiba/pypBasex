@@ -513,12 +513,12 @@ the paired matrix.
   scale), the sign flips cleanly across the horizontal equator
   (:math:`j = 20`); for :math:`\ell = 2`, bright bands appear at the
   poles (:math:`j = 0, 40`) and a negative dip appears near the equator.
-- **Panel (4) (the full design matrix :math:`\mathcal{G}`).** Stacking
+- **Panel (4)** (full design matrix :math:`\mathcal{G}`). Stacking
   all 80 flattened columns side by side forms a tall striped block
   structure: moving vertically scans through angles :math:`j` and radii
   :math:`i`, while moving horizontally steps through radial centers
   :math:`k = 0 \ldots 19` with four Legendre columns per center.
-- **Panel (5) (the normal matrix :math:`\mathcal{G}^\mathsf{T}\mathcal{G}`).**
+- **Panel (5)** (normal matrix :math:`\mathcal{G}^\mathsf{T}\mathcal{G}`).
   The bright band along the main diagonal shows strong overlap between
   adjacent Gaussian basis functions; off-diagonal ripples reflect the
   line-of-sight coupling between outer and inner shells.
